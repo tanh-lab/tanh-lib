@@ -285,6 +285,7 @@ namespace {
 /// Exposes set_phase() (protected: for sources that follow a timeline).
 class PhaseLockedLFOSource : public TestLFOSource {
 public:
+    using LFOSourceImpl::restart_cycle;
     using LFOSourceImpl::set_phase;
 };
 }  // namespace
@@ -315,4 +316,109 @@ TEST(LFOSource, SetPhaseIntoALaterCycleLatches) {
     lfo.set_phase(7.5);  // a jump several cycles ahead
     lfo.process(4);
     EXPECT_NE(lfo.get_output_buffer()[0], before);
+}
+
+TEST(LFOSource, StepsHoldsOneTableEntryPerStep) {
+    // 4 steps at 1 Hz: each quarter of the cycle outputs its entry.
+    TestLFOSource lfo;
+    lfo.m_frequency = 1.0f;
+    lfo.m_waveform = LFOWaveform::Steps;
+    lfo.m_table = {-1.0f, -0.25f, 0.5f, 1.0f};
+    lfo.prepare(k_sample_rate, k_block_size, /*voice_count=*/1);
+    const auto quarter = static_cast<size_t>(k_sample_rate / 4.0);
+    std::vector<float> out;
+    while (out.size() < static_cast<size_t>(k_sample_rate)) {
+        lfo.process(k_block_size);
+        const auto& b = lfo.get_output_buffer();
+        out.insert(out.end(), b.begin(), b.begin() + k_block_size);
+    }
+    for (size_t step = 0; step < 4; ++step) {
+        const size_t mid = step * quarter + quarter / 2;
+        EXPECT_FLOAT_EQ(out[mid], lfo.m_table[step]) << "step " << step;
+    }
+}
+
+TEST(LFOSource, TableInterpolatesAndWrapsToTheFirstEntry) {
+    // Two entries: the first half ramps -1 -> 1, the second 1 -> -1 (wrap).
+    TestLFOSource lfo;
+    lfo.m_frequency = 1.0f;
+    lfo.m_waveform = LFOWaveform::Table;
+    lfo.m_table = {-1.0f, 1.0f};
+    lfo.prepare(k_sample_rate, k_block_size, /*voice_count=*/1);
+    std::vector<float> out;
+    while (out.size() < static_cast<size_t>(k_sample_rate)) {
+        lfo.process(k_block_size);
+        const auto& b = lfo.get_output_buffer();
+        out.insert(out.end(), b.begin(), b.begin() + k_block_size);
+    }
+    const auto n = static_cast<size_t>(k_sample_rate);
+    // Tolerance covers the float phase accumulating over a second.
+    EXPECT_NEAR(out[n / 4], 0.0f, 5e-3f);      // halfway up
+    EXPECT_NEAR(out[n / 2], 1.0f, 5e-3f);      // second entry
+    EXPECT_NEAR(out[3 * n / 4], 0.0f, 5e-3f);  // halfway back down
+}
+
+TEST(LFOSource, EmptyTableOutputsZero) {
+    TestLFOSource lfo;
+    lfo.m_frequency = 5.0f;
+    lfo.m_waveform = LFOWaveform::Steps;
+    lfo.prepare(k_sample_rate, k_block_size, /*voice_count=*/1);
+    lfo.process(k_block_size);
+    for (size_t i = 0; i < k_block_size; ++i) { EXPECT_EQ(lfo.get_output_buffer()[i], 0.0f); }
+}
+
+TEST(LFOSource, NoiseIsContinuousAndInRange) {
+    // Smooth random: within range, no jumps bigger than the ease allows,
+    // and it actually moves.
+    TestLFOSource lfo;
+    lfo.m_frequency = 20.0f;
+    lfo.m_waveform = LFOWaveform::Noise;
+    lfo.prepare(k_sample_rate, k_block_size, /*voice_count=*/1);
+    float prev = 0.0f;
+    float lo = 1.0f;
+    float hi = -1.0f;
+    bool first = true;
+    for (int block = 0; block < 200; ++block) {
+        lfo.process(k_block_size);
+        const auto& b = lfo.get_output_buffer();
+        for (size_t i = 0; i < k_block_size; ++i) {
+            ASSERT_GE(b[i], -1.0f);
+            ASSERT_LE(b[i], 1.0f);
+            if (!first) { ASSERT_LT(std::abs(b[i] - prev), 0.01f) << "block " << block; }
+            prev = b[i];
+            first = false;
+            lo = std::min(lo, b[i]);
+            hi = std::max(hi, b[i]);
+        }
+    }
+    EXPECT_GT(hi - lo, 0.5f);
+}
+
+TEST(LFOSource, SetPhaseJumpsTheCycle) {
+    // A saw set to phase 0.75 reads 0.5 on the next sample.
+    PhaseLockedLFOSource lfo;
+    lfo.m_frequency = 1.0f;
+    lfo.m_waveform = LFOWaveform::Saw;
+    lfo.prepare(k_sample_rate, k_block_size, /*voice_count=*/1);
+    lfo.process(k_block_size);
+    lfo.set_phase(0.75);
+    lfo.process(k_block_size);
+    EXPECT_NEAR(lfo.get_output_buffer()[0], 0.5f, 1e-4f);
+}
+
+TEST(LFOSource, RestartCycleDrawsANewSampleAndHoldValue) {
+    PhaseLockedLFOSource lfo;
+    lfo.m_frequency = 0.1f;  // no natural wrap within the test
+    lfo.m_waveform = LFOWaveform::SampleAndHold;
+    lfo.prepare(k_sample_rate, k_block_size, /*voice_count=*/1);
+    lfo.process(k_block_size);
+    const float before = lfo.get_output_buffer()[0];
+    lfo.restart_cycle(0.0);
+    lfo.process(k_block_size);
+    EXPECT_NE(lfo.get_output_buffer()[0], before);
+    // A small resync (not a restart) keeps the held value.
+    const float held = lfo.get_output_buffer()[0];
+    lfo.set_phase(0.001);
+    lfo.process(k_block_size);
+    EXPECT_EQ(lfo.get_output_buffer()[0], held);
 }

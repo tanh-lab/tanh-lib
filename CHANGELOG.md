@@ -115,6 +115,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   latency in frames, for `LinkTransportClock::set_output_latency_samples()`. On iOS it is the
   route's `outputLatency` plus `IOBufferDuration`, queried live (call it again after a route
   change); elsewhere the buffered frames ahead of the callback.
+- `LFOSourceImpl`: three waveforms. `Noise` eases from one random target to the next each
+  cycle (smooth, unlike S&H). `Steps` and `Table` read a table the host provides through
+  `table_size()` / `table_value()`: one entry per step, or interpolated and wrapping back to the
+  first entry (a drawn shape). `restart_cycle(phase)` starts a new cycle (a new S&H / Noise value)
+  at a phase, e.g. on a note; a new cycle reached through `set_phase()` draws a new Noise target too. Tests: `LFOSource.{StepsHoldsOneTableEntryPerStep,TableInterpolatesAndWrapsToTheFirstEntry,EmptyTableOutputsZero,NoiseIsContinuousAndInRange,SetPhaseJumpsTheCycle,RestartCycleDrawsANewSampleAndHoldValue}`.
+- `GrainEngine::triggered_count()` and `GrainProcessorImpl::grains_triggered()` /
+  `notes_started()` / `gate_held()`: running counts of started grains and notes (wrapping) and
+  the gate as last seen, so a host can clock or gate a modulator from a voice. Test:
+  `GrainEngine.TriggeredCountCountsEveryStartedGrain`.
 - MIDI as notes, controllers and modulation sources, on top of the packets. `midi::EventStream`
   turns a block's packets into `midi::Event`s once per block: `EventDecoder` gives MIDI 1.0 and
   MIDI 2.0 one float form (7 to 32 bits scaled to 0 to 1, pitch bend to -1 to 1, an RPN / NRPN

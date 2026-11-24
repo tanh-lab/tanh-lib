@@ -5,6 +5,7 @@
 #include <tanh/modulation/ModulationSource.h>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 
 namespace thl::inline THL_ABI_NAMESPACE::modulation {
@@ -16,6 +17,9 @@ enum class LFOWaveform {
     SawDown = 3,  // ramp down: +1 -> -1 across one cycle
     Square = 4,
     SampleAndHold = 5,
+    Noise = 6,  // smooth random: a fresh target every cycle, eased into from the last
+    Steps = 7,  // the host's table (table_size() / table_value()), one step per entry
+    Table = 8,  // the host's table read as a drawn shape, interpolated between entries
 };
 
 enum class LFOPolarity { Bipolar = 0, Unipolar = 1 };
@@ -64,9 +68,24 @@ protected:
     /// missed (or already took). Audio thread.
     void set_phase(double phase) noexcept;
 
+    /// Starts a new cycle at @p phase (unwrapped, as for set_phase()), e.g. on a note:
+    /// S&H latches and Noise draws a fresh target even if the cycle number is the same.
+    /// Audio thread.
+    void restart_cycle(double phase) noexcept;
+
+    /// The table Steps and Table read, in [-1, 1]; a host that uses them
+    /// overrides both. Called on the audio thread at the decimation rate, so
+    /// it must be real-time safe. An empty table outputs 0.
+    [[nodiscard]] virtual size_t table_size() const { return 0; }
+    [[nodiscard]] virtual float table_value(size_t /*index*/) const { return 0.0f; }
+
 private:
     template <typename T>
     T get_parameter(Parameter parameter, uint32_t modulation_offset = 0);
+
+    // Steps / Table at `phase` (wrapped to [0, 1)): one entry per step, or a
+    // linear blend of neighbours that wraps from the last entry to the first.
+    float sample_table(float phase, bool interpolate) const;
 
     virtual float get_parameter_float(Parameter parameter, uint32_t modulation_offset = 0) = 0;
     virtual int get_parameter_int(Parameter parameter, uint32_t modulation_offset = 0) = 0;
@@ -80,6 +99,9 @@ private:
     // value on phase wrap for SampleAndHold.
     float next_random();
 
+    // A new cycle began: S&H latches, Noise moves on to a fresh target.
+    void start_new_cycle();
+
     double m_sample_rate = 48000.0;
     float m_phase = 0.0f;
     float m_phase_increment = 0.0f;
@@ -91,6 +113,11 @@ private:
     // S&H state — latched on phase wrap.
     float m_held_value = 0.0f;
     bool m_held_initialized = false;
+
+    // Noise state: the cycle eases from m_noise_from to m_noise_to; on wrap
+    // the target becomes the start and a fresh target is drawn.
+    float m_noise_from = 0.0f;
+    float m_noise_to = 0.0f;
 
     // Smoothing (one-pole slew) state.
     float m_smoothed_value = 0.0f;

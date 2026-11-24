@@ -20,6 +20,8 @@ void LFOSourceImpl::prepare(double sample_rate, size_t samples_per_block, uint32
     // owner explicitly resets fade-in (e.g. on activation transition).
     m_fade_in_value = 1.0f;
     m_held_initialized = false;
+    m_noise_from = next_random();
+    m_noise_to = next_random();
     m_smoothed_value = 0.0f;
     m_cycle_valid = false;
 
@@ -29,6 +31,13 @@ void LFOSourceImpl::prepare(double sample_rate, size_t samples_per_block, uint32
 
 void LFOSourceImpl::reset_fade_in() {
     m_fade_in_value = 0.0f;
+}
+
+void LFOSourceImpl::start_new_cycle() {
+    m_held_value = next_random();
+    m_held_initialized = true;
+    m_noise_from = m_noise_to;
+    m_noise_to = next_random();
 }
 
 float LFOSourceImpl::next_random() {
@@ -62,7 +71,8 @@ float LFOSourceImpl::generate_sample_basic(float phase, LFOWaveform waveform, fl
             return phase < pw ? 1.0f : -1.0f;
         }
 
-        // SampleAndHold is handled in process() via m_held_value, not here.
+        // SampleAndHold, Noise, Steps and Table carry state or read the
+        // host's table, so process() handles them.
         default: return 0.0f;
     }
 }
@@ -85,12 +95,32 @@ void LFOSourceImpl::set_phase(double phase) noexcept {
     // A new cycle that process() did not wrap into (the snap crossed the wrap, or the
     // timeline jumped) latches the S&H value.
     if (m_cycle_valid && target_cycle != m_cycle) {
-        m_held_value = next_random();
-        m_held_initialized = true;
+        start_new_cycle();
     }
     m_cycle = target_cycle;
     m_cycle_valid = true;
     m_phase = static_cast<float>(wrapped);
+    m_samples_until_update = 0;
+}
+
+void LFOSourceImpl::restart_cycle(double phase) noexcept {
+    const double cycle = std::floor(phase);
+    start_new_cycle();
+    m_cycle = static_cast<int64_t>(cycle);
+    m_cycle_valid = true;
+    m_phase = std::clamp(static_cast<float>(phase - cycle), 0.0f, std::nextafter(1.0f, 0.0f));
+    m_samples_until_update = 0;
+}
+
+float LFOSourceImpl::sample_table(float phase, bool interpolate) const {
+    const size_t n = table_size();
+    if (n == 0) { return 0.0f; }
+    const float x = std::clamp(phase, 0.0f, 1.0f) * static_cast<float>(n);
+    const auto i = std::min(static_cast<size_t>(x), n - 1);
+    const float a = std::clamp(table_value(i), -1.0f, 1.0f);
+    if (!interpolate) { return a; }
+    const float b = std::clamp(table_value((i + 1) % n), -1.0f, 1.0f);
+    return a + (b - a) * (x - static_cast<float>(i));
 }
 
 void LFOSourceImpl::process(size_t num_samples, size_t offset) {
@@ -128,6 +158,12 @@ void LFOSourceImpl::process(size_t num_samples, size_t offset) {
                     m_held_initialized = true;
                 }
                 raw = m_held_value;
+            } else if (waveform == LFOWaveform::Noise) {
+                // Cosine ease across the cycle: smooth, no corner at a wrap.
+                const float t = 0.5f - 0.5f * std::cos(m_phase * std::numbers::pi_v<float>);
+                raw = m_noise_from + (m_noise_to - m_noise_from) * t;
+            } else if (waveform == LFOWaveform::Steps || waveform == LFOWaveform::Table) {
+                raw = sample_table(eff_phase, waveform == LFOWaveform::Table);
             } else {
                 raw = generate_sample_basic(eff_phase, waveform, pulse_width);
             }
@@ -182,13 +218,11 @@ void LFOSourceImpl::process(size_t num_samples, size_t offset) {
         m_phase += m_phase_increment;
         if (m_phase >= 1.0f) {
             m_phase -= 1.0f;
-            m_held_value = next_random();
-            m_held_initialized = true;
+            start_new_cycle();
             ++m_cycle;
         } else if (m_phase < prev_phase) {
             // Defensive: handle negative-frequency wrap.
-            m_held_value = next_random();
-            m_held_initialized = true;
+            start_new_cycle();
             --m_cycle;
         }
     }
