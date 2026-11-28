@@ -131,7 +131,8 @@ tanh-lib is licensed per component:
   their objects, while a shared `tanh_dsp` also carries the AGPL code.
 
 - **AGPL-3.0** — all other components and files (`parameters`, `state`, `dsp`, `resonator`,
-  `modulation`, `audio-io`, `net`, `link`, `graph`, `midi`) and files (see [`LICENSE`](LICENSE)).
+  `modulation`, `audio-io`, `net` — UDP, `Sha256`, OSC with its State bridge and HTTP — `link`,
+  `graph`, `midi`) (see [`LICENSE`](LICENSE)).
 
 - **Ableton Link** — `TANH_BUILD_LINK` fetches the Link SDK (GPLv2+ or a
   proprietary licence from Ableton) on desktop and LinkKit (proprietary only) on
