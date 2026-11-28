@@ -47,8 +47,12 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::utils {
  *
  * Threads: prepare() allocates. up(), down() and reset() are real-time safe and belong to the
  * audio thread. Every channel has its own filter state for each direction, so channels may be
- * processed in any order; one scratch buffer is shared, so calls are not reentrant. Denormals
- * are left to the host's flush-to-zero.
+ * processed in any order; one scratch buffer is shared, so calls are not reentrant.
+ *
+ * Denormals: the FIRs hold nothing that decays. LowLatency's allpass sections are recursive, so
+ * after a signal their states decay through the subnormal range, which is slow on many CPUs;
+ * every up() and down() call sets each state below k_flush_below to 0, whatever the host's
+ * flush-to-zero.
  */
 class TANH_API Oversampler {
 public:
@@ -57,6 +61,9 @@ public:
         Two = 2,
         Four = 4,
     };
+
+    /// LowLatency: an allpass state below this magnitude is set to 0 after every call.
+    static constexpr float k_flush_below = 1e-20f;
 
     /// The halfband filters: linear-phase FIRs, or polyphase-allpass IIRs of a few frames' delay.
     enum class Filter {
@@ -159,6 +166,8 @@ private:
                                     const float* input,
                                     float* output,
                                     size_t num_samples) noexcept TANH_NONBLOCKING_FUNCTION;
+    /// Sets every value of @p state below k_flush_below to 0.
+    static void flush_denormals(AllpassState& state) noexcept TANH_NONBLOCKING_FUNCTION;
     static void allpass_decimate(const AllpassHalfband& filter,
                                  AllpassState& state,
                                  const float* input,

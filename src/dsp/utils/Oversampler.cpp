@@ -221,6 +221,15 @@ float allpass_branch(const float* coefficients,
 
 }  // namespace
 
+void Oversampler::flush_denormals(AllpassState& state) noexcept TANH_NONBLOCKING_FUNCTION {
+    const auto flush = [](float& value) TANH_NONBLOCKING_FUNCTION {
+        if (std::abs(value) < k_flush_below) { value = 0.0f; }
+    };
+    for (float& value : state.m_branch0) { flush(value); }
+    for (float& value : state.m_branch1) { flush(value); }
+    flush(state.m_held);
+}
+
 void Oversampler::allpass_interpolate(const AllpassHalfband& filter,
                                       AllpassState& state,
                                       const float* input,
@@ -236,6 +245,7 @@ void Oversampler::allpass_interpolate(const AllpassHalfband& filter,
         output[(2 * i) + 1] =
             allpass_branch(filter.m_branch1.data(), sections1, state.m_branch1.data(), input[i]);
     }
+    flush_denormals(state);
 }
 
 void Oversampler::allpass_decimate(const AllpassHalfband& filter,
@@ -259,6 +269,7 @@ void Oversampler::allpass_decimate(const AllpassHalfband& filter,
         output[i] = 0.5f * (even + state.m_held);
         state.m_held = odd;
     }
+    flush_denormals(state);
 }
 
 void Oversampler::allocate(StepState& state, const Halfband& filter, size_t max_input) {

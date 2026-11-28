@@ -266,6 +266,35 @@ TEST(Oversampler, ResetStartsFromSilence) {
     }
 }
 
+// LowLatency's allpass states decay after a signal; the oversampler sets them to 0 before they
+// turn subnormal, so neither direction ever puts out a subnormal sample and silence becomes
+// exact zeros.
+TEST(Oversampler, LowLatencyStatesNeverTurnSubnormal) {
+    for (const Factor factor : {Factor::Two, Factor::Four}) {
+        Oversampler oversampler;
+        oversampler.prepare(factor, 1, 256, Filter::LowLatency);
+        std::vector<float> input = sine(48128, 3000.0, 0.9);  // 188 blocks of 256
+        std::fill(input.begin() + 2048, input.end(), 0.0f);
+        std::vector<float> high(256 * oversampler.factor());
+        std::vector<float> output(input.size());
+        size_t subnormal = 0;
+        for (size_t start = 0; start < input.size(); start += 256) {
+            const std::span<float> block_high(high);
+            oversampler.up(0, std::span(input).subspan(start, 256), block_high);
+            for (const float s : block_high) {
+                if (std::fpclassify(s) == FP_SUBNORMAL) { ++subnormal; }
+            }
+            oversampler.down(0, block_high, std::span(output).subspan(start, 256));
+        }
+        for (const float s : output) {
+            if (std::fpclassify(s) == FP_SUBNORMAL) { ++subnormal; }
+        }
+        EXPECT_EQ(subnormal, 0u) << "factor " << oversampler.factor();
+        const auto tail = std::span<const float>(output).last(24000);
+        EXPECT_TRUE(std::all_of(tail.begin(), tail.end(), [](float s) { return s == 0.0f; }));
+    }
+}
+
 TEST(Oversampler, PrepareRejectsAnEmptyBlock) {
     Oversampler oversampler;
     EXPECT_THROW(oversampler.prepare(Factor::Two, 1, 0), std::invalid_argument);
