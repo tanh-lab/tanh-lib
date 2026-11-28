@@ -51,6 +51,7 @@ struct FakeDevice {
     std::vector<Write> m_writes;   // every write, failed ones too
     std::optional<size_t> m_reads_that_succeed;   // nullopt: all
     std::optional<size_t> m_writes_that_succeed;  // nullopt: all
+    bool m_released = false;                      // the sensor's FakeRegisters was destroyed
 
     void set_conf(uint16_t conf) {
         m_registers[k_conf_high] = static_cast<uint8_t>(conf >> 8u);
@@ -64,6 +65,11 @@ struct FakeDevice {
 class FakeRegisters final : public I2cRegisters {
 public:
     explicit FakeRegisters(FakeDevice& device) : m_device(device) {}
+    ~FakeRegisters() override { m_device.m_released = true; }
+    FakeRegisters(const FakeRegisters&) = delete;
+    FakeRegisters& operator=(const FakeRegisters&) = delete;
+    FakeRegisters(FakeRegisters&&) = delete;
+    FakeRegisters& operator=(FakeRegisters&&) = delete;
 
     bool read_registers(uint8_t first_register, std::span<uint8_t> out) override {
         m_device.m_reads.push_back(first_register);
@@ -411,4 +417,28 @@ TEST(As5600Registers, AMovedFromSensorMakesNoTransfer) {
     // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
     EXPECT_EQ(device.m_reads.size(), 1u);
     EXPECT_TRUE(device.m_writes.empty());
+    EXPECT_FALSE(device.m_released);
+}
+
+TEST(As5600Registers, MoveAssignmentReleasesTheTargetsRegisters) {
+    FakeDevice old_device;
+    FakeDevice new_device;
+    new_device.m_registers[0x0D] = 0x34;
+    As5600 target = sensor_on(old_device);
+    As5600 source = sensor_on(new_device);
+    target = std::move(source);
+    EXPECT_TRUE(old_device.m_released);
+    EXPECT_FALSE(new_device.m_released);
+    EXPECT_EQ(target.read_raw_angle(), std::optional<uint32_t>(0x34));
+    // The moved-from state is what is tested here.
+    // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    EXPECT_EQ(source.read_raw_angle(), std::nullopt);
+    EXPECT_EQ(source.read_magnet_status(), As5600::Magnet::Unknown);
+    EXPECT_EQ(source.read_configuration(), std::nullopt);
+    EXPECT_EQ(source.configure_filters({}), ConfigureResult::TransferFailed);
+    // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    EXPECT_TRUE(old_device.m_reads.empty());
+    EXPECT_TRUE(old_device.m_writes.empty());
+    EXPECT_EQ(new_device.m_reads, (std::vector<uint8_t>{0x0C}));
+    EXPECT_TRUE(new_device.m_writes.empty());
 }
