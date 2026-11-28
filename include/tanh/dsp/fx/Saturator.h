@@ -49,14 +49,17 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::fx {
  *   switching crossfades between them over k_crossfade_ms. While ADAA is off its state follows
  *   the signal, so it comes back without a transient.
  *
- * While the curve runs, the output lags the input by latency() frames, and latency_samples()
- * says so. Both are whole frames: the oversampler's latency() (LinearPhase: its exact round
- * trip; LowLatency: its group delay at 1 kHz of 48 kHz, rounded). The curve's two-point
- * evaluation, with ADAA or without, lags half an oversampled sample more (1/8 frame at 4x, 1/4
- * at 2x), which they leave out.
+ * While the curve runs, the output lags the input by latency() frames: the oversampler's
+ * latency(), whole frames (LinearPhase: its exact round trip; LowLatency: its group delay at
+ * 1 kHz of 48 kHz, rounded). The curve's two-point evaluation, with ADAA or without, lags half
+ * an oversampled sample more (1/8 frame at 4x, 1/4 at 2x), which latency() leaves out.
+ * - LinearPhase: latency_samples() is latency() while the curve runs and 0 in the bypass;
+ *   max_latency_samples() is latency(). A Graph delays the other paths and the dry by it.
+ * - LowLatency: latency_samples() and max_latency_samples() are 0. Its delay is a phase
+ *   response, as an IIR equaliser's is, and process_with_dry() gives the dry that phase (below).
  *
  * Drive 0 is a bypass: process() leaves the samples bit for bit as they were and runs no
- * filter, and latency_samples() is 0 (max_latency_samples() is latency()). Leaving or entering
+ * filter, and latency_samples() is 0. Leaving or entering
  * the bypass crossfades between the dry input and the curve's output over k_crossfade_ms. The
  * dry input is not delayed (the bypass it comes from is not), so with either filter the
  * crossfade is unmatched and combs briefly where it mixes the two: for 10 ms, with notches
@@ -72,10 +75,15 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::fx {
  * are smoothed towards what was read (time constant k_smoothing_ms) and the curve ramps
  * linearly across the block, so a step does not click.
  *
- * process_with_dry() is BaseProcessor's and gives the input itself, undelayed. With
- * LinearPhase that is the dry signal with the phase of process(), as BaseProcessor's contract
- * asks. LowLatency's phase is not a delay plus nothing, so there the dry matches the phase
- * only at low frequencies.
+ * process_with_dry() gives the dry signal with the phase of process(), as BaseProcessor's
+ * contract asks:
+ * - LinearPhase: BaseProcessor's, the input itself (its phase is the delay, which is
+ *   latency_samples()).
+ * - LowLatency: the input through a second oversampler of the same filters and the curve's
+ *   linear part (its two-point evaluation, without the curve), so a quiet signal comes out of
+ *   both alike; through the bypass and its crossfade it follows process() the same way. Only
+ *   process_with_dry() runs that chain: after plain process() calls its first dry block starts
+ *   from the chain's old state.
  *
  * Threads: prepare() allocates. process() and reset() are real-time safe and belong to the
  * audio thread. Denormals are left to the host's flush-to-zero.
@@ -111,6 +119,12 @@ public:
     /// Saturates @p buffer in place; channels beyond the prepared count pass unchanged.
     void process(thl::core::BufferView buffer,
                  uint32_t modulation_offset = 0) TANH_NONBLOCKING_FUNCTION override;
+
+    /// process(), also writing the dry signal into @p dry (see the class comment): the input
+    /// itself with LinearPhase, the input through the same filters with LowLatency.
+    void process_with_dry(thl::core::BufferView buffer,
+                          uint32_t modulation_offset,
+                          thl::core::BufferView dry) TANH_NONBLOCKING_FUNCTION override;
 
     /// Clears the filters' state and ends the smoothing and any crossfade at the parameters
     /// last read.
@@ -164,16 +178,20 @@ private:
         [[nodiscard]] float apply(float x) const TANH_NONBLOCKING_FUNCTION {
             return at_argument(argument(x));
         }
-        /// The coefficients a fraction @p t of the way from @p from to @p to.
+        /// The coefficients a fraction @p t of the way from @p from to @p to: gain, bias and
+        /// tanh(bias) interpolated, the output gain 1 over the slope at rest of those, so a quiet
+        /// signal keeps its level through a ramp too.
         [[nodiscard]] static Curve lerp(const Curve& from,
                                         const Curve& to,
                                         float t) TANH_NONBLOCKING_FUNCTION {
             const auto at = [t](float a, float b)
                                 TANH_NONBLOCKING_FUNCTION { return a + ((b - a) * t); };
-            return {.m_gain = at(from.m_gain, to.m_gain),
-                    .m_bias = at(from.m_bias, to.m_bias),
-                    .m_tanh_bias = at(from.m_tanh_bias, to.m_tanh_bias),
-                    .m_output = at(from.m_output, to.m_output)};
+            Curve curve{.m_gain = at(from.m_gain, to.m_gain),
+                        .m_bias = at(from.m_bias, to.m_bias),
+                        .m_tanh_bias = at(from.m_tanh_bias, to.m_tanh_bias)};
+            curve.m_output =
+                1.0f / (curve.m_gain * (1.0f - (curve.m_tanh_bias * curve.m_tanh_bias)));
+            return curve;
         }
 
         friend bool operator==(const Curve&, const Curve&) = default;
@@ -189,8 +207,13 @@ private:
     /// Starts every channel's ADAA state at rest at @p bias.
     void prime_antiderivative(float bias) TANH_NONBLOCKING_FUNCTION;
     void read_parameters(uint32_t modulation_offset) TANH_NONBLOCKING_FUNCTION;
-    /// Frames [offset, offset + num_samples) of @p buffer, num_samples <= m_max_block.
+    /// What latency_samples() reports while the curve runs: latency() with LinearPhase, 0 with
+    /// LowLatency.
+    [[nodiscard]] uint32_t reported_latency() const;
+    /// Frames [offset, offset + num_samples) of @p buffer, num_samples <= m_max_block, and of
+    /// @p dry (LowLatency's process_with_dry(), or null) through the dry chain.
     void process_block(thl::core::BufferView& buffer,
+                       thl::core::BufferView* dry,
                        size_t num_channels,
                        size_t offset,
                        size_t num_samples) TANH_NONBLOCKING_FUNCTION;
@@ -221,8 +244,10 @@ private:
     float m_adaa_step = 0.0f;  // per oversampled sample
     std::vector<AntiderivativeState> m_antiderivative;  // per channel
     utils::Oversampler m_oversampler;
-    std::vector<float> m_oversampled;  // max_block * factor
-    std::vector<float> m_dry;          // max_block: one channel's input during a crossfade
+    utils::Oversampler m_dry_oversampler;  // LowLatency: process_with_dry()'s chain
+    std::vector<float> m_dry_last;         // per channel: the dry chain's last oversampled sample
+    std::vector<float> m_oversampled;      // max_block * factor
+    std::vector<float> m_dry;              // max_block: one channel's input during a crossfade
 };
 
 }  // namespace thl::inline THL_ABI_NAMESPACE::dsp::fx

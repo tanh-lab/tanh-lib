@@ -605,20 +605,65 @@ TEST(Saturator, LatencyIsReportedWhileTheCurveRuns) {
             EXPECT_EQ(saturator.filter(), filter);
             saturator.prepare(k_rate, 256, 1);
             const auto latency = static_cast<uint32_t>(saturator.latency());
+            // LowLatency's delay is a phase response, reported as none (and the dry follows it).
+            const uint32_t reported = filter == Filter::LinearPhase ? latency : 0u;
             if (filter == Filter::LinearPhase) {
                 EXPECT_EQ(latency, factor == Factor::Two ? 39u : 48u);
             } else {
                 EXPECT_EQ(latency, factor == Factor::Two ? 4u : 5u);
             }
-            EXPECT_EQ(saturator.max_latency_samples(), latency);
+            EXPECT_EQ(saturator.max_latency_samples(), reported);
             EXPECT_EQ(saturator.latency_samples(), 0u);  // drive 0: the bypass
             saturator.set_drive_db(6.0f);
             (void)render(saturator, noise(256, 0.5f));
-            EXPECT_EQ(saturator.latency_samples(), latency);
+            EXPECT_EQ(saturator.latency_samples(), reported);
             saturator.set_drive_db(0.0f);
             (void)render(saturator, noise(1024, 0.5f));  // past the crossfade
             EXPECT_EQ(saturator.latency_samples(), 0u);
         }
+    }
+}
+
+// A quiet signal comes out of the curve as it goes in, so the wet and the dry of
+// process_with_dry() line up: with LowLatency the dry goes through the same filters and is the
+// wet sample for sample, through the bypass, its crossfades and the curve; with LinearPhase the
+// dry is the input and lines up with the wet latency_samples() later (up to the curve's half
+// oversampled sample, which the tolerance allows for).
+TEST(Saturator, DryLinesUpWithTheWetOfAQuietSignal) {
+    std::vector<float> input = sine(24000, 300.0, 0.0005);
+    const std::vector<float> mid = sine(24000, 1000.0, 0.0005);
+    for (size_t n = 0; n < input.size(); ++n) { input[n] += mid[n]; }
+    for (const Filter filter : {Filter::LinearPhase, Filter::LowLatency}) {
+        TestSaturator saturator = settled(0.0f, 0.0f, Factor::Four, true, filter);
+        std::vector<float> wet = input;
+        std::vector<float> dry(input.size(), 0.0f);
+        for (size_t start = 0; start < wet.size(); start += 256) {
+            if (start == 4096) { saturator.set_drive_db(6.0f); }   // out of the bypass
+            if (start == 16384) { saturator.set_drive_db(0.0f); }  // back into it
+            float* w = wet.data() + start;
+            float* d = dry.data() + start;
+            saturator.process_with_dry(BufferView(w, 256), 0, BufferView(d, 256));
+        }
+        // LowLatency: everywhere. LinearPhase: while the curve runs, past the crossfade in and
+        // before the one out (the bypass is undelayed, the Graph's delay of the dry is not).
+        const bool linear_phase = filter == Filter::LinearPhase;
+        const size_t lag = linear_phase ? saturator.latency() : 0;
+        const size_t first = linear_phase ? 4096 + 480 + 256 : 1024;
+        const size_t last = linear_phase ? 16384 : wet.size();
+        float worst = 0.0f;
+        size_t worst_at = 0;
+        for (size_t n = first; n < last; ++n) {
+            if (std::abs(wet[n] - dry[n - lag]) > worst) {
+                worst = std::abs(wet[n] - dry[n - lag]);
+                worst_at = n;
+            }
+        }
+        // LowLatency: 1e-9 where the drive is settled (the curve's cubic term), 7e-8 while it
+        // ramps (-83 dB of the signal: the two-point evaluation takes the previous argument at
+        // the previous gain); LinearPhase: also the eighth of a frame between the wet and the
+        // dry, at 1 kHz 1.6 % of it.
+        EXPECT_LT(worst, filter == Filter::LowLatency ? 1e-7f : 2e-5f)
+            << "filter " << static_cast<int>(filter) << ", at frame " << worst_at;
     }
 }
 
@@ -656,6 +701,7 @@ namespace {
 
 float rt_block(TestSaturator& saturator,
                float* const* channels,
+               float* const* dry,
                size_t frames,
                float drive_db,
                float asymmetry,
@@ -663,7 +709,11 @@ float rt_block(TestSaturator& saturator,
     saturator.set_drive_db(drive_db);
     saturator.set_asymmetry(asymmetry);
     saturator.set_antialiasing(antialiasing);
-    saturator.process(BufferView(channels, 2, frames));
+    if (dry != nullptr) {
+        saturator.process_with_dry(BufferView(channels, 2, frames), 0, BufferView(dry, 2, frames));
+    } else {
+        saturator.process(BufferView(channels, 2, frames));
+    }
     return channels[0][frames - 1] + channels[1][frames - 1];
 }
 
@@ -678,13 +728,23 @@ TEST(Saturator, AudioPathIsRealtimeSafe) {
         std::vector<float> left = noise(256, 0.5f, 1);
         std::vector<float> right = noise(256, 0.5f, 2);
         std::array<float*, 2> channels{left.data(), right.data()};
+        std::vector<float> dry_left(256);
+        std::vector<float> dry_right(256);
+        std::array<float*, 2> dry{dry_left.data(), dry_right.data()};
         float acc = 0.0f;
         for (size_t block = 0; block < 200; ++block) {
             const float drive_db = (block / 50) % 2 == 1 ? 18.0f : 0.0f;
             const float asymmetry = block > 100 ? 1.0f : 0.0f;
             const bool antialiasing = (block / 25) % 2 == 0;
-            acc += std::abs(
-                rt_block(saturator, channels.data(), 256, drive_db, asymmetry, antialiasing));
+            // Every other block with the dry, so both paths run.
+            float* const* with_dry = block % 2 == 0 ? dry.data() : nullptr;
+            acc += std::abs(rt_block(saturator,
+                                     channels.data(),
+                                     with_dry,
+                                     256,
+                                     drive_db,
+                                     asymmetry,
+                                     antialiasing));
         }
         EXPECT_GT(acc, 0.0f);
     }

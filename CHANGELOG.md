@@ -42,7 +42,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   consecutive arguments, so both paths delay by the same half oversampled sample (which
   `latency()` leaves out) and lower 20 kHz the same (0.47 dB at 4x). Switching ADAA crossfades
   the two over 10 ms from a state kept primed. While
-  the curve runs, `latency_samples()` reports `latency()`. Drive 0 is a bit-exact bypass that
+  the curve runs, `latency_samples()` reports `latency()` with `LinearPhase`; with
+  `LowLatency` it is 0 (the delay is a phase response) and `process_with_dry()` gives the input
+  through a second chain of the same filters and the curve's linear part, so the wet and the
+  dry of a quiet signal line up. Drive 0 is a bit-exact bypass that
   runs no filter (latency 0), entered and left through a 10 ms crossfade. The parameters are
   smoothed per block and ramped across it.
 

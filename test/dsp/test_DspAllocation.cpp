@@ -179,6 +179,8 @@ TEST(DspAllocation, SaturatorAllocatesNothingOncePrepared) {
         saturator.prepare(48000.0, 256, 2);
         std::vector<float> left = sine(4096, 440.0, 0.5);
         std::vector<float> right = sine(4096, 3000.0, 0.5);
+        std::vector<float> dry_left(4096);
+        std::vector<float> dry_right(4096);
         const uint64_t count = allocations_of([&] {
             // The bypass, the crossfade into the curve, the ramps, switching ADAA, a block
             // longer than max_block, the crossfade out and reset().
@@ -187,7 +189,14 @@ TEST(DspAllocation, SaturatorAllocatesNothingOncePrepared) {
                 saturator.m_asymmetry = start >= 2048 ? 1.0f : 0.0f;
                 saturator.m_antialiasing = (start / 512) % 2 == 0 ? 1.0f : 0.0f;
                 std::array<float*, 2> channels{left.data() + start, right.data() + start};
-                saturator.process(BufferView(channels.data(), 2, 512));
+                std::array<float*, 2> dry{dry_left.data() + start, dry_right.data() + start};
+                if ((start / 512) % 2 == 0) {
+                    saturator.process(BufferView(channels.data(), 2, 512));
+                } else {
+                    saturator.process_with_dry(BufferView(channels.data(), 2, 512),
+                                               0,
+                                               BufferView(dry.data(), 2, 512));
+                }
             }
             saturator.reset();
         });

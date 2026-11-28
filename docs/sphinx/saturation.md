@@ -68,9 +68,14 @@ the two copies comb a little for those 10 ms; this is accepted. Between reads th
 towards what was read, once per block (time constant `k_smoothing_ms`, 20 ms), and the
 curve's coefficients ramp linearly across the block, so a step does not click.
 
-`process_with_dry()` is `BaseProcessor`'s and gives the input undelayed: with `LinearPhase`
-that is the dry signal with the phase of `process()`; with `LowLatency`, whose phase is not a
-pure delay, it matches only at low frequencies.
+`process_with_dry()` gives the dry signal with the phase of `process()`, as `BaseProcessor`'s
+contract asks. With `LinearPhase` it is the input itself, its phase being the delay that
+`latency_samples()` reports. With `LowLatency` it is the input through a second oversampler of
+the same filters and the curve's linear part (its two-point evaluation without the tanh), so a
+quiet signal comes out of the wet and the dry alike (−60 dBFS: within 1e-9 of the signal where
+the drive is settled, 7e-8 while it ramps), through the bypass and its crossfades too. Only
+`process_with_dry()` runs that chain; after plain `process()` calls its first dry block starts
+from the chain's old state.
 
 ## Oversampling
 
@@ -110,9 +115,7 @@ The bypass crossfade mixes the undelayed dry input with the curve's output, so f
 it combs: notches every 1 kHz from 500 Hz up at 4× with `LinearPhase`, every 9.6 kHz from
 4.8 kHz up with `LowLatency`. Running the dry signal through the same filters would match the
 phases, but the output would then step from the bypass's undelayed input to that delayed copy
-at the crossfade's first sample. `process_with_dry()` likewise gives the input undelayed: the
-dry with the phase of `process()` for `LinearPhase`, and only at low frequencies for
-`LowLatency`, whose phase is not a pure delay.
+at the crossfade's first sample.
 
 The oversampler serves any other nonlinearity the same way, channel by channel:
 
@@ -164,8 +167,11 @@ The Antialiasing parameter switches ADAA (on above 0.5; give 1 by default). A sw
 crossfades between the two aligned paths over `k_crossfade_ms`. While ADAA is off, its state
 follows the curve's argument, so switching it back on starts without a transient.
 
-While the curve runs, `latency_samples()` (what a `Graph` compensates) is `latency()`. In the
-bypass it is 0, and `max_latency_samples()` is `latency()`.
+`latency_samples()` is what a `Graph` compensates. With `LinearPhase` it is `latency()` while
+the curve runs and 0 in the bypass, and `max_latency_samples()` is `latency()`. With
+`LowLatency` both are 0: its few frames of delay are a phase response, as an IIR equaliser's
+are, and `process_with_dry()` gives the dry that phase. `latency()` and the oversampler's
+`group_delay()` still give the delay to a caller that accounts for it.
 
 ## Measured
 

@@ -1,5 +1,7 @@
 #include <tanh/core/AbiNamespace.h>
+#include <tanh/core/BufferOperations.h>
 #include <tanh/core/BufferView.h>
+#include <tanh/dsp/BaseProcessor.h>
 #include <tanh/dsp/fx/Saturator.h>
 #include <tanh/dsp/utils/Oversampler.h>
 #include <tanh/utils/RealtimeSanitizer.h>
@@ -95,7 +97,11 @@ void SaturatorImpl::prepare(const double& sample_rate,
     m_mix_step = static_cast<float>(1.0 / std::max(1.0, k_crossfade_ms * 1e-3 * sample_rate));
     m_adaa_step = m_mix_step / static_cast<float>(m_oversampler.factor());
     m_antiderivative.assign(num_channels, AntiderivativeState{});
-    set_max_latency_samples(static_cast<uint32_t>(m_oversampler.latency()));
+    if (m_filter == utils::Oversampler::Filter::LowLatency) {
+        m_dry_oversampler.prepare(m_factor, num_channels, samples_per_block, m_filter);
+        m_dry_last.assign(num_channels, 0.0f);
+    }
+    set_max_latency_samples(reported_latency());
     read_parameters(0);
     reset();
 }
@@ -113,8 +119,16 @@ void SaturatorImpl::prime_antiderivative(float bias) TANH_NONBLOCKING_FUNCTION {
     }
 }
 
+uint32_t SaturatorImpl::reported_latency() const {
+    return m_filter == utils::Oversampler::Filter::LinearPhase
+               ? static_cast<uint32_t>(m_oversampler.latency())
+               : 0;
+}
+
 void SaturatorImpl::reset() TANH_NONBLOCKING_FUNCTION {
     m_oversampler.reset();
+    m_dry_oversampler.reset();
+    std::ranges::fill(m_dry_last, 0.0f);
     m_drive_db = m_target_drive_db;
     m_asymmetry = m_target_asymmetry;
     m_curve = curve_at(m_drive_db, m_asymmetry);
@@ -122,7 +136,7 @@ void SaturatorImpl::reset() TANH_NONBLOCKING_FUNCTION {
     m_mix = m_active ? 1.0f : 0.0f;
     m_adaa_mix = m_target_antialiasing ? 1.0f : 0.0f;
     prime_antiderivative(m_curve.m_bias);
-    set_latency_samples(m_active ? static_cast<uint32_t>(m_oversampler.latency()) : 0);
+    set_latency_samples(m_active ? reported_latency() : 0);
 }
 
 void SaturatorImpl::process(thl::core::BufferView buffer,
@@ -132,11 +146,40 @@ void SaturatorImpl::process(thl::core::BufferView buffer,
     const size_t num_channels = std::min(buffer.get_num_channels(), m_oversampler.num_channels());
     const size_t num_samples = buffer.get_num_samples();
     for (size_t offset = 0; offset < num_samples; offset += m_max_block) {
-        process_block(buffer, num_channels, offset, std::min(m_max_block, num_samples - offset));
+        process_block(buffer,
+                      nullptr,
+                      num_channels,
+                      offset,
+                      std::min(m_max_block, num_samples - offset));
+    }
+}
+
+void SaturatorImpl::process_with_dry(thl::core::BufferView buffer,
+                                     uint32_t modulation_offset,
+                                     thl::core::BufferView dry) TANH_NONBLOCKING_FUNCTION {
+    if (m_filter == utils::Oversampler::Filter::LinearPhase || dry.get_num_channels() == 0 ||
+        m_max_block == 0) {
+        BaseProcessor::process_with_dry(buffer, modulation_offset, dry);
+        return;
+    }
+    // The dry starts as the input (what it stays in the bypass); process_block() takes it through
+    // the dry chain wherever the curve runs.
+    thl::core::BufferOperations::copy(dry, buffer);
+    read_parameters(modulation_offset);
+    const size_t num_channels =
+        std::min({buffer.get_num_channels(), dry.get_num_channels(), m_oversampler.num_channels()});
+    const size_t num_samples = std::min(buffer.get_num_samples(), dry.get_num_samples());
+    for (size_t offset = 0; offset < num_samples; offset += m_max_block) {
+        process_block(buffer,
+                      &dry,
+                      num_channels,
+                      offset,
+                      std::min(m_max_block, num_samples - offset));
     }
 }
 
 void SaturatorImpl::process_block(thl::core::BufferView& buffer,
+                                  thl::core::BufferView* dry,
                                   size_t num_channels,
                                   size_t offset,
                                   size_t num_samples) TANH_NONBLOCKING_FUNCTION {
@@ -146,6 +189,8 @@ void SaturatorImpl::process_block(thl::core::BufferView& buffer,
         // Out of the bypass: the filters start from silence and the curve from Drive 0, while
         // the output crossfades from the dry input to it.
         m_oversampler.reset();
+        m_dry_oversampler.reset();
+        std::ranges::fill(m_dry_last, 0.0f);
         m_active = true;
         m_mix = 0.0f;
         m_drive_db = 0.0f;
@@ -153,7 +198,7 @@ void SaturatorImpl::process_block(thl::core::BufferView& buffer,
         m_curve = curve_at(m_drive_db, m_asymmetry);
         m_adaa_mix = m_target_antialiasing ? 1.0f : 0.0f;
         prime_antiderivative(m_curve.m_bias);
-        set_latency_samples(static_cast<uint32_t>(m_oversampler.latency()));
+        set_latency_samples(reported_latency());
     }
 
     // The parameters move once per block; the curve ramps from where they were to where they
@@ -187,6 +232,28 @@ void SaturatorImpl::process_block(thl::core::BufferView& buffer,
     for (size_t channel = 0; channel < num_channels; ++channel) {
         const std::span<float> samples(buffer.get_write_pointer(channel) + offset, num_samples);
         if (crossfading) { std::ranges::copy(samples, m_dry.begin()); }
+        if (dry != nullptr) {
+            // The dry chain: the same filters and the curve's linear part, its two-point
+            // evaluation (the curve's slope at rest is 1).
+            const std::span<float> dry_samples(dry->get_write_pointer(channel) + offset,
+                                               num_samples);
+            m_dry_oversampler.up(channel, dry_samples, high);
+            float last = m_dry_last[channel];
+            for (float& x : high) {
+                const float current = x;
+                x = 0.5f * (current + last);
+                last = current;
+            }
+            m_dry_last[channel] = last;
+            m_dry_oversampler.down(channel, high, dry_samples);
+            if (crossfading) {
+                float mix = mix_from;
+                for (size_t n = 0; n < num_samples; ++n) {
+                    mix = std::clamp(mix + mix_step, 0.0f, 1.0f);
+                    dry_samples[n] = m_dry[n] + (mix * (dry_samples[n] - m_dry[n]));
+                }
+            }
+        }
         m_oversampler.up(channel, samples, high);
         shape_block(high.data(),
                     oversampled,
