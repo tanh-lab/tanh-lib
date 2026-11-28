@@ -101,7 +101,9 @@ public:
         m_table[0] = 1.0f;
     }
 
-    [[nodiscard]] bool prepared() const noexcept { return !m_table.empty(); }
+    [[nodiscard]] bool prepared() const noexcept TANH_NONBLOCKING_FUNCTION {
+        return !m_table.empty();
+    }
 
     /// Zero crossings per side at stretch 1.
     [[nodiscard]] size_t zero_crossings() const noexcept { return m_zero_crossings; }

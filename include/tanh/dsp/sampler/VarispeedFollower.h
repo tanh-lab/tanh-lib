@@ -1,6 +1,7 @@
 #pragma once
 
 #include <tanh/core/AbiNamespace.h>
+#include <tanh/dsp/sampler/VarispeedSettings.h>
 #include <tanh/utils/RealtimeSanitizer.h>
 
 #include <algorithm>
@@ -55,7 +56,8 @@ enum class VarispeedMode {
  * targets and settings are ignored.
  *
  * @par Real-Time Safety
- * Header-only and allocation free; every member is real-time safe. Call the
+ * Header-only and allocation free. prepare() may throw (bad settings);
+ * every other member is real-time safe. Call the
  * setters from the thread that calls step().
  */
 class VarispeedFollower {
@@ -74,10 +76,13 @@ public:
     }
 
     /// Sets the time base and the speed limit, and resets to position 0.
+    /// Throws std::invalid_argument for a sample rate below
+    /// k_varispeed_min_sample_rate or a max speed outside
+    /// (0, k_varispeed_max_speed], as validate_varispeed_settings() does.
     void prepare(double sample_rate, double max_speed) {
-        m_sample_rate =
-            sample_rate > 0.0 && std::isfinite(sample_rate) ? sample_rate : k_default_sample_rate;
-        m_max_speed = std::isfinite(max_speed) ? std::max(0.0, max_speed) : 0.0;
+        validate_varispeed_settings(sample_rate, VarispeedSettings{.m_max_speed = max_speed});
+        m_sample_rate = sample_rate;
+        m_max_speed = max_speed;
         update_follow_coefficients();
         update_speed_coefficient();
         reset(0.0);
@@ -155,13 +160,13 @@ public:
     }
 
     /// Current position in frames (unwrapped, signed).
-    [[nodiscard]] double position() const noexcept { return m_position; }
+    [[nodiscard]] double position() const noexcept TANH_NONBLOCKING_FUNCTION { return m_position; }
 
     /// Current speed in frames per frame: the step the last step() made.
-    [[nodiscard]] double speed() const noexcept { return m_speed; }
+    [[nodiscard]] double speed() const noexcept TANH_NONBLOCKING_FUNCTION { return m_speed; }
 
     /// Current mode.
-    [[nodiscard]] VarispeedMode mode() const noexcept { return m_mode; }
+    [[nodiscard]] VarispeedMode mode() const noexcept TANH_NONBLOCKING_FUNCTION { return m_mode; }
 
 private:
     static constexpr double k_default_sample_rate = 48000.0;
