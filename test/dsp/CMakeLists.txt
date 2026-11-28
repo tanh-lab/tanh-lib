@@ -114,6 +114,7 @@ target_link_libraries(${PROJECT_NAME}
 # Benchmark target
 add_executable(benchmark_dsp
 	benchmark_Granular.cpp
+	benchmark_Saturator.cpp
 )
 target_link_libraries(benchmark_dsp
 	PRIVATE
