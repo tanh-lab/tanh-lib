@@ -117,7 +117,9 @@ signal handler; ``run()`` returns after the current tick, or within 10 ms when
 it is between ticks.
 
 The loop is as precise as the platform's sleep: well under a millisecond on
-Linux and macOS. Windows sleeps in steps of its 15.6 ms default timer, which
+Linux and macOS when the machine is idle. On a loaded machine a wake-up can come
+several periods late (4 to 12 ms behind a 4 ms grid on a busy macOS CI runner);
+the deadlines it misses are skipped and counted as a slow tick's are. Windows sleeps in steps of its 15.6 ms default timer, which
 would turn a 4 ms loop into a 64 Hz one with three overruns per tick, so there
 ``run()`` waits on a high-resolution waitable timer (Windows 10 1803 and later,
 about 0.5 ms). That timer leaves the system-wide timer resolution alone, unlike

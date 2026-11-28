@@ -20,9 +20,11 @@ namespace thl::inline THL_ABI_NAMESPACE::core {
 /// starts on the grid again.
 ///
 /// Sleeping is as precise as the platform's timer: well under a millisecond on Linux and
-/// macOS. On Windows, run() waits on a high-resolution waitable timer (Windows 10 1803 and
-/// later, about 0.5 ms) instead of the 15.6 ms default system timer, without changing the
-/// system-wide timer resolution; older Windows falls back to that default timer.
+/// macOS when the machine is idle. On a loaded one a wake-up can come several periods late,
+/// and the deadlines it misses are skipped and counted as a slow tick's are. On Windows, run()
+/// waits on a high-resolution waitable timer (Windows 10 1803 and later, about 0.5 ms) instead
+/// of the 15.6 ms default system timer, without changing the system-wide timer resolution;
+/// older Windows falls back to that default timer.
 class TANH_API ControlLoop {
 public:
     /// @p period is at least 1 µs.
