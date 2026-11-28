@@ -11,6 +11,7 @@
 #include "dsp/sampler/SamplePlayer.h"
 #include "dsp/sampler/VarispeedFollower.h"
 #include "dsp/sampler/VarispeedHead.h"
+#include "dsp/sampler/VarispeedSettings.h"
 #include "dsp/sampler/VarispeedWriter.h"
 #include "dsp/slicing/SliceMap.h"
 #include "dsp/slicing/SliceSteps.h"

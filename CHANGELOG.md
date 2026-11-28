@@ -11,12 +11,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 - `thl::dsp::sampler::VarispeedHead`: a band-limited play head whose speed is any real number,
   through zero and backwards, for a hand-cranked phonograph. It reads several mono sources
-  (each circular at its own length) at one position with a windowed sinc whose cutoff drops to
-  `1 / |speed|` above speed 1, optionally with the level following the speed. Its motion is a
-  `VarispeedFollower` (new, header-only): a critically damped follower of a target position
-  (default 8 Hz) or a one-pole follower of a target speed, clamped to `m_max_speed`. The kernel
-  table is `sampler::detail::SincKernel`. Tests: `VarispeedHead.*`, `VarispeedFollower.*`,
-  `SincKernel.*`. Docs: `sampler.md`.
+  (each circular at its own length) at one position with a windowed sinc whose cutoff drops
+  below the folding frequency above speed 1 (to `0.85 / |speed|` from speed 1.25 on), optionally
+  with the level following the speed. Its motion is a `VarispeedFollower` (new, header-only): a
+  critically damped follower of a target position (default 8 Hz) or a one-pole follower of a
+  target speed, clamped to `m_max_speed`, that stops exactly at rest. The kernel table is
+  `sampler::detail::SincKernel`; `VarispeedSettings.h` holds the settings and the limits
+  `prepare()` checks. Tests: `VarispeedHead.*`, `VarispeedFollower.*`, `SincKernel.*`. Docs:
+  `sampler.md`.
 - `thl::dsp::sampler::VarispeedWriter`: the counterpart of `VarispeedHead`, records an
   input stream onto a tape at a position that follows a `VarispeedFollower` (Position or
   Speed mode), like a cylinder that turns at the crank's speed while it is cut. Every

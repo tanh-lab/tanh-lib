@@ -1,13 +1,14 @@
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/dsp/sampler/SampleView.h>
 #include <tanh/dsp/sampler/VarispeedHead.h>
+#include <tanh/dsp/sampler/VarispeedSettings.h>
+#include <tanh/dsp/sampler/detail/SincKernel.h>
 #include <tanh/utils/RealtimeSanitizer.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <span>
-#include <stdexcept>
 
 namespace thl::inline THL_ABI_NAMESPACE::dsp::sampler {
 
@@ -37,15 +38,10 @@ float read_circular(const float* data,
 }  // namespace
 
 void VarispeedHead::prepare(double sample_rate, const VarispeedSettings& settings) {
-    if (!(sample_rate > 0.0) || !std::isfinite(sample_rate)) {
-        throw std::invalid_argument("VarispeedHead: sample rate must be positive");
-    }
-    if (!(settings.m_max_speed > 0.0) || !std::isfinite(settings.m_max_speed)) {
-        throw std::invalid_argument("VarispeedHead: max speed must be positive");
-    }
+    validate_varispeed_settings(sample_rate, settings);
     m_settings = settings;
-    m_settings.m_zero_crossings = std::max<size_t>(1, settings.m_zero_crossings);
-    m_kernel.prepare(m_settings.m_zero_crossings, m_settings.m_max_speed);
+    m_kernel.prepare(m_settings.m_zero_crossings,
+                     detail::SincKernel::stretch_for_speed(m_settings.m_max_speed));
     m_weights.assign(m_kernel.max_taps(), 0.0f);
     m_follower.prepare(sample_rate, m_settings.m_max_speed);
 }
@@ -65,7 +61,9 @@ void VarispeedHead::process(std::span<const SampleView> sources,
         double const speed = std::abs(m_follower.speed());
 
         double const whole = std::floor(position);
-        auto const taps = m_kernel.compute(position - whole, std::max(1.0, speed), m_weights);
+        auto const taps = m_kernel.compute(position - whole,
+                                           detail::SincKernel::stretch_for_speed(speed),
+                                           m_weights);
         auto const weights = std::span<const float>(m_weights).first(taps.m_count);
         FramePos const first = static_cast<FramePos>(whole) + taps.m_first;
         float const gain =

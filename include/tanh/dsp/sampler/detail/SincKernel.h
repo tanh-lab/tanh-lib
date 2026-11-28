@@ -25,8 +25,13 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::sampler::detail {
  * passes at unity at any cutoff and any fraction. At stretch 1 and fraction
  * 0 the weights are exactly one tap of 1 (a read on a frame returns it).
  *
- * Shared by VarispeedHead (cutoff `min(1, 1 / |speed|)`) and
- * VarispeedWriter; not API.
+ * The transition band spans about +-0.32 of the cutoff around its -6 dB
+ * point (1.3 x the cutoff is 63 dB down, 1.35 x is 80 dB down).
+ * stretch_for_speed() therefore puts the cutoff of a decimating read below
+ * the folding frequency, so what folds into the audible band is in the
+ * stopband.
+ *
+ * Shared by VarispeedHead and VarispeedWriter; not API.
  *
  * @par Real-Time Safety
  * prepare() allocates; compute() and the getters are real-time safe.
@@ -37,6 +42,32 @@ public:
     static constexpr size_t k_phases = 512;
     /// Kaiser window shape: about 80 dB stopband attenuation.
     static constexpr double k_kaiser_beta = 8.0;
+    /// Most zero crossings per side prepare() tabulates.
+    static constexpr size_t k_max_zero_crossings = 64;
+    /// Largest stretch prepare() sizes for.
+    static constexpr double k_max_stretch = 128.0;
+    /// Cutoff of a fast read as a fraction of its folding frequency.
+    static constexpr double k_cutoff_margin = 0.85;
+    /// Ratio at which the margin is fully in: it ramps in from ratio 1.
+    static constexpr double k_margin_ramp_end = 1.25;
+
+    /**
+     * @brief The stretch for a read that advances `ratio` source frames per
+     * output frame (|speed| for a play head).
+     *
+     * 1 up to ratio 1 (the full band, exact at ratio 1). Above, the cutoff is
+     * `k_cutoff_margin / ratio` of the Nyquist frequency, the margin ramping
+     * in linearly between ratio 1 and k_margin_ramp_end so the stretch is
+     * continuous: from ratio 1.25 on, anything that would fold to below
+     * 0.83 x the output's Nyquist frequency (20 kHz at 48 kHz) is at least
+     * 80 dB down.
+     */
+    [[nodiscard]] static double stretch_for_speed(double ratio) noexcept TANH_NONBLOCKING_FUNCTION {
+        double const r = std::abs(ratio);
+        if (!(r > 1.0)) { return 1.0; }  // also NaN
+        double const ramp = std::min(1.0, (r - 1.0) / (k_margin_ramp_end - 1.0));
+        return r / (1.0 - (1.0 - k_cutoff_margin) * ramp);
+    }
 
     /// Which frames a set of weights covers: frames `floor(position) + m_first`
     /// up to `floor(position) + m_first + m_count - 1`.
@@ -45,12 +76,13 @@ public:
         size_t m_count{0};
     };
 
-    /// Tabulates the prototype with `zero_crossings` (>= 1) per side and sizes
-    /// it for stretches up to `max_stretch` (values below 1 count as 1).
-    /// Allocates.
+    /// Tabulates the prototype with `zero_crossings` per side (kept within
+    /// [1, k_max_zero_crossings]) and sizes it for stretches up to
+    /// `max_stretch` (kept within [1, k_max_stretch]). Allocates.
     void prepare(size_t zero_crossings, double max_stretch) {
-        m_zero_crossings = std::max<size_t>(1, zero_crossings);
-        m_max_stretch = std::max(1.0, max_stretch);
+        m_zero_crossings = std::clamp<size_t>(zero_crossings, 1, k_max_zero_crossings);
+        m_max_stretch = std::isfinite(max_stretch) ? std::clamp(max_stretch, 1.0, k_max_stretch)
+                                                   : k_max_stretch;
         m_max_half =
             static_cast<size_t>(std::ceil(static_cast<double>(m_zero_crossings) * m_max_stretch));
 
@@ -84,15 +116,16 @@ public:
      * @brief Weights for a read at `fraction` (in [0, 1]) past a frame.
      *
      * @param fraction position minus floor(position)
-     * @param stretch  kernel stretch, clamped to [1, max_stretch()]; the
-     *                 cutoff is `1 / stretch` of the Nyquist frequency
+     * @param stretch  kernel stretch, clamped to [1, max_stretch()] (NaN
+     *                 counts as 1); the cutoff is `1 / stretch` of the
+     *                 Nyquist frequency
      * @param weights  at least max_taps() floats; the first `m_count` are written
      * @return the frames the weights apply to, relative to floor(position)
      */
     Taps compute(double fraction,
                  double stretch,
                  std::span<float> weights) const noexcept TANH_NONBLOCKING_FUNCTION {
-        double const s = std::clamp(stretch, 1.0, m_max_stretch);
+        double const s = std::isnan(stretch) ? 1.0 : std::clamp(stretch, 1.0, m_max_stretch);
         auto half = static_cast<size_t>(std::ceil(static_cast<double>(m_zero_crossings) * s));
         half = std::clamp<size_t>(half, 1, m_max_half);
         size_t const count = 2 * half;

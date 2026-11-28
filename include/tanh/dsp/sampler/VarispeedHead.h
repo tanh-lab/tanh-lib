@@ -4,20 +4,16 @@
 #include <tanh/core/Exports.h>
 #include <tanh/dsp/sampler/SampleView.h>
 #include <tanh/dsp/sampler/VarispeedFollower.h>
+#include <tanh/dsp/sampler/VarispeedSettings.h>
 #include <tanh/dsp/sampler/detail/SincKernel.h>
 #include <tanh/utils/RealtimeSanitizer.h>
 
+#include <cmath>
 #include <cstddef>
 #include <span>
 #include <vector>
 
 namespace thl::inline THL_ABI_NAMESPACE::dsp::sampler {
-
-/// Tuning of a VarispeedHead or VarispeedWriter, fixed at prepare().
-struct VarispeedSettings {
-    double m_max_speed{8.0};     ///< largest |speed|; sizes the kernel
-    size_t m_zero_crossings{8};  ///< sinc zero crossings per side at |speed| <= 1
-};
 
 /**
  * @class VarispeedHead
@@ -31,11 +27,22 @@ struct VarispeedSettings {
  *
  * @par Interpolation
  * Every frame is read with a windowed sinc (Kaiser) of `2 * m_zero_crossings`
- * taps at |speed| <= 1. Faster, the cutoff drops to `1 / |speed|` of the
- * Nyquist frequency and the kernel stretches to `2 * m_zero_crossings *
- * |speed|` taps, so speeding up does not alias. The cutoff follows the speed
- * frame by frame; DC passes at unity at any cutoff. At speed 1 from a whole
- * frame the head reproduces the source exactly.
+ * taps at |speed| <= 1, with the cutoff at the source's Nyquist frequency.
+ * Faster, the cutoff drops below the folding frequency `1 / |speed|`: to
+ * `0.85 / |speed|` of Nyquist from speed 1.25 on, ramping in linearly from
+ * speed 1 (see detail::SincKernel::stretch_for_speed()), and the kernel
+ * stretches to match, so speeding up does not alias into the audible band.
+ * The cutoff follows the speed frame by frame; DC passes at unity at any
+ * cutoff. At speed 1 from a whole frame the head reproduces the source
+ * exactly. Limit: up to speed 1 the cutoff sits on the source's Nyquist
+ * frequency and the transition band spans about +-0.32 of it, so images of
+ * source content above about 0.7 x Nyquist (17 kHz at 48 kHz) are less than
+ * 60 dB down.
+ *
+ * @par Position range
+ * Positions are doubles: targets and reset positions are clamped to
+ * +-2^52 frames, and the fractional resolution is the double's spacing at
+ * the position (2^-12 frames after 265 days at 48 kHz).
  *
  * @par Sources
  * process() reads several mono sources at one head position (e.g. a take
@@ -68,8 +75,8 @@ struct VarispeedSettings {
 class TANH_API VarispeedHead {
 public:
     /// Builds the kernel table and resets the head to position 0, still.
-    /// Allocates; not real-time safe. Throws std::invalid_argument for a
-    /// sample rate or max speed that is not positive and finite.
+    /// Allocates; not real-time safe. Throws std::invalid_argument for
+    /// settings outside the limits of validate_varispeed_settings().
     void prepare(double sample_rate, const VarispeedSettings& settings = {});
 
     /// Still, at `position` (frames); the target position is `position`.
@@ -90,10 +97,11 @@ public:
     /// Time constant of the speed smoother in ms (default 20; <= 0 = none).
     void set_speed_smoothing_ms(double ms) { m_follower.set_speed_smoothing_ms(ms); }
     /// Output gain = min(|speed|, max_gain) (a slower stylus moves the diaphragm less; a still
-    /// head is silent instead of holding a DC value). Off by default.
+    /// head is silent instead of holding a DC value). Off by default. A negative or non-finite
+    /// `max_gain` keeps the previous one.
     void set_level_follows_speed(bool on, float max_gain = 1.0f) {
         m_level_follows_speed = on;
-        m_max_level_gain = max_gain;
+        if (std::isfinite(max_gain) && max_gain >= 0.0f) { m_max_level_gain = max_gain; }
     }
 
     /// Position of the next frame to read, in frames (unwrapped, signed).
