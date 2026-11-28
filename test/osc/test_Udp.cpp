@@ -6,6 +6,7 @@
 #include <tanh/osc/Udp.h>
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -14,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 
 #include "Inbox.h"
 
@@ -156,4 +158,30 @@ TEST(OscUdp, ResolvesAndPrintsEndpoints) {
 
     EXPECT_EQ(to_string(Endpoint::ipv4(192, 168, 0, 10, 9000)), "192.168.0.10:9000");
     EXPECT_EQ(to_string(*ipv6), "[::1]:9000");
+}
+
+TEST(OscUdp, ResolvesAHostName) {
+    // "localhost" goes through the system resolver (getaddrinfo), not the numeric parser.
+    const auto endpoint = resolve_endpoint("localhost", 9000);
+    ASSERT_TRUE(endpoint.has_value());
+    EXPECT_EQ(endpoint->m_port, 9000);
+    if (endpoint->m_ipv6) {
+        EXPECT_EQ(to_string(*endpoint), "[::1]:9000");
+    } else {
+        EXPECT_EQ(endpoint->m_address[0], 127);  // 127.0.0.0/8; IPv4 is preferred
+    }
+}
+
+TEST(OscUdp, StopsPromptlyWithoutTraffic) {
+    Inbox inbox;
+    UdpReceiver receiver(0, "127.0.0.1");
+    receiver.start(inbox.handler());
+    std::this_thread::sleep_for(std::chrono::milliseconds(2 * UdpReceiver::k_poll_interval_ms));
+
+    const auto before = std::chrono::steady_clock::now();
+    receiver.stop();
+    const auto took = std::chrono::steady_clock::now() - before;
+    EXPECT_FALSE(receiver.is_running());
+    // About one poll interval, with room for a loaded machine.
+    EXPECT_LT(took, std::chrono::milliseconds(20 * UdpReceiver::k_poll_interval_ms));
 }

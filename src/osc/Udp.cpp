@@ -37,7 +37,6 @@
 #include <netinet/in.h>
 #include <sys/poll.h>
 #include <sys/socket.h>
-#include <sys/types.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -50,6 +49,9 @@ namespace {
 constexpr const char* k_group = "thl.osc";
 
 // ── The platform's sockets ──────────────────────────────────────────────────
+//
+// Everything that differs between Winsock and POSIX sockets is here; the rest of the file
+// calls these.
 
 #if defined(THL_PLATFORM_WINDOWS)
 using NativeSocket = SOCKET;
@@ -66,8 +68,8 @@ void close_socket(NativeSocket socket) noexcept {
     closesocket(socket);
 }
 bool is_transient(int error) noexcept {
-    // WSAECONNRESET: an ICMP "port unreachable" for an earlier datagram; WSAEMSGSIZE: a datagram
-    // larger than the buffer, dropped.
+    // WSAEWOULDBLOCK: nothing to read after all; WSAECONNRESET: an ICMP "port unreachable" for
+    // an earlier datagram; WSAEMSGSIZE: a datagram larger than the buffer, dropped.
     return error == WSAEINTR || error == WSAEWOULDBLOCK || error == WSAECONNRESET ||
            error == WSAEMSGSIZE;
 }
@@ -91,6 +93,60 @@ public:
 private:
     int m_error = 0;
 };
+
+NativeSocket open_socket(int family) noexcept {
+    return ::socket(family, SOCK_DGRAM, IPPROTO_UDP);
+}
+
+bool set_non_blocking(NativeSocket socket) noexcept {
+    u_long enabled = 1;
+    return ::ioctlsocket(socket, FIONBIO, &enabled) == 0;
+}
+
+bool set_option(NativeSocket socket, int level, int name, int value) noexcept {
+    return ::setsockopt(socket,
+                        level,
+                        name,
+                        reinterpret_cast<const char*>(&value),
+                        static_cast<AddressLength>(sizeof(value))) == 0;
+}
+
+/// Waits until @p socket has a datagram or @p timeout_ms has passed.
+bool wait_readable(NativeSocket socket, int timeout_ms) noexcept {
+    WSAPOLLFD descriptor{};
+    descriptor.fd = socket;
+    descriptor.events = POLLRDNORM;
+    return WSAPoll(&descriptor, 1, timeout_ms) > 0;
+}
+
+/// One datagram into @p buffer: its size, or -1 (see last_error()).
+std::ptrdiff_t receive_from(NativeSocket socket,
+                            std::span<std::byte> buffer,
+                            sockaddr_storage& from) noexcept {
+    auto from_length = static_cast<AddressLength>(sizeof(from));
+    return ::recvfrom(socket,
+                      reinterpret_cast<char*>(buffer.data()),
+                      buffer.size() > static_cast<size_t>(INT32_MAX)
+                          ? INT32_MAX
+                          : static_cast<int>(buffer.size()),
+                      0,
+                      reinterpret_cast<sockaddr*>(&from),
+                      &from_length);
+}
+
+/// Sends @p packet to @p to: the bytes sent, or -1.
+std::ptrdiff_t send_to(NativeSocket socket,
+                       std::span<const std::byte> packet,
+                       const sockaddr_storage& to,
+                       AddressLength length) noexcept {
+    if (packet.size() > static_cast<size_t>(INT32_MAX)) { return -1; }
+    return ::sendto(socket,
+                    reinterpret_cast<const char*>(packet.data()),
+                    static_cast<int>(packet.size()),
+                    0,
+                    reinterpret_cast<const sockaddr*>(&to),
+                    length);
+}
 #else
 using NativeSocket = int;
 constexpr NativeSocket k_invalid_socket = -1;
@@ -106,7 +162,9 @@ void close_socket(NativeSocket socket) noexcept {
     ::close(socket);
 }
 bool is_transient(int error) noexcept {
-    // ECONNREFUSED: an ICMP "port unreachable" for an earlier datagram.
+    // EAGAIN: nothing to read after all (poll() may report a datagram the kernel then drops,
+    // one with a bad checksum); ECONNREFUSED: an ICMP "port unreachable" for an earlier
+    // datagram.
     if (error == EINTR || error == EAGAIN || error == ECONNREFUSED) { return true; }
 #if EWOULDBLOCK != EAGAIN
     if (error == EWOULDBLOCK) { return true; }
@@ -119,40 +177,58 @@ class Network {
 public:
     [[nodiscard]] int error() const noexcept { return 0; }
 };
-#endif
 
 NativeSocket open_socket(int family) noexcept {
     const NativeSocket socket = ::socket(family, SOCK_DGRAM, IPPROTO_UDP);
-#if !defined(THL_PLATFORM_WINDOWS)
     // Not inherited by child processes.
     if (socket != k_invalid_socket) { ::fcntl(socket, F_SETFD, FD_CLOEXEC); }
-#endif
     return socket;
 }
 
+bool set_non_blocking(NativeSocket socket) noexcept {
+    const int flags = ::fcntl(socket, F_GETFL);
+    return flags >= 0 && ::fcntl(socket, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+
 bool set_option(NativeSocket socket, int level, int name, int value) noexcept {
-#if defined(THL_PLATFORM_WINDOWS)
-    const auto* const data = reinterpret_cast<const char*>(&value);
-#else
-    const int* const data = &value;
-#endif
-    return ::setsockopt(socket, level, name, data, static_cast<AddressLength>(sizeof(value))) == 0;
+    return ::setsockopt(socket, level, name, &value, static_cast<AddressLength>(sizeof(value))) ==
+           0;
 }
 
 /// Waits until @p socket has a datagram or @p timeout_ms has passed.
 bool wait_readable(NativeSocket socket, int timeout_ms) noexcept {
-#if defined(THL_PLATFORM_WINDOWS)
-    WSAPOLLFD descriptor{};
-    descriptor.fd = socket;
-    descriptor.events = POLLRDNORM;
-    return WSAPoll(&descriptor, 1, timeout_ms) > 0;
-#else
     pollfd descriptor{};
     descriptor.fd = socket;
     descriptor.events = POLLIN;
     return ::poll(&descriptor, 1, timeout_ms) > 0;
-#endif
 }
+
+/// One datagram into @p buffer: its size, or -1 (see last_error()).
+std::ptrdiff_t receive_from(NativeSocket socket,
+                            std::span<std::byte> buffer,
+                            sockaddr_storage& from) noexcept {
+    auto from_length = static_cast<AddressLength>(sizeof(from));
+    return ::recvfrom(socket,
+                      buffer.data(),
+                      buffer.size(),
+                      0,
+                      reinterpret_cast<sockaddr*>(&from),
+                      &from_length);
+}
+
+/// Sends @p packet to @p to: the bytes sent, or -1.
+std::ptrdiff_t send_to(NativeSocket socket,
+                       std::span<const std::byte> packet,
+                       const sockaddr_storage& to,
+                       AddressLength length) noexcept {
+    return ::sendto(socket,
+                    packet.data(),
+                    packet.size(),
+                    0,
+                    reinterpret_cast<const sockaddr*>(&to),
+                    length);
+}
+#endif
 
 // ── Endpoints ───────────────────────────────────────────────────────────────
 
@@ -301,23 +377,10 @@ struct UdpReceiver::Impl {
         while (!self.should_stop()) {
             if (!wait_readable(m_socket, k_poll_interval_ms)) { continue; }
 
+            // Non-blocking: poll() can report a datagram that the kernel then drops, and a
+            // blocking read would wait for the next one, holding up stop().
             sockaddr_storage from{};
-            auto from_length = static_cast<AddressLength>(sizeof(from));
-#if defined(THL_PLATFORM_WINDOWS)
-            const int received = ::recvfrom(m_socket,
-                                            reinterpret_cast<char*>(m_buffer.data()),
-                                            static_cast<int>(k_buffer_size),
-                                            0,
-                                            reinterpret_cast<sockaddr*>(&from),
-                                            &from_length);
-#else
-            const ssize_t received = ::recvfrom(m_socket,
-                                                m_buffer.data(),
-                                                m_buffer.size(),
-                                                0,
-                                                reinterpret_cast<sockaddr*>(&from),
-                                                &from_length);
-#endif
+            const std::ptrdiff_t received = receive_from(m_socket, m_buffer, from);
             if (received < 0) {
                 const int error = last_error();
                 if (!is_transient(error)) {
@@ -364,6 +427,9 @@ UdpReceiver::UdpReceiver(uint16_t port, const std::string& bind_address)
     m_impl->m_socket = open_socket(storage.ss_family);
     if (m_impl->m_socket == k_invalid_socket) {
         throw_socket_error(last_error(), "UdpReceiver: cannot open a socket");
+    }
+    if (!set_non_blocking(m_impl->m_socket)) {
+        throw_socket_error(last_error(), "UdpReceiver: cannot make the socket non-blocking");
     }
     if (storage.ss_family == AF_INET6) {
         // "::" takes IPv4 as well where the system allows it (Windows defaults to IPv6 only).
@@ -456,22 +522,7 @@ bool UdpSender::send(const Endpoint& to, std::span<const std::byte> packet) noex
     if (socket == k_invalid_socket) { return false; }
     sockaddr_storage storage{};
     const AddressLength length = to_socket_address(to, storage);
-#if defined(THL_PLATFORM_WINDOWS)
-    if (packet.size() > static_cast<size_t>(INT32_MAX)) { return false; }
-    const int sent = ::sendto(socket,
-                              reinterpret_cast<const char*>(packet.data()),
-                              static_cast<int>(packet.size()),
-                              0,
-                              reinterpret_cast<const sockaddr*>(&storage),
-                              length);
-#else
-    const ssize_t sent = ::sendto(socket,
-                                  packet.data(),
-                                  packet.size(),
-                                  0,
-                                  reinterpret_cast<const sockaddr*>(&storage),
-                                  length);
-#endif
+    const std::ptrdiff_t sent = send_to(socket, packet, storage, length);
     return sent >= 0 && static_cast<size_t>(sent) == packet.size();
 }
 
