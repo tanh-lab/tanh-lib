@@ -1,13 +1,13 @@
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/dsp/sampler/SampleView.h>
 #include <tanh/dsp/sampler/VarispeedHead.h>
+#include <tanh/dsp/sampler/VarispeedSettings.h>
 #include <tanh/utils/RealtimeSanitizer.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <span>
-#include <stdexcept>
 
 namespace thl::inline THL_ABI_NAMESPACE::dsp::sampler {
 
@@ -37,14 +37,8 @@ float read_circular(const float* data,
 }  // namespace
 
 void VarispeedHead::prepare(double sample_rate, const VarispeedSettings& settings) {
-    if (!(sample_rate > 0.0) || !std::isfinite(sample_rate)) {
-        throw std::invalid_argument("VarispeedHead: sample rate must be positive");
-    }
-    if (!(settings.m_max_speed > 0.0) || !std::isfinite(settings.m_max_speed)) {
-        throw std::invalid_argument("VarispeedHead: max speed must be positive");
-    }
+    validate_varispeed_settings(sample_rate, settings);
     m_settings = settings;
-    m_settings.m_zero_crossings = std::max<size_t>(1, settings.m_zero_crossings);
     m_kernel.prepare(m_settings.m_zero_crossings, m_settings.m_max_speed);
     m_weights.assign(m_kernel.max_taps(), 0.0f);
     m_follower.prepare(sample_rate, m_settings.m_max_speed);

@@ -37,6 +37,10 @@ public:
     static constexpr size_t k_phases = 512;
     /// Kaiser window shape: about 80 dB stopband attenuation.
     static constexpr double k_kaiser_beta = 8.0;
+    /// Most zero crossings per side prepare() tabulates.
+    static constexpr size_t k_max_zero_crossings = 64;
+    /// Largest stretch prepare() sizes for.
+    static constexpr double k_max_stretch = 128.0;
 
     /// Which frames a set of weights covers: frames `floor(position) + m_first`
     /// up to `floor(position) + m_first + m_count - 1`.
@@ -45,12 +49,13 @@ public:
         size_t m_count{0};
     };
 
-    /// Tabulates the prototype with `zero_crossings` (>= 1) per side and sizes
-    /// it for stretches up to `max_stretch` (values below 1 count as 1).
-    /// Allocates.
+    /// Tabulates the prototype with `zero_crossings` per side (kept within
+    /// [1, k_max_zero_crossings]) and sizes it for stretches up to
+    /// `max_stretch` (kept within [1, k_max_stretch]). Allocates.
     void prepare(size_t zero_crossings, double max_stretch) {
-        m_zero_crossings = std::max<size_t>(1, zero_crossings);
-        m_max_stretch = std::max(1.0, max_stretch);
+        m_zero_crossings = std::clamp<size_t>(zero_crossings, 1, k_max_zero_crossings);
+        m_max_stretch = std::isfinite(max_stretch) ? std::clamp(max_stretch, 1.0, k_max_stretch)
+                                                   : k_max_stretch;
         m_max_half =
             static_cast<size_t>(std::ceil(static_cast<double>(m_zero_crossings) * m_max_stretch));
 
@@ -84,15 +89,16 @@ public:
      * @brief Weights for a read at `fraction` (in [0, 1]) past a frame.
      *
      * @param fraction position minus floor(position)
-     * @param stretch  kernel stretch, clamped to [1, max_stretch()]; the
-     *                 cutoff is `1 / stretch` of the Nyquist frequency
+     * @param stretch  kernel stretch, clamped to [1, max_stretch()] (NaN
+     *                 counts as 1); the cutoff is `1 / stretch` of the
+     *                 Nyquist frequency
      * @param weights  at least max_taps() floats; the first `m_count` are written
      * @return the frames the weights apply to, relative to floor(position)
      */
     Taps compute(double fraction,
                  double stretch,
                  std::span<float> weights) const noexcept TANH_NONBLOCKING_FUNCTION {
-        double const s = std::clamp(stretch, 1.0, m_max_stretch);
+        double const s = std::isnan(stretch) ? 1.0 : std::clamp(stretch, 1.0, m_max_stretch);
         auto half = static_cast<size_t>(std::ceil(static_cast<double>(m_zero_crossings) * s));
         half = std::clamp<size_t>(half, 1, m_max_half);
         size_t const count = 2 * half;

@@ -4,6 +4,7 @@
 #include <tanh/core/Exports.h>
 #include <tanh/dsp/sampler/SampleView.h>
 #include <tanh/dsp/sampler/VarispeedFollower.h>
+#include <tanh/dsp/sampler/VarispeedSettings.h>
 #include <tanh/dsp/sampler/detail/SincKernel.h>
 #include <tanh/utils/RealtimeSanitizer.h>
 
@@ -12,12 +13,6 @@
 #include <vector>
 
 namespace thl::inline THL_ABI_NAMESPACE::dsp::sampler {
-
-/// Tuning of a VarispeedHead or VarispeedWriter, fixed at prepare().
-struct VarispeedSettings {
-    double m_max_speed{8.0};     ///< largest |speed|; sizes the kernel
-    size_t m_zero_crossings{8};  ///< sinc zero crossings per side at |speed| <= 1
-};
 
 /**
  * @class VarispeedHead
@@ -73,8 +68,8 @@ struct VarispeedSettings {
 class TANH_API VarispeedHead {
 public:
     /// Builds the kernel table and resets the head to position 0, still.
-    /// Allocates; not real-time safe. Throws std::invalid_argument for a
-    /// sample rate or max speed that is not positive and finite.
+    /// Allocates; not real-time safe. Throws std::invalid_argument for
+    /// settings outside the limits of validate_varispeed_settings().
     void prepare(double sample_rate, const VarispeedSettings& settings = {});
 
     /// Still, at `position` (frames); the target position is `position`.
