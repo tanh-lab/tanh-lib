@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "AudioBackendTable.h"
 #include "miniaudio.h"
 #include "tanh/audio-io/AudioBackend.h"
 #include "tanh/audio-io/AudioDeviceInfo.h"
@@ -182,48 +183,6 @@ ma_device_type to_ma_device_type(DeviceType type) {
         case DeviceType::Duplex: return ma_device_type_duplex;
     }
     return ma_device_type_playback;
-}
-
-ma_backend to_ma_backend(AudioBackend backend) {
-    switch (backend) {
-        case AudioBackend::Wasapi: return ma_backend_wasapi;
-        case AudioBackend::DirectSound: return ma_backend_dsound;
-        case AudioBackend::WinMM: return ma_backend_winmm;
-        case AudioBackend::CoreAudio: return ma_backend_coreaudio;
-        case AudioBackend::Sndio: return ma_backend_sndio;
-        case AudioBackend::Audio4: return ma_backend_audio4;
-        case AudioBackend::Oss: return ma_backend_oss;
-        case AudioBackend::PulseAudio: return ma_backend_pulseaudio;
-        case AudioBackend::Alsa: return ma_backend_alsa;
-        case AudioBackend::Jack: return ma_backend_jack;
-        case AudioBackend::AAudio: return ma_backend_aaudio;
-        case AudioBackend::OpenSL: return ma_backend_opensl;
-        case AudioBackend::WebAudio: return ma_backend_webaudio;
-        case AudioBackend::Null: return ma_backend_null;
-    }
-    return ma_backend_null;
-}
-
-/// nullopt for ma_backend_custom, which no AudioDeviceManager asks for.
-std::optional<AudioBackend> from_ma_backend(ma_backend backend) {
-    switch (backend) {
-        case ma_backend_wasapi: return AudioBackend::Wasapi;
-        case ma_backend_dsound: return AudioBackend::DirectSound;
-        case ma_backend_winmm: return AudioBackend::WinMM;
-        case ma_backend_coreaudio: return AudioBackend::CoreAudio;
-        case ma_backend_sndio: return AudioBackend::Sndio;
-        case ma_backend_audio4: return AudioBackend::Audio4;
-        case ma_backend_oss: return AudioBackend::Oss;
-        case ma_backend_pulseaudio: return AudioBackend::PulseAudio;
-        case ma_backend_alsa: return AudioBackend::Alsa;
-        case ma_backend_jack: return AudioBackend::Jack;
-        case ma_backend_aaudio: return AudioBackend::AAudio;
-        case ma_backend_opensl: return AudioBackend::OpenSL;
-        case ma_backend_webaudio: return AudioBackend::WebAudio;
-        case ma_backend_custom: return std::nullopt;
-        case ma_backend_null: return AudioBackend::Null;
-    }
-    return std::nullopt;
 }
 
 struct EnumUserData {

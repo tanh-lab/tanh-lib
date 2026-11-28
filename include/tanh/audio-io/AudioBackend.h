@@ -18,6 +18,9 @@ namespace thl::inline THL_ABI_NAMESPACE {
  * that plays to nowhere and records silence on its own clock, exists everywhere except
  * Emscripten.
  *
+ * The values run from 0 to Null without gaps and Null stays the last, so code can visit every
+ * backend by counting up to it; a new backend goes before Null.
+ *
  * @see AudioDeviceManager::AudioDeviceManager(std::span<const AudioBackend>)
  */
 enum class AudioBackend {
