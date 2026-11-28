@@ -1,21 +1,22 @@
 # Net
 
 `tanh::Net` (`include/tanh/net/`, namespace `thl::net`) is the networking component: a UDP
-transport, SHA-256, Open Sound Control 1.0 on top of UDP with a bridge that makes the
+transport, SHA-256, and a namespace per protocol: Open Sound Control 1.0 on top of UDP with a bridge that makes the
 parameters of a `thl::State` settable and readable from any OSC controller (TouchOSC, Open
-Stage Control, a script), and verified HTTPS asset delivery. It is off by default, so nothing that embeds
+Stage Control, a script) in `thl::net::osc`, and verified HTTPS asset delivery in
+`thl::net::http`. It is off by default, so nothing that embeds
 `tanh::Core` inherits a network stack, and depends on Core; with OSC and State built, it links
 State.
 
 | Option | Default | Builds |
 |---|---|---|
 | `TANH_BUILD_NET` | OFF | the component, with the UDP transport and `Sha256` (`thl::net`) |
-| `TANH_NET_HTTP` | ON | HTTPS asset delivery (`HttpClient`, `AssetStore`); finds libcurl on Linux, links the platform HTTP library elsewhere |
+| `TANH_NET_HTTP` | ON | HTTPS asset delivery (`http::Client`, `http::AssetStore`, `thl::net::http`); finds libcurl on Linux, links the platform HTTP library elsewhere |
 | `TANH_NET_OSC` | ON | the OSC codec, `Router` and, with State, `StateOscBridge` (`thl::net::osc`); links no library |
 
 Each part defines its macro next to `TANH_NET_ENABLED`: `TANH_NET_HTTP_ENABLED`,
 `TANH_NET_OSC_ENABLED`. `TANH_NET_ENABLED` alone no longer means that HTTP is there: code that
-uses `HttpClient` or `AssetStore` checks `TANH_NET_HTTP_ENABLED`. `tanh/net.h` includes what the
+uses `http::Client` or `http::AssetStore` checks `TANH_NET_HTTP_ENABLED`. `tanh/net.h` includes what the
 build has. The UDP transport is POSIX
 sockets on Linux, macOS, iOS and Android and Winsock on Windows; under Emscripten it is not
 built, and neither is the bridge, which sends through it.
@@ -152,11 +153,13 @@ State: removing a State listener does not wait for a notification running on ano
 
 ## HTTPS asset delivery
 
-`Sha256` (always built with Net) hashes a buffer, a stream or a file. `HttpClient`
-(`TANH_NET_HTTP`) downloads over the platform's HTTP stack (NSURLSession on Apple, libcurl on
+`Sha256` (always built with Net, `thl::net::Sha256`) hashes a buffer, a stream or a file.
+`http::Client` (`TANH_NET_HTTP`, `tanh/net/http/Client.h`) downloads over the platform's HTTP
+stack (NSURLSession on Apple, libcurl on
 Linux, WinHTTP on Windows, `java.net.HttpURLConnection` on Android; elsewhere every request
-reports `HttpStatus::Unsupported`), with `Range` resume, progress and cancellation; validation
-uses the system trust store. `Sha256` verifies what arrives, and `AssetStore` installs a
+reports `http::Status::Unsupported`), with `Range` resume, progress and cancellation; validation
+uses the system trust store. `Sha256` verifies what arrives, and `http::AssetStore`
+(`tanh/net/http/AssetStore.h`) installs a
 versioned file set, verified and atomically, into `<root>/<id>/<version>/`, for model or
-sample packs too large to bundle. On Android, `set_android_java_vm()` must be called once at
+sample packs too large to bundle. On Android, `http::set_android_java_vm()` (`tanh/net/http/Android.h`) must be called once at
 startup.

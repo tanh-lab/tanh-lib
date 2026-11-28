@@ -59,7 +59,7 @@ Windows, WebAssembly and sanitizer presets.
 | `TANH_BUILD_MODULATION` | ON | Build the Modulation component |
 | `TANH_BUILD_AUDIO_IO` | ON | Build the AudioIO component |
 | `TANH_BUILD_NET` | OFF | Build the Net component (UDP transport and `Sha256`; the parts below) |
-| `TANH_NET_HTTP` | ON | Net: HTTPS asset delivery (`HttpClient`, `AssetStore`; links the platform HTTP stack, libcurl on Linux); defines `TANH_NET_HTTP_ENABLED` |
+| `TANH_NET_HTTP` | ON | Net: HTTPS asset delivery (`thl::net::http::Client`, `http::AssetStore`; links the platform HTTP stack, libcurl on Linux); defines `TANH_NET_HTTP_ENABLED` |
 | `TANH_NET_OSC` | ON | Net: OSC 1.0 codec, `Router` and, with State, `StateOscBridge` (Net then links State); defines `TANH_NET_OSC_ENABLED` |
 | `TANH_BUILD_LINK` | OFF | Build the Link component (Ableton Link: C++ SDK on macOS/Linux/Windows, LinkKit on iOS (CMake 3.28+); other platforms are a configure error; GPLv2+/proprietary licence) |
 | `TANH_BUILD_GRAPH` | OFF | Build the Graph component (needs DSP) |
