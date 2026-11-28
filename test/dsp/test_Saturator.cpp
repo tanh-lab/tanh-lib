@@ -492,6 +492,64 @@ TEST(Saturator, SwitchingAntialiasingDoesNotStep) {
     }
 }
 
+// Switching ADAA crossfades the two paths over k_crossfade_ms: halfway through the crossfade the
+// output lies halfway between a saturator that had ADAA off all along and one that had it on,
+// away from both by about half their difference. A hard switch is all of one there (0 from it):
+// this test fails without the crossfade. A -6 dBFS 3 kHz sine at 12 dB, where the two differ
+// by their aliases. The crossfade reaches 1/2 about 240 frames into the block that switches
+// (4x: 0.533 per 256-frame block), seen at the output the decimator's delay (latency() / 2)
+// later.
+TEST(Saturator, SwitchingAntialiasingCrossfadesBetweenTheTwoPaths) {
+    for (const Filter filter : {Filter::LinearPhase, Filter::LowLatency}) {
+        const std::vector<float> input = sine(48128, 3000.0, 0.5);  // 188 blocks of 256
+        TestSaturator off = settled(12.0f, 0.0f, Factor::Four, false, filter);
+        TestSaturator on = settled(12.0f, 0.0f, Factor::Four, true, filter);
+        const std::vector<float> without = render(off, input);
+        const std::vector<float> with = render(on, input);
+
+        TestSaturator saturator = settled(12.0f, 0.0f, Factor::Four, false, filter);
+        constexpr size_t k_switch_on = 9984;
+        constexpr size_t k_switch_off = 30208;
+        std::vector<float> output = input;
+        for (size_t start = 0; start < output.size(); start += 256) {
+            if (start == k_switch_on) { saturator.set_antialiasing(true); }
+            if (start == k_switch_off) { saturator.set_antialiasing(false); }
+            float* channel = output.data() + start;
+            saturator.process(BufferView(channel, 256));
+        }
+
+        for (const size_t switch_at : {k_switch_on, k_switch_off}) {
+            const size_t middle = switch_at + 240 + (saturator.latency() / 2);
+            double from_off = 0.0;
+            double from_on = 0.0;
+            double apart = 0.0;
+            for (size_t n = middle - 16; n <= middle + 16; ++n) {
+                from_off += std::pow(output[n] - without[n], 2.0);
+                from_on += std::pow(output[n] - with[n], 2.0);
+                apart += std::pow(with[n] - without[n], 2.0);
+            }
+            ASSERT_GT(std::sqrt(apart / 33.0), 1e-6);  // the paths differ measurably here
+            const double to_off = std::sqrt(from_off / apart);
+            const double to_on = std::sqrt(from_on / apart);
+            EXPECT_GT(to_off, 0.3) << "filter " << static_cast<int>(filter) << ", at " << switch_at;
+            EXPECT_LT(to_off, 0.7) << "filter " << static_cast<int>(filter) << ", at " << switch_at;
+            EXPECT_GT(to_on, 0.3) << "filter " << static_cast<int>(filter) << ", at " << switch_at;
+            EXPECT_LT(to_on, 0.7) << "filter " << static_cast<int>(filter) << ", at " << switch_at;
+        }
+        // Long after each switch it is the one or the other, sample for sample.
+        float worst_on = 0.0f;
+        float worst_off = 0.0f;
+        for (size_t n = k_switch_on + 2048; n < k_switch_off; ++n) {
+            worst_on = std::max(worst_on, std::abs(output[n] - with[n]));
+        }
+        for (size_t n = k_switch_off + 2048; n < output.size(); ++n) {
+            worst_off = std::max(worst_off, std::abs(output[n] - without[n]));
+        }
+        EXPECT_LT(worst_on, 1e-6f) << static_cast<int>(filter);
+        EXPECT_LT(worst_off, 1e-6f) << static_cast<int>(filter);
+    }
+}
+
 TEST(Saturator, ParameterStepsDoNotClick) {
     for (const Filter filter : {Filter::LinearPhase, Filter::LowLatency}) {
         const std::vector<float> input = sine(48000 * 3 / 2, 200.0, k_minus_12_dbfs);
