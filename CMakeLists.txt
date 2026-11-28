@@ -50,6 +50,11 @@ option(TANH_BUILD_DSP "Build DSP component" ON)
 option(TANH_BUILD_MODULATION "Build Modulation component" ON)
 option(TANH_BUILD_AUDIO_IO "Build AudioIO component" ON)
 option(TANH_BUILD_GRAPH "Build Graph component" OFF)
+# Physical controls on Linux (GPIO and I2C character devices: switches, the AS5600 angle
+# sensor) and a crank's angle tracking. Off by default: only installations need it. The
+# classes build everywhere; off Linux the hardware ones throw when constructed. The loop that
+# reads them, ControlLoop, is Core's.
+option(TANH_BUILD_PERIPHERALS "Build Peripherals component (GPIO, I2C, AS5600, angle tracking)" OFF)
 option(TANH_BUILD_MIDI "Build Midi component (MIDI 1.0 / MIDI 2.0 input as Universal MIDI Packets)" ON)
 # Off by default: this is the only component that links a network stack, and
 # consumers embedding tanh::Core (anira) must not inherit it implicitly.
@@ -655,6 +660,40 @@ if(TANH_BUILD_GRAPH)
 
 endif()
 
+if(TANH_BUILD_PERIPHERALS)
+    if(NOT TARGET ${PROJECT_NAME}_core)
+        message(FATAL_ERROR "Peripherals component requires Core component")
+    endif()
+
+    # One source set for every platform: the GPIO and I2C classes use the Linux character
+    # devices under THL_PLATFORM_LINUX and throw elsewhere, so nothing links a system library.
+    add_library(${PROJECT_NAME}_peripherals
+        src/peripherals/AngleTracker.cpp
+        src/peripherals/As5600.cpp
+        src/peripherals/FileDescriptor.cpp
+        src/peripherals/GpioInput.cpp
+        src/peripherals/I2cDevice.cpp
+        src/peripherals/ToggleSwitch.cpp
+    )
+
+    set_target_properties(${PROJECT_NAME}_peripherals PROPERTIES
+        VERSION ${PROJECT_VERSION}
+        SOVERSION ${PROJECT_VERSION_MAJOR})
+
+    add_library(${PROJECT_NAME}::Peripherals ALIAS ${PROJECT_NAME}_peripherals)
+
+    target_include_directories(${PROJECT_NAME}_peripherals
+        PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    )
+
+    target_link_libraries(${PROJECT_NAME}_peripherals PUBLIC ${PROJECT_NAME}_core)
+    target_compile_definitions(${PROJECT_NAME}_peripherals PUBLIC -DTANH_PERIPHERALS_ENABLED)
+
+    list(APPEND TANH_BUILT_COMPONENTS ${PROJECT_NAME}_peripherals)
+endif()
+
 if(TANH_BUILD_NET)
     if(NOT TARGET ${PROJECT_NAME}_core)
         message(FATAL_ERROR "Net component requires Core component")
@@ -1020,6 +1059,7 @@ foreach(_pair
         "${PROJECT_NAME}_modulation=Modulation"
         "${PROJECT_NAME}_audio_io=AudioIO"
         "${PROJECT_NAME}_graph=Graph"
+        "${PROJECT_NAME}_peripherals=Peripherals"
         "${PROJECT_NAME}_net=Net"
         "${PROJECT_NAME}_link=Link"
         "${PROJECT_NAME}_midi=Midi")
@@ -1084,6 +1124,9 @@ if (TANH_WITH_TESTS)
     if (TANH_BUILD_GRAPH)
         add_subdirectory(test/graph)
     endif()
+    if (TANH_BUILD_PERIPHERALS)
+        add_subdirectory(test/peripherals)
+    endif()
     if (TANH_BUILD_MIDI)
         add_subdirectory(test/midi)
     endif()
@@ -1111,7 +1154,7 @@ if (TANH_WITH_TESTS)
     if(DEVELOPMENT_TEAM)
         set(_ios_team DEVELOPMENT_TEAM "${DEVELOPMENT_TEAM}")
     endif()
-    foreach(_test test_core test_core_allocation test_state test_dsp test_modulation test_audio_io test_net test_link test_graph test_midi test_net_osc_allocation benchmark_state benchmark_graph benchmark_modulation benchmark_dsp)
+    foreach(_test test_core test_core_allocation test_state test_dsp test_modulation test_audio_io test_net test_link test_graph test_peripherals test_midi test_net_osc_allocation benchmark_state benchmark_graph benchmark_modulation benchmark_dsp)
         if(TARGET ${_test})
             tanh_ios_test_bundle(${_test} BUNDLE_ID_PREFIX com.tanh ${_ios_team})
         endif()

@@ -73,7 +73,7 @@ Install and ``find_package``
 
 .. code-block:: cmake
 
-   find_package(tanh REQUIRED COMPONENTS Core)   # Core Parameters State DSP Resonator Modulation AudioIO Net Link Graph Midi
+   find_package(tanh REQUIRED COMPONENTS Core)   # Core Parameters State DSP Resonator Modulation AudioIO Net Link Graph Peripherals Midi
    target_link_libraries(app PRIVATE tanh::Core)
 
 ``test/install`` is a minimal consumer of the installed package and
