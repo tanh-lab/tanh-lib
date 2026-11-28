@@ -157,3 +157,39 @@ as 20.001°), and `turns()` then stays
 within 0.0006 turns (0.2°) of the true angle at 90 rpm, against 0.059 turns without the
 correction. Fitting at the measured angle alone and correcting in two passes leaves
 0.011 turns at 20°.
+
+## Testing on the hardware
+
+The tests in `test/peripherals` need no device: the hardware classes are tested for their
+errors (a missing device, `/dev/null` instead of a GPIO chip or an I2C bus), their descriptor
+ownership on `/dev/null` descriptors (`FileDescriptor.*`) and the AS5600's register decoding.
+What only a device can show, the reads, the edges, the watcher thread and the I2C transfers,
+is in `PeripheralsDevice.*` (`test_Devices.cpp`, Linux only). Each of those tests skips unless
+environment variables name a device:
+
+| Variable | Device |
+|---|---|
+| `TANH_TEST_GPIO_CHIP`, `TANH_TEST_GPIO_LINE` | a GPIO line with a switch (or a jumper) to ground, e.g. `/dev/gpiochip0` and `21` |
+| `TANH_TEST_GPIO_INTERACTIVE=1` | also the test that asks you to flip that switch, twice, within 15 s each |
+| `TANH_TEST_I2C_BUS` | an I2C bus with an AS5600 at 0x36, e.g. `/dev/i2c-1` |
+
+On a Raspberry Pi with I2C enabled (`dtparam=i2c_arm=on` in `config.txt`, or `raspi-config`)
+and a user in the `gpio` and `i2c` groups, build only what the tests need:
+
+```bash
+cmake -S . -B build/pi -G Ninja -DCMAKE_BUILD_TYPE=Debug -DTANH_BUILD_PERIPHERALS=ON \
+    -DTANH_BUILD_STATE=OFF -DTANH_BUILD_DSP=OFF -DTANH_BUILD_MODULATION=OFF \
+    -DTANH_BUILD_AUDIO_IO=OFF -DTANH_BUILD_MIDI=OFF -DTANH_WITH_EXAMPLES=OFF
+cmake --build build/pi --target test_peripherals
+
+TANH_TEST_GPIO_CHIP=/dev/gpiochip0 TANH_TEST_GPIO_LINE=21 TANH_TEST_I2C_BUS=/dev/i2c-1 \
+    TANH_TEST_GPIO_INTERACTIVE=1 \
+    ./build/pi/test/peripherals/test_peripherals --gtest_filter='PeripheralsDevice.*'
+```
+
+`gpiodetect` and `gpioinfo` (libgpiod's tools) show which chip carries the header's lines
+(their names are `GPIO0` to `GPIO27`); `i2cdetect -y 1` should show the sensor at `36`. Nothing
+else may hold the line while the tests run (a running phonograph does): the tests request it
+themselves. The I2C tests write one register back with the value it holds (ZPOS, which the
+AS5600 keeps only until power-off unless burnt) and address 0x7F, which the I2C
+specification reserves, to see a device that does not answer.

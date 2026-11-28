@@ -15,6 +15,12 @@ if(NOT TANH_OPERATING_SYSTEM STREQUAL "Windows")
 	target_sources(${PROJECT_NAME} PRIVATE test_FileDescriptor.cpp)
 endif()
 
+# The hardware paths on real devices; every test skips unless environment variables name a
+# device (docs/sphinx/peripherals.md, "Testing on the hardware").
+if(TANH_OPERATING_SYSTEM STREQUAL "Linux")
+	target_sources(${PROJECT_NAME} PRIVATE test_Devices.cpp)
+endif()
+
 target_link_libraries(${PROJECT_NAME}
 	PRIVATE
 		tanh::Peripherals
