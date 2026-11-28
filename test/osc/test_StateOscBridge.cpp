@@ -204,6 +204,35 @@ TEST_F(StateOscBridgeTest, RefusesAValueOutsideTheRange) {
     EXPECT_TRUE(m_inbox.stays_empty());
 }
 
+TEST_F(StateOscBridgeTest, TakesADoubleAtABoundThatAFloatCannotHold) {
+    // A Range stores float bounds: 0.025f is 0.0250000004 (above the double 0.025, which a
+    // minimum of 0.025 must still take) and 0.02f is 0.0199999996 (below the double 0.02,
+    // which a maximum of 0.02 must still take). Compared in float, the bounds' precision.
+    m_state.create("noise.grain_s", double_parameter(Range::linear(0.025f, 40.0f), 1.0f));
+    m_state.create("crank.window_s", double_parameter(Range::linear(0.02f, 0.5f), 0.06f));
+    m_state.create("crank.jitter_s", double_parameter(Range::linear(0.001f, 0.02f), 0.01f));
+
+    set("/param/noise/grain_s", [](MessageBuilder& b) { b.add(0.025); });
+    EXPECT_EQ(m_state.get<double>("noise.grain_s"), 0.025);  // the double, not the float
+    set("/param/crank/jitter_s", [](MessageBuilder& b) { b.add(0.02); });
+    EXPECT_EQ(m_state.get<double>("crank.jitter_s"), 0.02);
+    set("/param/crank/window_s", [](MessageBuilder& b) { b.add(0.02); });
+    EXPECT_EQ(m_state.get<double>("crank.window_s"), 0.02);
+    set("/param/crank/window_s", [](MessageBuilder& b) { b.add(0.5); });
+    EXPECT_EQ(m_state.get<double>("crank.window_s"), 0.5);
+    EXPECT_TRUE(m_inbox.stays_empty());
+
+    // Below the bound in float precision too, and beyond the range of a float.
+    set("/param/noise/grain_s", [](MessageBuilder& b) { b.add(0.0249); });
+    expect_error("noise.grain_s", "out of range");
+    set("/param/crank/window_s", [](MessageBuilder& b) { b.add(1e300); });
+    expect_error("crank.window_s", "out of range");
+    set("/param/crank/window_s", [](MessageBuilder& b) { b.add(-1e300); });
+    expect_error("crank.window_s", "out of range");
+    EXPECT_EQ(m_state.get<double>("noise.grain_s"), 0.025);
+    EXPECT_EQ(m_state.get<double>("crank.window_s"), 0.5);
+}
+
 TEST_F(StateOscBridgeTest, WrapsAValueIntoAPeriodicRange) {
     set("/param/crank/angle", [](MessageBuilder& b) { b.add(1.25); });
     EXPECT_NEAR(m_state.get<double>("crank.angle"), 0.25, 1e-12);

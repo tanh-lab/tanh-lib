@@ -60,6 +60,21 @@ double wrap(double value, double min, double max) noexcept {
     return (offset < 0.0 ? offset + span : offset) + min;
 }
 
+/// Whether @p value lies inside @p range, compared in float: a Range stores its bounds as
+/// floats, so a bound such as 0.025 is 0.0250000004 there, and the double 0.025 must still
+/// count as inside. A double beyond the float range is outside (it compares as an infinity).
+bool in_range(double value, const Range& range) noexcept {
+    constexpr auto k_float_max = static_cast<double>(std::numeric_limits<float>::max());
+    if (std::isnan(value)) { return false; }
+    float as_float = std::numeric_limits<float>::infinity();
+    if (value < -k_float_max) {
+        as_float = -std::numeric_limits<float>::infinity();
+    } else if (value <= k_float_max) {
+        as_float = static_cast<float>(value);
+    }
+    return as_float >= range.m_min && as_float <= range.m_max;
+}
+
 /// `<address> <key> <value>` for @p parameter in @p buffer (resized to fit).
 std::optional<std::span<const std::byte>> build_value(std::vector<std::byte>& buffer,
                                                       std::string_view address,
@@ -195,7 +210,7 @@ void StateOscBridge::handle_set(const MessageView& message,
                 const Range& range = definition.m_range;
                 if (range.m_periodic && std::isfinite(value)) {
                     value = wrap(value, range.m_min, range.m_max);
-                } else if (!(value >= range.m_min && value <= range.m_max)) {
+                } else if (!in_range(value, range)) {
                     send_error(from, path, k_out_of_range);
                     return;
                 }

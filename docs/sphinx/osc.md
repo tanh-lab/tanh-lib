@@ -103,7 +103,8 @@ segment: `/param/crank/normal_rpm 80` sets `crank.normal_rpm`.
 A value is taken in the type of its parameter: a number for a double, float or int parameter
 (an int is truncated, as State does), a number or `T`/`F` for a bool, a string for a string.
 A number outside the range of the parameter's definition is refused (`out of range`); a
-periodic range wraps it. A parameter created from a value alone has the default range 0..1,
+periodic range wraps it. The comparison is in float, the precision a `Range` stores its
+bounds in, so the double 0.025 is inside a range that starts at 0.025. A parameter created from a value alone has the default range 0..1,
 so parameters that are set over OSC are created with a definition. Replies carry the
 parameter's own type (`d`, `f`, `i`, `T`/`F`, `s`).
 

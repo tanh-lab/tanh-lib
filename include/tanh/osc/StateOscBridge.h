@@ -37,10 +37,11 @@ namespace thl::inline THL_ABI_NAMESPACE::osc {
 /// A value is taken in its parameter's type: a number (i, f, h, d) for a double, float or int
 /// parameter (an int is truncated, as State does), a number (non-zero is true) or T/F for a
 /// bool, a string for a string. A number outside the range of the parameter's definition is
-/// refused, a periodic range wraps it; a parameter created from a value alone has the
-/// default range 0..1. Values are written with State::set_in_root(), so listeners are
-/// notified. Replies carry the parameter's own type: d, f, i, T/F or s. Paths in replies and
-/// in `get` are dotted (`crank.normal_rpm`; `get` also takes `crank/normal_rpm`).
+/// refused (compared in float, the precision the range's bounds are stored in, so the double
+/// 0.025 is inside a range from 0.025f), a periodic range wraps it; a parameter created from a
+/// value alone has the default range 0..1. Values are written with State::set_in_root(), so
+/// listeners are notified. Replies carry the parameter's own type: d, f, i, T/F or s. Paths in
+/// replies and in `get` are dotted (`crank.normal_rpm`; `get` also takes `crank/normal_rpm`).
 ///
 /// Reasons: `unknown path`, `read-only`, `missing value`, `wrong type`, `out of range`,
 /// `missing path` (a `get` without one), `too many subscribers` (more than
