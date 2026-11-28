@@ -179,6 +179,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   which roles opened; the log names the requested and the opened roles, and a device
   miniaudio fails to open is logged as a warning with miniaudio's reason. Tests:
   `AudioDeviceManagerRoles.*`, on the null backend. Docs: `audio_io.md`.
+- `AudioDeviceManager::initialise()` takes miniaudio's share mode for the devices it opens as a
+  new last parameter, after the roles: `AudioDeviceManager::ShareMode` (`Shared`, the default
+  and the behaviour so far, or `Exclusive`). On ALSA, `Exclusive` opens a `:card,dev` device
+  as `hw:card,dev` with the requested period instead of through `dmix:` / `dsnoop:`, whose
+  period follows the dmix configuration. WASAPI, DirectSound (playback), OSS and AAudio (as a
+  request) honour it too. PulseAudio, JACK, Core Audio, WinMM, audio4, OpenSL ES and Web Audio
+  refuse it, so the device does not open. sndio and the null backend ignore it. The share mode
+  is logged with the roles. Tests: `AudioDeviceManagerShareMode.*`,
+  `AudioDeviceManager.ExclusiveFailsWhereTheBackendHasNoExclusiveMode`. Docs: `audio_io.md`.
 - MIDI as notes, controllers and modulation sources, on top of the packets. `midi::EventStream`
   turns a block's packets into `midi::Event`s once per block: `EventDecoder` gives MIDI 1.0 and
   MIDI 2.0 one float form (7 to 32 bits scaled to 0 to 1, pitch bend to -1 to 1, an RPN / NRPN
