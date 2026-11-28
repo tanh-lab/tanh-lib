@@ -37,6 +37,11 @@ struct VarispeedSettings {
  * frame by frame; DC passes at unity at any cutoff. At speed 1 from a whole
  * frame the head reproduces the source exactly.
  *
+ * @par Position range
+ * Positions are doubles: targets and reset positions are clamped to
+ * +-2^52 frames, and the fractional resolution is the double's spacing at
+ * the position (2^-12 frames after 265 days at 48 kHz).
+ *
  * @par Sources
  * process() reads several mono sources at one head position (e.g. a take
  * and a noise surface). Position `p` reads source `s` at `p mod

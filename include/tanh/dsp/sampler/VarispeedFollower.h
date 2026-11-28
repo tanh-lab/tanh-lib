@@ -46,7 +46,13 @@ enum class VarispeedMode {
  *
  * @par Limits
  * |speed| never exceeds the `max_speed` given to prepare(); a target speed
- * beyond it is clamped.
+ * beyond it is clamped. A head that comes to rest stops exactly, so its speed
+ * (and a gain taken from it) never decays into subnormal numbers: in Position
+ * mode, once |speed| < k_rest_speed and the target is closer than
+ * k_rest_distance, the position lands on the target and the speed is 0; in
+ * Speed mode a speed within k_rest_speed of the target becomes the target.
+ * Reset and target positions are clamped to +-k_max_position; non-finite
+ * targets and settings are ignored.
  *
  * @par Real-Time Safety
  * Header-only and allocation free; every member is real-time safe. Call the
@@ -54,6 +60,14 @@ enum class VarispeedMode {
  */
 class VarispeedFollower {
 public:
+    /// Largest |position| reset() and the targets accept (2^52 frames: whole
+    /// frames are still exact there).
+    static constexpr double k_max_position = 4503599627370496.0;
+    /// A speed this close to its target (0 in Position mode) is the target.
+    static constexpr double k_rest_speed = 1e-9;
+    /// A head at rest this close to its target position lands on it (frames).
+    static constexpr double k_rest_distance = 1e-6;
+
     VarispeedFollower() {
         update_follow_coefficients();
         update_speed_coefficient();
@@ -69,10 +83,10 @@ public:
         reset(0.0);
     }
 
-    /// Still, at `position` (a non-finite one counts as 0); target position =
-    /// `position`, target speed 0.
+    /// Still, at `position` (a non-finite one counts as 0, clamped to
+    /// +-k_max_position); target position = `position`, target speed 0.
     void reset(double position = 0.0) {
-        if (!std::isfinite(position)) { position = 0.0; }
+        position = std::isfinite(position) ? clamp_position(position) : 0.0;
         m_position = position;
         m_speed = 0.0;
         m_target_position = position;
@@ -86,14 +100,14 @@ public:
         if (mode == VarispeedMode::Speed) {
             m_target_speed = m_speed;
         } else {
-            m_target_position = m_position + m_speed * m_damping / m_stiffness;
+            m_target_position = clamp_position(m_position + m_speed * m_damping / m_stiffness);
         }
     }
 
-    /// Target position in frames (unwrapped). Position mode. A non-finite
-    /// value is ignored.
+    /// Target position in frames (unwrapped, clamped to +-k_max_position).
+    /// Position mode. A non-finite value is ignored.
     void set_target_position(double frames) {
-        if (std::isfinite(frames)) { m_target_position = frames; }
+        if (std::isfinite(frames)) { m_target_position = clamp_position(frames); }
     }
 
     /// Target speed in frames per frame (1 = original, < 0 backwards). Speed
@@ -123,11 +137,19 @@ public:
     /// Advances one frame; returns the new position. |speed| is clamped to max_speed.
     double step() noexcept TANH_NONBLOCKING_FUNCTION {
         if (m_mode == VarispeedMode::Position) {
-            m_speed += m_stiffness * (m_target_position - m_position) - m_damping * m_speed;
+            double const error = m_target_position - m_position;
+            m_speed += m_stiffness * error - m_damping * m_speed;
+            m_speed = std::clamp(m_speed, -m_max_speed, m_max_speed);
+            if (std::abs(m_speed) < k_rest_speed && std::abs(error) < k_rest_distance) {
+                m_speed = 0.0;  // at rest: on the target exactly, nothing left to decay
+                m_position = m_target_position;
+                return m_position;
+            }
         } else {
             m_speed += (m_target_speed - m_speed) * m_speed_coefficient;
+            if (std::abs(m_target_speed - m_speed) < k_rest_speed) { m_speed = m_target_speed; }
+            m_speed = std::clamp(m_speed, -m_max_speed, m_max_speed);
         }
-        m_speed = std::clamp(m_speed, -m_max_speed, m_max_speed);
         m_position += m_speed;
         return m_position;
     }
@@ -146,9 +168,13 @@ private:
     static constexpr double k_min_follow_hz = 0.01;
     static constexpr double k_max_follow_fraction = 1.0 / 32.0;  // of the sample rate
 
+    static double clamp_position(double frames) noexcept {
+        return std::clamp(frames, -k_max_position, k_max_position);
+    }
+
     void update_follow_coefficients() {
-        double const hz =
-            std::clamp(m_follow_hz, k_min_follow_hz, m_sample_rate * k_max_follow_fraction);
+        double const highest = std::max(k_min_follow_hz, m_sample_rate * k_max_follow_fraction);
+        double const hz = std::clamp(m_follow_hz, k_min_follow_hz, highest);
         double const w = 2.0 * std::numbers::pi * hz / m_sample_rate;  // radians per frame
         m_stiffness = w * w;
         m_damping = 2.0 * w;
