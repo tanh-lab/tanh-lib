@@ -224,6 +224,25 @@ void publish(CallbackList& list, AudioIODeviceCallback* callback) {
     });
 }
 
+using DeviceRoles = AudioDeviceManager::DeviceRoles;
+
+bool includes(DeviceRoles roles, DeviceRoles role) {
+    return (roles & role) != DeviceRoles::None;
+}
+
+/// The roles for a log line: "playback+capture+duplex", "duplex", "none".
+std::string roles_to_string(DeviceRoles roles) {
+    std::string text;
+    const auto append = [&text](const char* name) {
+        if (!text.empty()) { text += '+'; }
+        text += name;
+    };
+    if (includes(roles, DeviceRoles::Playback)) { append("playback"); }
+    if (includes(roles, DeviceRoles::Capture)) { append("capture"); }
+    if (includes(roles, DeviceRoles::Duplex)) { append("duplex"); }
+    return text.empty() ? std::string("none") : text;
+}
+
 }  // namespace
 
 uint32_t AudioDeviceManager::clamp_buffer_size_for_bluetooth_route(uint32_t buffer_size_in_frames,
@@ -711,17 +730,20 @@ bool AudioDeviceManager::initialise(const AudioDeviceInfo* input_device,
                                     uint32_t sample_rate,
                                     uint32_t buffer_size_in_frames,
                                     uint32_t num_input_channels,
-                                    uint32_t num_output_channels) {
+                                    uint32_t num_output_channels,
+                                    DeviceRoles roles) {
     if (!m_impl->m_context_initialised) { return false; }
 
+    const std::string requested_roles = roles_to_string(roles);
     thl::Logger::logf(thl::Logger::LogLevel::Info,
                       "thl.audio_io.audio_device_manager",
                       "Initialising AudioDeviceManager with sampleRate=%u, bufferSizeInFrames=%u, "
-                      "numInputChannels=%u, numOutputChannels=%u",
+                      "numInputChannels=%u, numOutputChannels=%u, roles=%s",
                       sample_rate,
                       buffer_size_in_frames,
                       num_input_channels,
-                      num_output_channels);
+                      num_output_channels,
+                      requested_roles.c_str());
 
     shutdown();
 
@@ -740,30 +762,44 @@ bool AudioDeviceManager::initialise(const AudioDeviceInfo* input_device,
     m_impl->m_capture_burst_size = 0;
     m_impl->m_duplex_burst_size = 0;
 
-    bool any_initialised = false;
-    any_initialised |= try_initialise_device(DeviceRole::Playback,
-                                             input_device,
-                                             output_device,
-                                             sample_rate,
-                                             buffer_size_in_frames,
-                                             num_input_channels,
-                                             num_output_channels);
-    any_initialised |= try_initialise_device(DeviceRole::Capture,
-                                             input_device,
-                                             output_device,
-                                             sample_rate,
-                                             buffer_size_in_frames,
-                                             num_input_channels,
-                                             num_output_channels);
-    any_initialised |= try_initialise_device(DeviceRole::Duplex,
-                                             input_device,
-                                             output_device,
-                                             sample_rate,
-                                             buffer_size_in_frames,
-                                             num_input_channels,
-                                             num_output_channels);
+    // Each requested role whose devices were given; try_initialise_device() skips the others.
+    if (includes(roles, DeviceRoles::Playback)) {
+        try_initialise_device(DeviceRole::Playback,
+                              input_device,
+                              output_device,
+                              sample_rate,
+                              buffer_size_in_frames,
+                              num_input_channels,
+                              num_output_channels);
+    }
+    if (includes(roles, DeviceRoles::Capture)) {
+        try_initialise_device(DeviceRole::Capture,
+                              input_device,
+                              output_device,
+                              sample_rate,
+                              buffer_size_in_frames,
+                              num_input_channels,
+                              num_output_channels);
+    }
+    if (includes(roles, DeviceRoles::Duplex)) {
+        try_initialise_device(DeviceRole::Duplex,
+                              input_device,
+                              output_device,
+                              sample_rate,
+                              buffer_size_in_frames,
+                              num_input_channels,
+                              num_output_channels);
+    }
 
-    if (!any_initialised) { return false; }
+    const DeviceRoles opened_roles = open_device_roles();
+    thl::Logger::logf(opened_roles == DeviceRoles::None ? thl::Logger::LogLevel::Warning
+                                                        : thl::Logger::LogLevel::Info,
+                      "thl.audio_io.audio_device_manager",
+                      "Device roles requested: %s, opened: %s",
+                      requested_roles.c_str(),
+                      roles_to_string(opened_roles).c_str());
+
+    if (opened_roles == DeviceRoles::None) { return false; }
 
     auto prepare_callbacks = [](RCU<std::vector<AudioIODeviceCallback*>>& list,
                                 ma_device& device,
@@ -918,6 +954,14 @@ void AudioDeviceManager::shutdown() {
 
     m_impl->m_output_device_name.clear();
     m_impl->m_input_device_name.clear();
+}
+
+AudioDeviceManager::DeviceRoles AudioDeviceManager::open_device_roles() const {
+    DeviceRoles roles = DeviceRoles::None;
+    if (m_impl->m_playback_device_initialised) { roles = roles | DeviceRoles::Playback; }
+    if (m_impl->m_capture_device_initialised) { roles = roles | DeviceRoles::Capture; }
+    if (m_impl->m_duplex_device_initialised) { roles = roles | DeviceRoles::Duplex; }
+    return roles;
 }
 
 bool AudioDeviceManager::start_playback() {

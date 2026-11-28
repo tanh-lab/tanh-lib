@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <tanh/core/Numbers.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -360,6 +361,202 @@ TEST(AudioDeviceManager, ConcurrentCallbackModification) {
     // Verify operations completed without crashing
     EXPECT_GT(add_count.load(), 0);
     EXPECT_GT(remove_count.load(), 0);
+}
+
+// =============================================================================
+// Device Role Tests (miniaudio's null backend, no hardware)
+// =============================================================================
+
+namespace {
+
+using DeviceRoles = AudioDeviceManager::DeviceRoles;
+
+static_assert((DeviceRoles::Playback | DeviceRoles::Capture | DeviceRoles::Duplex) ==
+              DeviceRoles::All);
+static_assert((DeviceRoles::All & DeviceRoles::Duplex) == DeviceRoles::Duplex);
+static_assert((DeviceRoles::Playback & DeviceRoles::Capture) == DeviceRoles::None);
+
+/// Counts its calls; process() runs on the device's own thread, so the counts are atomic.
+class CountingCallback : public AudioIODeviceCallback {
+public:
+    std::atomic<int> m_prepare_calls{0};
+    std::atomic<int> m_process_calls{0};
+
+    void prepare_to_play(uint32_t /*sample_rate*/, uint32_t /*buffer_size*/) override {
+        m_prepare_calls.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void process(float* output_buffer,
+                 const float* /*input_buffer*/,
+                 uint32_t frame_count,
+                 uint32_t /*num_input_channels*/,
+                 uint32_t num_output_channels) override {
+        if (output_buffer != nullptr) {
+            std::fill_n(output_buffer, frame_count * num_output_channels, 0.0f);
+        }
+        m_process_calls.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void release_resources() override {}
+};
+
+/// Waits until @p callback has processed a block, for at most five seconds.
+bool wait_for_process(const CountingCallback& callback) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (callback.m_process_calls.load(std::memory_order_relaxed) == 0) {
+        if (std::chrono::steady_clock::now() >= deadline) { return false; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
+}
+
+}  // namespace
+
+/// A manager on the null backend with its input and output device.
+class AudioDeviceManagerRoles : public ::testing::Test {
+protected:
+    void SetUp() override {
+#if defined(THL_PLATFORM_EMSCRIPTEN)
+        GTEST_SKIP() << "miniaudio has no null backend on Emscripten";
+#endif
+        ASSERT_TRUE(m_manager.is_context_initialised());
+        const auto inputs = m_manager.enumerate_input_devices();
+        const auto outputs = m_manager.enumerate_output_devices();
+        ASSERT_FALSE(inputs.empty());
+        ASSERT_FALSE(outputs.empty());
+        m_input = inputs.front();
+        m_output = outputs.front();
+    }
+
+    static constexpr std::array k_backends{AudioBackend::Null};
+    static constexpr uint32_t k_sample_rate = 48000;
+    static constexpr uint32_t k_buffer_size = 256;
+    static constexpr uint32_t k_channels = 2;
+
+    AudioDeviceManager m_manager{k_backends};
+    AudioDeviceInfo m_input;
+    AudioDeviceInfo m_output;
+};
+
+TEST_F(AudioDeviceManagerRoles, DuplexAloneOpensOnlyTheDuplexDevice) {
+    CountingCallback playback;
+    CountingCallback capture;
+    CountingCallback duplex;
+    m_manager.add_playback_callback(&playback);
+    m_manager.add_capture_callback(&capture);
+    m_manager.add_duplex_callback(&duplex);
+
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::None);
+    ASSERT_TRUE(m_manager.initialise(&m_input,
+                                     &m_output,
+                                     k_sample_rate,
+                                     k_buffer_size,
+                                     k_channels,
+                                     k_channels,
+                                     DeviceRoles::Duplex));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::Duplex);
+    EXPECT_EQ(m_manager.get_num_input_channels(), k_channels);
+    EXPECT_EQ(m_manager.get_num_output_channels(), k_channels);
+    EXPECT_EQ(duplex.m_prepare_calls.load(), 1);
+    EXPECT_EQ(playback.m_prepare_calls.load(), 0);
+    EXPECT_EQ(capture.m_prepare_calls.load(), 0);
+
+    EXPECT_FALSE(m_manager.start_playback());
+    EXPECT_FALSE(m_manager.start_capture());
+    ASSERT_TRUE(m_manager.start_duplex());
+    EXPECT_TRUE(wait_for_process(duplex));
+    m_manager.stop_duplex();
+
+    EXPECT_EQ(playback.m_process_calls.load(), 0);
+    EXPECT_EQ(capture.m_process_calls.load(), 0);
+
+    m_manager.remove_playback_callback(&playback);
+    m_manager.remove_capture_callback(&capture);
+    m_manager.remove_duplex_callback(&duplex);
+}
+
+TEST_F(AudioDeviceManagerRoles, DefaultOpensEveryRoleTheDevicesAllow) {
+    ASSERT_TRUE(
+        m_manager
+            .initialise(&m_input, &m_output, k_sample_rate, k_buffer_size, k_channels, k_channels));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::All);
+
+    ASSERT_TRUE(
+        m_manager.initialise(nullptr, &m_output, k_sample_rate, k_buffer_size, 0, k_channels));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::Playback);
+
+    ASSERT_TRUE(
+        m_manager.initialise(&m_input, nullptr, k_sample_rate, k_buffer_size, k_channels, 0));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::Capture);
+}
+
+TEST_F(AudioDeviceManagerRoles, RolesNotRequestedStayClosed) {
+    ASSERT_TRUE(m_manager.initialise(&m_input,
+                                     &m_output,
+                                     k_sample_rate,
+                                     k_buffer_size,
+                                     k_channels,
+                                     k_channels,
+                                     DeviceRoles::Playback | DeviceRoles::Capture));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::Playback | DeviceRoles::Capture);
+    EXPECT_FALSE(m_manager.start_duplex());
+}
+
+TEST_F(AudioDeviceManagerRoles, RolesThatCannotOpenFailCleanly) {
+    CountingCallback duplex;
+    m_manager.add_duplex_callback(&duplex);
+
+    // Open everything first: a failed initialise() must not leave any of it open.
+    ASSERT_TRUE(
+        m_manager
+            .initialise(&m_input, &m_output, k_sample_rate, k_buffer_size, k_channels, k_channels));
+    ASSERT_EQ(m_manager.open_device_roles(), DeviceRoles::All);
+    const int prepared_before = duplex.m_prepare_calls.load();
+
+    // Duplex needs an input device.
+    EXPECT_FALSE(m_manager.initialise(nullptr,
+                                      &m_output,
+                                      k_sample_rate,
+                                      k_buffer_size,
+                                      0,
+                                      k_channels,
+                                      DeviceRoles::Duplex));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::None);
+    EXPECT_FALSE(m_manager.start_duplex());
+    EXPECT_FALSE(m_manager.start_playback());
+
+    // No role at all.
+    EXPECT_FALSE(m_manager.initialise(&m_input,
+                                      &m_output,
+                                      k_sample_rate,
+                                      k_buffer_size,
+                                      k_channels,
+                                      k_channels,
+                                      DeviceRoles::None));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::None);
+
+    EXPECT_EQ(duplex.m_prepare_calls.load(), prepared_before);
+    EXPECT_EQ(duplex.m_process_calls.load(), 0);
+    m_manager.remove_duplex_callback(&duplex);
+}
+
+TEST_F(AudioDeviceManagerRoles, OpenRolesFollowShutdownAndInitialise) {
+    ASSERT_TRUE(
+        m_manager
+            .initialise(&m_input, &m_output, k_sample_rate, k_buffer_size, k_channels, k_channels));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::All);
+
+    m_manager.shutdown();
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::None);
+
+    ASSERT_TRUE(m_manager.initialise(&m_input,
+                                     &m_output,
+                                     k_sample_rate,
+                                     k_buffer_size,
+                                     k_channels,
+                                     k_channels,
+                                     DeviceRoles::Duplex));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::Duplex);
 }
 
 // =============================================================================
