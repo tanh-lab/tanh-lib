@@ -11,8 +11,12 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifndef _WIN32
@@ -20,6 +24,7 @@
 #include <sys/resource.h>
 #endif
 
+#include "tanh/audio-io/AudioBackend.h"
 #include "tanh/audio-io/AudioDeviceInfo.h"
 #include "tanh/audio-io/AudioDeviceManager.h"
 #include "tanh/audio-io/AudioFileLoader.h"
@@ -97,6 +102,137 @@ TEST(AudioDeviceManager, StopWithoutStart) {
     AudioDeviceManager manager;
     // Calling stop without start should be safe
     manager.stop_playback();
+}
+
+// =============================================================================
+// AudioBackend Tests
+// =============================================================================
+
+namespace {
+// A backend miniaudio does not build on this platform.
+#if defined(THL_PLATFORM_WINDOWS)
+constexpr AudioBackend k_unbuilt_backend = AudioBackend::CoreAudio;
+#else
+constexpr AudioBackend k_unbuilt_backend = AudioBackend::Wasapi;
+#endif
+}  // namespace
+
+TEST(AudioBackend, NamesAreTheLowerCaseBackendNames) {
+    const std::array<std::pair<AudioBackend, std::string_view>, 14> expected{{
+        {AudioBackend::Wasapi, "wasapi"},
+        {AudioBackend::DirectSound, "directsound"},
+        {AudioBackend::WinMM, "winmm"},
+        {AudioBackend::CoreAudio, "coreaudio"},
+        {AudioBackend::Sndio, "sndio"},
+        {AudioBackend::Audio4, "audio4"},
+        {AudioBackend::Oss, "oss"},
+        {AudioBackend::PulseAudio, "pulseaudio"},
+        {AudioBackend::Alsa, "alsa"},
+        {AudioBackend::Jack, "jack"},
+        {AudioBackend::AAudio, "aaudio"},
+        {AudioBackend::OpenSL, "opensl"},
+        {AudioBackend::WebAudio, "webaudio"},
+        {AudioBackend::Null, "null"},
+    }};
+    for (const auto& [backend, name] : expected) {
+        EXPECT_EQ(audio_backend_to_string(backend), name);
+    }
+}
+
+TEST(AudioBackend, EveryNameParsesBack) {
+    for (int i = 0; i <= static_cast<int>(AudioBackend::Null); ++i) {
+        const auto backend = static_cast<AudioBackend>(i);
+        EXPECT_EQ(audio_backend_from_string(audio_backend_to_string(backend)), backend)
+            << audio_backend_to_string(backend);
+    }
+}
+
+TEST(AudioBackend, ParsingIgnoresCase) {
+    EXPECT_EQ(audio_backend_from_string("ALSA"), AudioBackend::Alsa);
+    EXPECT_EQ(audio_backend_from_string("PulseAudio"), AudioBackend::PulseAudio);
+    EXPECT_EQ(audio_backend_from_string("CoreAudio"), AudioBackend::CoreAudio);
+}
+
+TEST(AudioBackend, UnknownNamesGiveNullopt) {
+    EXPECT_EQ(audio_backend_from_string(""), std::nullopt);
+    EXPECT_EQ(audio_backend_from_string("pipewire"), std::nullopt);
+    EXPECT_EQ(audio_backend_from_string("custom"), std::nullopt);
+    EXPECT_EQ(audio_backend_from_string("als"), std::nullopt);
+    EXPECT_EQ(audio_backend_from_string("alsa "), std::nullopt);
+}
+
+TEST(AudioDeviceManager, NullBackendInitialisesAndReportsDevices) {
+#if defined(THL_PLATFORM_EMSCRIPTEN)
+    GTEST_SKIP() << "miniaudio has no null backend on Emscripten";
+#endif
+    const std::array backends{AudioBackend::Null};
+    const AudioDeviceManager manager(backends);
+    ASSERT_TRUE(manager.is_context_initialised());
+    EXPECT_EQ(manager.backend(), AudioBackend::Null);
+    EXPECT_FALSE(manager.enumerate_output_devices().empty());
+    EXPECT_FALSE(manager.enumerate_input_devices().empty());
+}
+
+TEST(AudioDeviceManager, BackendNotBuiltLeavesContextUninitialised) {
+    const std::array backends{k_unbuilt_backend};
+    const AudioDeviceManager manager(backends);
+    EXPECT_FALSE(manager.is_context_initialised());
+    EXPECT_EQ(manager.backend(), std::nullopt);
+    EXPECT_TRUE(manager.enumerate_output_devices().empty());
+}
+
+TEST(AudioDeviceManager, BackendNotBuiltFallsThroughToNext) {
+#if defined(THL_PLATFORM_EMSCRIPTEN)
+    GTEST_SKIP() << "miniaudio has no null backend on Emscripten";
+#endif
+    const std::array backends{k_unbuilt_backend, AudioBackend::Null};
+    const AudioDeviceManager manager(backends);
+    ASSERT_TRUE(manager.is_context_initialised());
+    EXPECT_EQ(manager.backend(), AudioBackend::Null);
+}
+
+TEST(AudioDeviceManager, EmptyBackendListBehavesLikeDefault) {
+    const AudioDeviceManager default_order;
+    const AudioDeviceManager empty_list(std::span<const AudioBackend>{});
+    EXPECT_EQ(empty_list.is_context_initialised(), default_order.is_context_initialised());
+    EXPECT_EQ(empty_list.backend(), default_order.backend());
+}
+
+TEST(AudioDeviceManager, DefaultConstructorReportsItsBackend) {
+    const AudioDeviceManager manager;
+    EXPECT_EQ(manager.backend().has_value(), manager.is_context_initialised());
+}
+
+// Whichever backends initialise here, each one asked for alone is the one reported, so the
+// mapping to and from miniaudio's backends cannot swap two of them.
+TEST(AudioDeviceManager, BackendAskedForAloneIsTheOneReported) {
+    for (int i = 0; i <= static_cast<int>(AudioBackend::Null); ++i) {
+        const auto asked = static_cast<AudioBackend>(i);
+        const std::array backends{asked};
+        const AudioDeviceManager manager(backends);
+        if (manager.is_context_initialised()) {
+            EXPECT_EQ(manager.backend(), asked) << audio_backend_to_string(asked);
+        } else {
+            EXPECT_EQ(manager.backend(), std::nullopt) << audio_backend_to_string(asked);
+        }
+    }
+}
+
+TEST(AudioDeviceManager, FirstListedBackendThatInitialisesWins) {
+#if defined(THL_PLATFORM_EMSCRIPTEN)
+    GTEST_SKIP() << "miniaudio has no null backend on Emscripten";
+#endif
+    const std::optional<AudioBackend> found = AudioDeviceManager{}.backend();
+    if (!found.has_value() || *found == AudioBackend::Null) {
+        GTEST_SKIP() << "needs a backend other than null that initialises here";
+    }
+    const AudioBackend real = *found;
+
+    const std::array null_first{AudioBackend::Null, real};
+    EXPECT_EQ(AudioDeviceManager(null_first).backend(), AudioBackend::Null);
+
+    const std::array real_first{real, AudioBackend::Null};
+    EXPECT_EQ(AudioDeviceManager(real_first).backend(), real);
 }
 
 // =============================================================================

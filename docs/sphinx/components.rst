@@ -25,7 +25,7 @@ tanh-lib in one process stay apart; code spells ``thl::`` (see
        dsp        [label="tanh::DSP\nprocessors, effects, sampler,\nslicing, granular, Rings resonator"];
        modulation [label="tanh::Modulation\nmodulation matrix,\nchange-point sub-blocking"];
        audio_io   [label="tanh::AudioIO\ndevice I/O over miniaudio"];
-       net        [label="tanh::Net\nHttpClient, Sha256,\nAssetStore"];
+       net        [label="tanh::Net\nUDP, OSC 1.0, State bridge,\nHttpClient, AssetStore"];
        graph_node [label="tanh::Graph\nprocessor graph,\nlatency compensation"];
        midi       [label="tanh::Midi\nUniversal MIDI Packets,\ndevice input, InputQueue"];
        peripherals [label="tanh::Peripherals\nGPIO, I2C, AS5600,\nAngleTracker, ControlLoop"];
@@ -36,6 +36,7 @@ tanh-lib in one process stay apart; code spells ``thl::`` (see
        dsp -> core;
        audio_io -> core;
        net -> core;
+       net -> state [style=dashed, label="optional", fontsize=9];
        modulation -> parameters;
        modulation -> state [style=dashed, label="optional", fontsize=9];
        midi -> core;
@@ -166,7 +167,8 @@ AudioIO
 ``tanh::AudioIO`` (``include/tanh/audio-io/``) is the cross-platform audio
 device layer over miniaudio: device enumeration, playback, capture and duplex
 streams through :cpp:class:`thl::AudioDeviceManager`, with
-platform-specific code for iOS and Android. See :doc:`audio_io` for the Android
+platform-specific code for iOS and Android; the backends it tries can be chosen
+(``thl::AudioBackend``). See :doc:`audio_io` for that and the Android
 Bluetooth notes. It also records: ``audio_io::MultitrackRecorder`` writes several
 tracks to aligned WAV files without file I/O on the audio thread, and the take it
 leaves can be mixed down and exported; see :doc:`recording`. Depends on Core.
@@ -174,13 +176,29 @@ leaves can be mixed down and exported; see :doc:`recording`. Depends on Core.
 Net
 ---
 
-``tanh::Net`` (``include/tanh/net/``) delivers versioned file sets over HTTPS,
-for model or sample packs too large to bundle: :cpp:class:`thl::net::HttpClient`
-(GET to a file or string, ``Range`` resume, progress with cancellation) over the
-platform HTTP stack, :cpp:class:`thl::net::Sha256` for verification and
-:cpp:class:`thl::net::AssetStore` for the verified, atomic install into
-``<root>/<id>/<version>/``. Off by default (``TANH_BUILD_NET``) so nothing that
-embeds ``tanh::Core`` inherits a network stack. Depends on Core.
+``tanh::Net`` (``include/tanh/net/``) is the networking component. Off by default
+(``TANH_BUILD_NET``) so nothing that embeds ``tanh::Core`` inherits a network stack. UDP is
+always part of it; OSC and HTTP are on by default and can be left out one by one:
+
+- UDP, always built with Net (not under Emscripten):
+  :cpp:class:`thl::net::UdpReceiver` and :cpp:class:`thl::net::UdpSender` over POSIX
+  sockets, Winsock on Windows, with :cpp:struct:`thl::net::Endpoint`; and
+  :cpp:class:`thl::net::Sha256`, always built too.
+- OSC 1.0 (``TANH_NET_OSC``), implemented here rather than through liblo:
+  :cpp:class:`thl::net::osc::MessageView` parses a message without allocating,
+  :cpp:func:`thl::net::osc::for_each_message` walks bundles,
+  :cpp:class:`thl::net::osc::MessageBuilder` writes into a caller's buffer, and
+  :cpp:func:`thl::net::osc::pattern_matches` and :cpp:class:`thl::net::osc::Router` route by
+  address pattern. With State, :cpp:class:`thl::net::osc::StateOscBridge` maps State paths
+  onto addresses (``/param/crank/normal_rpm 80``), answers ``get`` and ``dump`` and sends
+  changes to subscribers.
+- HTTPS asset delivery (``TANH_NET_HTTP``): :cpp:class:`thl::net::HttpClient` (GET to a
+  file or string, ``Range`` resume, progress with cancellation) over the platform HTTP
+  stack and :cpp:class:`thl::net::AssetStore` for the install, verified with ``Sha256``
+  and atomic, into ``<root>/<id>/<version>/``. ``TANH_NET_ENABLED`` alone no longer implies
+  it: ``TANH_NET_HTTP_ENABLED`` does.
+
+See :doc:`net`. Depends on Core; on State when OSC and State are built.
 
 Link
 ----
