@@ -34,6 +34,18 @@
 #ifdef TANH_MIDI_ENABLED
 #include <tanh/midi/Midi1Converter.h>
 #endif
+#ifdef TANH_NET_ENABLED
+#if !defined(THL_PLATFORM_EMSCRIPTEN)
+#include <tanh/net/Udp.h>
+#endif
+#ifdef TANH_NET_OSC_ENABLED
+#include <tanh/net/osc/Message.h>
+#include <tanh/net/osc/Router.h>
+#if defined(TANH_STATE_ENABLED) && !defined(THL_PLATFORM_EMSCRIPTEN)
+#include <tanh/net/osc/StateOscBridge.h>
+#endif
+#endif
+#endif
 
 #include <cstddef>
 #include <optional>
@@ -77,6 +89,9 @@ extern "C" TANH_EXPORTS_MODULE_API std::size_t tanh_exports_entry() {
 #ifdef TANH_MIDI_ENABLED
         address_of(&thl::midi::convert_to_midi1),
 #endif
+#ifdef TANH_NET_OSC_ENABLED
+        address_of(&thl::net::osc::pattern_matches),
+#endif
     };
 #ifdef TANH_STATE_ENABLED
     // Constructors have no address: instantiate on demand behind a never-true branch
@@ -100,6 +115,17 @@ extern "C" TANH_EXPORTS_MODULE_API std::size_t tanh_exports_entry() {
     if (references[0] == nullptr) {
         thl::link::LinkSession session;
         (void)session;
+    }
+#endif
+#if defined(TANH_NET_ENABLED) && !defined(THL_PLATFORM_EMSCRIPTEN)
+    if (references[0] == nullptr) {
+        thl::net::UdpSender sender;
+#if defined(TANH_NET_OSC_ENABLED) && defined(TANH_STATE_ENABLED)
+        thl::net::osc::Router router;
+        thl::State state;
+        thl::net::osc::StateOscBridge bridge(state, sender);
+        bridge.attach(router);
+#endif
     }
 #endif
 #ifdef TANH_DSP_ENABLED

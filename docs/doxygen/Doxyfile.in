@@ -95,6 +95,8 @@ PREDEFINED             = DOXYGEN=1 \
                          TANH_STATE_ENABLED=1 \
                          TANH_DSP_ENABLED=1 \
                          TANH_NET_ENABLED=1 \
+                         TANH_NET_HTTP_ENABLED=1 \
+                         TANH_NET_OSC_ENABLED=1 \
                          THL_PLATFORM_MACOS=1 \
                          "THL_PRINTF_FORMAT(fmt,args)=" \
                          "__attribute__(x)=" \
