@@ -203,6 +203,38 @@ TEST(AudioDeviceManager, DefaultConstructorReportsItsBackend) {
     EXPECT_EQ(manager.backend().has_value(), manager.is_context_initialised());
 }
 
+// Whichever backends initialise here, each one asked for alone is the one reported, so the
+// mapping to and from miniaudio's backends cannot swap two of them.
+TEST(AudioDeviceManager, BackendAskedForAloneIsTheOneReported) {
+    for (int i = 0; i <= static_cast<int>(AudioBackend::Null); ++i) {
+        const auto asked = static_cast<AudioBackend>(i);
+        const std::array backends{asked};
+        const AudioDeviceManager manager(backends);
+        if (manager.is_context_initialised()) {
+            EXPECT_EQ(manager.backend(), asked) << audio_backend_to_string(asked);
+        } else {
+            EXPECT_EQ(manager.backend(), std::nullopt) << audio_backend_to_string(asked);
+        }
+    }
+}
+
+TEST(AudioDeviceManager, FirstListedBackendThatInitialisesWins) {
+#if defined(THL_PLATFORM_EMSCRIPTEN)
+    GTEST_SKIP() << "miniaudio has no null backend on Emscripten";
+#endif
+    const std::optional<AudioBackend> found = AudioDeviceManager{}.backend();
+    if (!found.has_value() || *found == AudioBackend::Null) {
+        GTEST_SKIP() << "needs a backend other than null that initialises here";
+    }
+    const AudioBackend real = *found;
+
+    const std::array null_first{AudioBackend::Null, real};
+    EXPECT_EQ(AudioDeviceManager(null_first).backend(), AudioBackend::Null);
+
+    const std::array real_first{real, AudioBackend::Null};
+    EXPECT_EQ(AudioDeviceManager(real_first).backend(), real);
+}
+
 // =============================================================================
 // AudioIODeviceCallback Tests
 // =============================================================================
