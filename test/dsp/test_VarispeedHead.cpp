@@ -1,0 +1,583 @@
+// sampler::VarispeedHead and VarispeedFollower: exact reads at speed 1,
+// reverse, through zero, band limiting when fast, the position follower's step
+// response and stop tail, circular sources, level following speed, the speed
+// limit. Measured values are recorded as test properties (--gtest_output=xml).
+
+#include <gtest/gtest.h>
+#include <tanh/dsp/sampler/SampleView.h>
+#include <tanh/dsp/sampler/VarispeedFollower.h>
+#include <tanh/dsp/sampler/VarispeedHead.h>
+#include <tanh/dsp/sampler/detail/SincKernel.h>
+#include <tanh/utils/RealtimeSanitizer.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <numbers>
+#include <random>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+using thl::dsp::sampler::SampleView;
+using thl::dsp::sampler::VarispeedFollower;
+using thl::dsp::sampler::VarispeedHead;
+using thl::dsp::sampler::VarispeedMode;
+using thl::dsp::sampler::VarispeedSettings;
+
+constexpr double k_sr = 48000.0;
+constexpr double k_pi = std::numbers::pi;
+
+std::vector<float> sine(double frequency, size_t frames, float amplitude = 0.5f) {
+    std::vector<float> out(frames);
+    for (size_t n = 0; n < frames; ++n) {
+        out[n] = amplitude * static_cast<float>(
+                                 std::sin(2.0 * k_pi * frequency * static_cast<double>(n) / k_sr));
+    }
+    return out;
+}
+
+std::vector<float> noise(size_t frames, unsigned seed = 7) {
+    std::mt19937 generator(seed);
+    std::uniform_real_distribution<float> distribution(-0.5f, 0.5f);
+    std::vector<float> out(frames);
+    for (float& v : out) { v = distribution(generator); }
+    return out;
+}
+
+/// A measurement for RecordProperty(), six significant digits.
+std::string text(double value) {
+    std::array<char, 32> buffer{};
+    std::snprintf(buffer.data(), buffer.size(), "%.6g", value);
+    return buffer.data();
+}
+
+SampleView view_of(const std::vector<float>& data) {
+    const float* channel = data.data();
+    return SampleView::of(&channel, 1, data.size());
+}
+
+/// A head in Speed mode that moves at `speed` from its first frame on.
+void start_at_speed(VarispeedHead& head, double position, double speed) {
+    head.reset(position);
+    head.set_mode(VarispeedMode::Speed);
+    head.set_speed_smoothing_ms(0.0);
+    head.set_target_speed(speed);
+}
+
+/// Renders `frames` of every source in blocks of `block`.
+std::vector<std::vector<float>> render(VarispeedHead& head,
+                                       std::span<const SampleView> sources,
+                                       size_t frames,
+                                       size_t block = 64) {
+    std::vector<std::vector<float>> out(sources.size(), std::vector<float>(frames));
+    std::vector<float*> channels(sources.size());
+    for (size_t start = 0; start < frames; start += block) {
+        const size_t count = std::min(block, frames - start);
+        for (size_t i = 0; i < sources.size(); ++i) { channels[i] = out[i].data() + start; }
+        head.process(sources, channels.data(), count);
+    }
+    return out;
+}
+
+std::vector<float> render_one(VarispeedHead& head, const SampleView& source, size_t frames) {
+    return render(head, {&source, 1}, frames)[0];
+}
+
+double rms(std::span<const float> x) {
+    double sum = 0.0;
+    for (const float v : x) { sum += static_cast<double>(v) * v; }
+    return x.empty() ? 0.0 : std::sqrt(sum / static_cast<double>(x.size()));
+}
+
+double correlation(std::span<const float> a, std::span<const double> b) {
+    double ab = 0.0;
+    double aa = 0.0;
+    double bb = 0.0;
+    for (size_t n = 0; n < a.size(); ++n) {
+        ab += static_cast<double>(a[n]) * b[n];
+        aa += static_cast<double>(a[n]) * a[n];
+        bb += b[n] * b[n];
+    }
+    return ab / std::sqrt(aa * bb);
+}
+
+/// Per-frame position and speed of a head driven by `drive(frame)` before each frame.
+struct Trajectory {
+    std::vector<double> m_position;
+    std::vector<double> m_speed;
+};
+
+template <typename Drive>
+Trajectory trace(VarispeedHead& head, size_t frames, Drive&& drive) {
+    Trajectory t;
+    t.m_position.reserve(frames);
+    t.m_speed.reserve(frames);
+    for (size_t n = 0; n < frames; ++n) {
+        drive(n);
+        head.process({}, nullptr, 1);
+        t.m_position.push_back(head.position());
+        t.m_speed.push_back(head.speed());
+    }
+    return t;
+}
+
+/// Seconds from `from` until |speed| stays below `limit` for good.
+double time_to_rest(const Trajectory& t, size_t from, double limit) {
+    size_t last_above = from;
+    for (size_t n = from; n < t.m_speed.size(); ++n) {
+        if (std::abs(t.m_speed[n]) >= limit) { last_above = n + 1; }
+    }
+    return static_cast<double>(last_above - from) / k_sr;
+}
+
+/// A crank turning at `speed` for `seconds`, its position sent every 4 ms, then still.
+double stop_tail(double speed, double follow_hz) {
+    VarispeedHead head;
+    head.prepare(k_sr);
+    head.set_follow_hz(follow_hz);
+    constexpr size_t k_control_period = 192;  // 4 ms
+    const size_t moving = static_cast<size_t>(k_sr);
+    const auto t = trace(head, moving + static_cast<size_t>(k_sr), [&](size_t n) {
+        if (n % k_control_period == 0 && n <= moving) {
+            head.set_target_position(speed * static_cast<double>(n));
+        }
+    });
+    return time_to_rest(t, moving, 0.05);
+}
+
+}  // namespace
+
+TEST(VarispeedHead, SpeedOneFromAWholeFrameIsExact) {
+    const auto source = noise(4800);
+    VarispeedHead head;
+    head.prepare(k_sr);
+    start_at_speed(head, 100.0, 1.0);
+    const auto out = render_one(head, view_of(source), 4000);
+    for (size_t n = 0; n < out.size(); ++n) {
+        ASSERT_EQ(out[n], source[(100 + n) % source.size()]) << "n=" << n;
+    }
+    EXPECT_DOUBLE_EQ(head.position(), 4100.0);
+    EXPECT_DOUBLE_EQ(head.speed(), 1.0);
+}
+
+TEST(VarispeedHead, SpeedMinusOneReversesAChirp) {
+    // Linear chirp 100 Hz -> 10 kHz, read backwards from a fractional position: the output is
+    // the chirp itself at those positions, time-reversed.
+    constexpr size_t k_frames = 9600;
+    constexpr double k_f0 = 100.0;
+    constexpr double k_f1 = 10000.0;
+    constexpr double k_duration = static_cast<double>(k_frames) / k_sr;
+    auto const chirp_at = [](double frame) {
+        double const t = frame / k_sr;
+        return 0.5 * std::sin(2.0 * k_pi * (k_f0 * t + (k_f1 - k_f0) * t * t / (2.0 * k_duration)));
+    };
+    std::vector<float> source(k_frames);
+    for (size_t n = 0; n < k_frames; ++n) {
+        source[n] = static_cast<float>(chirp_at(static_cast<double>(n)));
+    }
+
+    VarispeedHead head;
+    head.prepare(k_sr);
+    const double start = static_cast<double>(k_frames) - 1.25;
+    start_at_speed(head, start, -1.0);
+    const auto out = render_one(head, view_of(source), k_frames - 2);
+
+    // Away from the buffer's ends, where the kernel reads across the (non-periodic) join.
+    constexpr size_t k_edge = 32;
+    std::vector<double> expected;
+    for (size_t n = k_edge; n < out.size() - k_edge; ++n) {
+        expected.push_back(chirp_at(start - static_cast<double>(n)));
+    }
+    const auto played = std::span(out).subspan(k_edge, expected.size());
+    double const r = correlation(played, expected);
+    RecordProperty("one_minus_correlation", text(1.0 - r));
+    EXPECT_GT(r, 0.999);
+}
+
+TEST(VarispeedHead, SweepThroughZeroHasNoStep) {
+    // +1 -> 0 -> -1 over one second through the speed smoother: the output never changes
+    // faster from one frame to the next than the source does.
+    const auto source = sine(440.0, 48000);
+    float max_source_step = 0.0f;
+    for (size_t n = 1; n < source.size(); ++n) {
+        max_source_step = std::max(max_source_step, std::abs(source[n] - source[n - 1]));
+    }
+
+    VarispeedHead head;
+    head.prepare(k_sr);
+    head.reset(1000.0);
+    head.set_mode(VarispeedMode::Speed);
+    head.set_target_speed(1.0);
+    const SampleView view = view_of(source);
+    std::vector<float> out;
+    constexpr size_t k_block = 32;
+    constexpr size_t k_blocks = 3000;  // 2 s
+    std::array<float, k_block> buffer{};
+    float* channel = buffer.data();
+    bool crossed_zero = false;
+    bool went_back = false;
+    for (size_t b = 0; b < k_blocks; ++b) {
+        double const phase = std::clamp((static_cast<double>(b) - 500.0) / 1500.0, 0.0, 1.0);
+        head.set_target_speed(1.0 - 2.0 * phase);
+        head.process({&view, 1}, &channel, k_block);
+        out.insert(out.end(), buffer.begin(), buffer.end());
+        crossed_zero = crossed_zero || std::abs(head.speed()) < 1e-3;
+        went_back = went_back || head.speed() < -0.99;
+    }
+    EXPECT_TRUE(crossed_zero);
+    EXPECT_TRUE(went_back);
+
+    float max_step = 0.0f;
+    for (size_t n = 1; n < out.size(); ++n) {
+        max_step = std::max(max_step, std::abs(out[n] - out[n - 1]));
+    }
+    RecordProperty("max_step", text(max_step));
+    RecordProperty("max_source_step", text(max_source_step));
+    EXPECT_LE(max_step, max_source_step * 1.001f);
+    EXPECT_GT(rms(out), 0.2);  // it did play
+}
+
+TEST(VarispeedHead, FastPlaybackDoesNotAlias) {
+    // A 9 kHz sine at speed 4 lands at 36 kHz: all of it folds (to 12 kHz). Compared with a
+    // linear interpolator on the same path, the band-limited head is at least 60 dB quieter.
+    const auto source = sine(9000.0, 48000);  // whole periods: circular without a seam
+    const SampleView view = view_of(source);
+    for (const double start : {0.0, 0.3}) {
+        VarispeedHead head;
+        head.prepare(k_sr);
+        start_at_speed(head, start, 4.0);
+        const auto out = render_one(head, view, 8192);
+
+        std::vector<float> linear(out.size());
+        for (size_t n = 0; n < linear.size(); ++n) {
+            linear[n] = thl::dsp::sampler::interpolate_wrapped(
+                source.data(),
+                source.size(),
+                static_cast<float>(start + 4.0 * static_cast<double>(n)));
+        }
+        double const rejection_db = 20.0 * std::log10(rms(out) / rms(linear));
+        RecordProperty("rejection_db_start_" + text(start), text(rejection_db));
+        EXPECT_LT(rejection_db, -60.0) << "start " << start;
+    }
+}
+
+TEST(VarispeedHead, FastPlaybackKeepsThePassband) {
+    // Below the lowered cutoff the level is kept: 1 kHz at speed 4 plays at 4 kHz.
+    const auto source = sine(1000.0, 48000);
+    VarispeedHead head;
+    head.prepare(k_sr);
+    start_at_speed(head, 0.6, 4.0);
+    const auto out = render_one(head, view_of(source), 8192);
+    EXPECT_NEAR(rms(out), 0.5 / std::numbers::sqrt2, 0.005);
+}
+
+TEST(VarispeedHead, DcPassesAtUnityAtAnySpeed) {
+    const std::vector<float> source(1000, 0.5f);
+    for (const double speed : {-7.9, -2.7, -1.0, -0.3, 0.0, 0.3, 1.0, 2.7, 7.9}) {
+        VarispeedHead head;
+        head.prepare(k_sr);
+        start_at_speed(head, 123.456, speed);
+        const auto out = render_one(head, view_of(source), 2000);
+        for (const float v : out) { ASSERT_NEAR(v, 0.5f, 1e-6f) << "speed " << speed; }
+    }
+}
+
+TEST(VarispeedHead, PositionStepHasNoOvershootAndSettles) {
+    // A target step of 0.1 s: no overshoot beyond 1 %, within 5 % of the step from
+    // 5 / (2 pi follow_hz) on.
+    for (const double hz : {4.0, 8.0, 16.0}) {
+        VarispeedHead head;
+        head.prepare(k_sr);
+        head.set_follow_hz(hz);
+        constexpr double k_step = 4800.0;
+        head.set_target_position(k_step);
+        const auto t = trace(head, static_cast<size_t>(k_sr), [](size_t) {});
+
+        double const peak = *std::ranges::max_element(t.m_position);
+        double const overshoot = peak / k_step - 1.0;
+        const auto settle_frame = static_cast<size_t>(std::ceil(5.0 / (2.0 * k_pi * hz) * k_sr));
+        double worst_after = 0.0;
+        for (size_t n = settle_frame; n < t.m_position.size(); ++n) {
+            worst_after = std::max(worst_after, std::abs(t.m_position[n] - k_step) / k_step);
+        }
+        size_t settled = t.m_position.size();
+        while (settled > 0 && std::abs(t.m_position[settled - 1] - k_step) <= 0.05 * k_step) {
+            --settled;
+        }
+        std::string const tag = text(hz) + "hz";
+        RecordProperty("overshoot_" + tag, text(overshoot));
+        RecordProperty("settle_5pct_s_" + tag, text(static_cast<double>(settled) / k_sr));
+        RecordProperty("error_at_5_over_w_" + tag, text(worst_after));
+        EXPECT_LE(overshoot, 0.01) << hz << " Hz";
+        EXPECT_LE(worst_after, 0.05) << hz << " Hz";
+    }
+}
+
+TEST(VarispeedHead, StopTailIsShort) {
+    // The crank's position arrives every 4 ms; once it stops, the head is at rest
+    // (|speed| < 0.05) within 0.12 s at 8 Hz.
+    for (const double speed : {0.5, 1.0, -1.0}) {
+        double const tail = stop_tail(speed, 8.0);
+        RecordProperty("stop_tail_s_speed_" + text(speed), text(tail));
+        EXPECT_LT(tail, 0.12) << "speed " << speed;
+    }
+    // Faster cranking takes longer to come down to 0.05; recorded, not bounded by the spec.
+    for (const double speed : {2.0, 4.0}) {
+        RecordProperty("stop_tail_s_speed_" + text(speed), text(stop_tail(speed, 8.0)));
+    }
+}
+
+TEST(VarispeedHead, FollowsAControlRateTargetSmoothly) {
+    // A crank at speed 1 sent as a staircase every 4 ms: the head's speed ripples by well
+    // under 1 % around 1 once it has caught up.
+    VarispeedHead head;
+    head.prepare(k_sr);
+    const auto t = trace(head, static_cast<size_t>(k_sr), [&](size_t n) {
+        if (n % 192 == 0) { head.set_target_position(static_cast<double>(n)); }
+    });
+    double ripple = 0.0;
+    for (size_t n = t.m_speed.size() / 2; n < t.m_speed.size(); ++n) {
+        ripple = std::max(ripple, std::abs(t.m_speed[n] - 1.0));
+    }
+    RecordProperty("speed_ripple", text(ripple));
+    EXPECT_LT(ripple, 0.01);
+}
+
+TEST(VarispeedHead, WrapsAcrossTheEndWithoutASeam) {
+    // 480 Hz: 100 frames per period, so 4800 frames are 48 whole periods. Played forwards
+    // and backwards across the end at a fractional position, the output is the sine itself.
+    const auto source = sine(480.0, 4800);
+    const SampleView view = view_of(source);
+    for (const double speed : {1.25, -1.25, 3.3}) {
+        VarispeedHead head;
+        head.prepare(k_sr);
+        double const start = speed > 0.0 ? 4700.37 : 100.37;
+        start_at_speed(head, start, speed);
+        const auto out = render_one(head, view, 400);
+        double worst = 0.0;
+        for (size_t n = 0; n < out.size(); ++n) {
+            double const position = start + speed * static_cast<double>(n);
+            double const expected = 0.5 * std::sin(2.0 * k_pi * 480.0 * position / k_sr);
+            worst = std::max(worst, std::abs(static_cast<double>(out[n]) - expected));
+        }
+        RecordProperty("wrap_error_speed_" + text(speed), text(worst));
+        EXPECT_LT(worst, 1e-4) << "speed " << speed;
+    }
+}
+
+TEST(VarispeedHead, SourcesOfDifferentLengthsStayInStep) {
+    // The same 480 Hz sine in buffers of 48 and 72 periods: one head, many wraps of each,
+    // the same output from both.
+    const auto short_source = sine(480.0, 4800);
+    const auto long_source = sine(480.0, 7200);
+    const std::array sources{view_of(short_source), view_of(long_source)};
+    VarispeedHead head;
+    head.prepare(k_sr);
+    head.set_mode(VarispeedMode::Speed);
+    head.set_target_speed(1.7);
+    const auto out = render(head, sources, 48000);
+    for (size_t n = 0; n < out[0].size(); ++n) {
+        ASSERT_NEAR(out[0][n], out[1][n], 1e-5f) << "n=" << n;
+    }
+    EXPECT_GT(head.position(), 7200.0 * 4);
+}
+
+TEST(VarispeedHead, ShortSourceWrapsInsideTheKernel) {
+    // A buffer shorter than the kernel (8 frames, 64 taps at speed 4) still reads circularly:
+    // a constant stays constant.
+    const std::vector<float> source(8, -0.25f);
+    VarispeedHead head;
+    head.prepare(k_sr);
+    start_at_speed(head, -3.5, 4.0);
+    const auto out = render_one(head, view_of(source), 256);
+    for (const float v : out) { ASSERT_NEAR(v, -0.25f, 1e-6f); }
+}
+
+TEST(VarispeedHead, InvalidSourceIsSilent) {
+    const auto source = sine(440.0, 4800);
+    const std::array sources{SampleView{}, view_of(source)};
+    VarispeedHead head;
+    head.prepare(k_sr);
+    start_at_speed(head, 0.0, 1.0);
+    const auto out = render(head, sources, 512);
+    EXPECT_TRUE(std::ranges::all_of(out[0], [](float v) { return v == 0.0f; }));
+    EXPECT_GT(rms(out[1]), 0.3);
+}
+
+TEST(VarispeedHead, UnpreparedHeadIsSilent) {
+    const auto source = sine(440.0, 4800);
+    VarispeedHead head;
+    std::vector<float> out(64, 1.0f);
+    float* channel = out.data();
+    const SampleView view = view_of(source);
+    head.process({&view, 1}, &channel, out.size());
+    EXPECT_TRUE(std::ranges::all_of(out, [](float v) { return v == 0.0f; }));
+}
+
+TEST(VarispeedHead, LevelFollowsSpeed) {
+    const auto source = sine(100.0, 48000);
+    const SampleView view = view_of(source);
+    auto const level_at = [&](double speed) {
+        VarispeedHead head;
+        head.prepare(k_sr);
+        head.set_level_follows_speed(true, 1.5f);
+        start_at_speed(head, 0.0, speed);
+        return render_one(head, view, 9600);
+    };
+    const auto still = level_at(0.0);
+    EXPECT_TRUE(std::ranges::all_of(still, [](float v) { return v == 0.0f; }));
+    double const full = rms(level_at(1.0));
+    EXPECT_NEAR(rms(level_at(0.5)) / full, 0.5, 0.01);
+    EXPECT_NEAR(rms(level_at(-0.5)) / full, 0.5, 0.01);
+    EXPECT_NEAR(rms(level_at(3.0)) / full, 1.5, 0.01);  // capped at max_gain
+
+    // A head at rest in Position mode fades to silence instead of holding a DC value.
+    VarispeedHead head;
+    head.prepare(k_sr);
+    head.set_level_follows_speed(true);
+    head.reset(1234.5);
+    head.set_target_position(6000.0);
+    const auto out = render_one(head, view, 96000);
+    float tail = 0.0f;
+    for (size_t n = 90000; n < out.size(); ++n) { tail = std::max(tail, std::abs(out[n])); }
+    EXPECT_LT(tail, 1e-6f);
+}
+
+TEST(VarispeedHead, SpeedNeverExceedsTheLimit) {
+    VarispeedHead head;
+    head.prepare(k_sr, {.m_max_speed = 4.0});
+    head.set_mode(VarispeedMode::Speed);
+    head.set_target_speed(20.0);
+    auto t = trace(head, 48000, [](size_t) {});
+    EXPECT_TRUE(std::ranges::all_of(t.m_speed, [](double v) { return std::abs(v) <= 4.0; }));
+    EXPECT_NEAR(t.m_speed.back(), 4.0, 1e-9);
+
+    head.reset(0.0);
+    head.set_mode(VarispeedMode::Position);
+    head.set_target_position(-1e7);
+    t = trace(head, 48000, [](size_t) {});
+    EXPECT_TRUE(std::ranges::all_of(t.m_speed, [](double v) { return std::abs(v) <= 4.0; }));
+    EXPECT_DOUBLE_EQ(t.m_speed.back(), -4.0);
+}
+
+TEST(VarispeedHead, ModeSwitchKeepsPositionAndSpeed) {
+    VarispeedHead head;
+    head.prepare(k_sr);
+    start_at_speed(head, 0.0, 1.0);
+    head.process({}, nullptr, 4800);
+
+    // Speed -> Position with no new target: the head keeps its motion and comes to rest ahead
+    // without turning back.
+    head.set_mode(VarispeedMode::Position);
+    const auto t = trace(head, static_cast<size_t>(k_sr), [](size_t) {});
+    EXPECT_NEAR(t.m_speed.front(), 1.0, 1e-3);
+    EXPECT_NEAR(t.m_position.front(), 4801.0, 1e-3);
+    EXPECT_TRUE(std::ranges::all_of(t.m_speed, [](double v) { return v >= 0.0; }));
+    EXPECT_LT(std::abs(t.m_speed.back()), 1e-6);
+
+    // Position -> Speed: the speed the follower had is the new target until one is set.
+    head.set_target_position(head.position() + 48000.0);
+    head.process({}, nullptr, 2400);
+    double const before = head.speed();
+    head.set_mode(VarispeedMode::Speed);
+    head.process({}, nullptr, 1);
+    EXPECT_NEAR(head.speed(), before, 1e-9);
+}
+
+TEST(VarispeedHead, PrepareRejectsBadSettings) {
+    VarispeedHead head;
+    EXPECT_THROW(head.prepare(0.0), std::invalid_argument);
+    EXPECT_THROW(head.prepare(k_sr, {.m_max_speed = 0.0}), std::invalid_argument);
+    EXPECT_NO_THROW(head.prepare(k_sr, {.m_max_speed = 0.5, .m_zero_crossings = 4}));
+}
+
+TEST(SincKernel, WeightsSumToOneAndCoverTheStretchedKernel) {
+    thl::dsp::sampler::detail::SincKernel kernel;
+    kernel.prepare(8, 4.0);
+    EXPECT_EQ(kernel.max_taps(), 64u);
+    std::vector<float> weights(kernel.max_taps());
+    for (const double stretch : {1.0, 1.5, 4.0, 10.0}) {
+        for (const double fraction : {0.0, 0.25, 0.999}) {
+            const auto taps = kernel.compute(fraction, stretch, weights);
+            const size_t half = static_cast<size_t>(std::ceil(8.0 * std::min(stretch, 4.0)));
+            EXPECT_EQ(taps.m_count, 2 * half);
+            EXPECT_EQ(taps.m_first, -static_cast<std::int64_t>(half - 1));
+            float sum = 0.0f;
+            for (size_t j = 0; j < taps.m_count; ++j) { sum += weights[j]; }
+            EXPECT_NEAR(sum, 1.0f, 1e-6f);
+        }
+    }
+    const auto taps = kernel.compute(0.0, 1.0, weights);
+    for (size_t j = 0; j < taps.m_count; ++j) {
+        bool const centre = static_cast<std::int64_t>(j) + taps.m_first == 0;
+        EXPECT_EQ(weights[j], centre ? 1.0f : 0.0f);
+    }
+}
+
+TEST(VarispeedFollower, FollowHzSetsTheTimeScale) {
+    // Twice the frequency, half the time to cover the same step.
+    auto const time_to_half = [](double hz) {
+        VarispeedFollower follower;
+        follower.prepare(k_sr, 8.0);
+        follower.set_follow_hz(hz);
+        follower.set_target_position(1000.0);
+        size_t n = 0;
+        while (follower.step() < 500.0) { ++n; }
+        return static_cast<double>(n);
+    };
+    EXPECT_NEAR(time_to_half(4.0) / time_to_half(8.0), 2.0, 0.01);
+    EXPECT_NEAR(time_to_half(8.0) / time_to_half(16.0), 2.0, 0.01);
+}
+
+TEST(VarispeedFollower, SpeedSmoothingIsAOnePole) {
+    VarispeedFollower follower;
+    follower.prepare(k_sr, 8.0);
+    follower.set_mode(VarispeedMode::Speed);
+    follower.set_speed_smoothing_ms(20.0);
+    follower.set_target_speed(1.0);
+    for (size_t n = 0; n < 960; ++n) { follower.step(); }  // one time constant
+    EXPECT_NEAR(follower.speed(), 1.0 - std::exp(-1.0), 1e-3);
+}
+
+namespace {
+
+float rt_render(VarispeedHead& head,
+                std::span<const SampleView> sources,
+                float* const* out,
+                size_t frames,
+                double target) TANH_NONBLOCKING_FUNCTION {
+    head.set_target_position(target);
+    head.process(sources, out, frames);
+    return out[0][frames - 1] + out[1][frames - 1];
+}
+
+}  // namespace
+
+// Under -DTANH_WITH_RTSAN=ON this aborts on any allocation or lock in process().
+TEST(VarispeedHead, AudioPathIsRealtimeSafe) {
+    const auto take = sine(440.0, 48000);
+    const auto surface = noise(30000);
+    const std::array sources{view_of(take), view_of(surface)};
+    VarispeedHead head;
+    head.prepare(k_sr, {.m_max_speed = 4.0});
+    head.set_level_follows_speed(true, 1.5f);
+    std::array<float, 256> a{};
+    std::array<float, 256> b{};
+    std::array<float*, 2> out{a.data(), b.data()};
+    float acc = 0.0f;
+    for (size_t block = 0; block < 400; ++block) {
+        // Forwards fast, then backwards past zero.
+        double const target = 3.0 * 256.0 * static_cast<double>(std::min<size_t>(block, 200)) -
+                              4.0 * 256.0 * static_cast<double>(block > 200 ? block - 200 : 0);
+        acc += std::abs(rt_render(head, sources, out.data(), a.size(), target));
+    }
+    EXPECT_GT(acc, 0.0f);
+    EXPECT_LT(head.position(), 0.0);
+}
