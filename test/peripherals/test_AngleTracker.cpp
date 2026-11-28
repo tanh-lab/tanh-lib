@@ -461,6 +461,36 @@ std::optional<EccentricityCorrection> calibrate(const EccentricityCorrection& er
 
 }  // namespace
 
+TEST(AngleTracker, RpmBelowTwentyIsTheAverageOverTheWindow) {
+    // Below 20 rpm a full turn takes longer than rpm_window_s (3 s): the average over the
+    // window, not over a turn.
+    for (const double rpm : {10.0, 15.0}) {
+        SCOPED_TRACE(rpm);
+        EXPECT_LT(worst_rpm_error(rpm, SimulatedSensor(1.0), 8.0, 3.5), 0.01);
+    }
+}
+
+TEST(AngleTracker, RpmJustAfterAStartAveragesSinceTheStart) {
+    AngleTracker tracker;
+    SimulatedSensor sensor(1.0);
+    const Profile crank = start(30.0, 0.0);
+    double rpm_after_20_ms = 0.0;
+    double worst_after_100_ms = 0.0;
+    for (int i = 0; i < 750; ++i) {  // 2 s at rest, then 1 s at 30 rpm
+        const double t = -2.0 + i * k_tick_s;
+        tracker.update(sensor.read(0.2 + crank(t)), 10.0 + t);
+        if (std::abs(t - 0.02) < 1e-9) { rpm_after_20_ms = tracker.rpm(); }
+        if (t >= 0.1) {
+            worst_after_100_ms = std::max(worst_after_100_ms, std::abs(tracker.rpm() / 30.0 - 1.0));
+        }
+    }
+    // Within the first motion window the average spans the whole window (60 ms), a third of
+    // which is motion: about 10 rpm, not the jump of the dead band's first step.
+    EXPECT_NEAR(rpm_after_20_ms, 10.0, 2.0);
+    // From then on it averages over the motion since the start, long before a full turn (2 s).
+    EXPECT_LT(worst_after_100_ms, 0.02);
+}
+
 TEST(AngleTracker, CalibrationRecoversALargeError) {
     // 43 degrees: the rounds alternate around the result and need their half steps to settle.
     const std::optional<EccentricityCorrection> fitted = calibrate(off_centre(0.12 * 360.0));
@@ -478,6 +508,18 @@ TEST(AngleTracker, CalibrationRejectsAnErrorTooLargeToRemove) {
                                        .m_cos2 = 0.025 * std::sin(-1.9)};
     EXPECT_GE(error.max_slope(), 0.9);
     EXPECT_FALSE(calibrate(error).has_value());
+}
+
+TEST(AngleTracker, CalibrationRejectsASingularFit) {
+    // Steps of exactly half a turn: every update lands on 0 or 180 degrees, so sin θ and
+    // sin 2θ are zero and cos 2θ is the constant: three turns and more, but no fit.
+    AngleTracker tracker;
+    tracker.begin_calibration();
+    for (int i = 0; i < 40; ++i) {
+        tracker.update(static_cast<uint32_t>((i % 2) * 2048), i * k_tick_s);
+    }
+    EXPECT_GE(static_cast<double>(tracker.counts()) / k_per_turn, 3.0);
+    EXPECT_FALSE(tracker.end_calibration().has_value());
 }
 
 TEST(AngleTracker, MaxSlopeBoundsTheErrorsSlope) {
