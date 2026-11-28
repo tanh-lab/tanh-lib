@@ -141,21 +141,26 @@ the measured turns against `[1, u, u², u³, sin θ, cos θ, sin 2θ, cos 2θ]`,
 normalised to [−1, 1]: the cubic takes up the hand's slow speed changes, the harmonics are the
 magnet's error. The error is a function of the true angle, which the fit does not know, so it
 runs in rounds: the first takes θ = 2π · measured turns, every further one θ at the angle
-corrected by the previous round's estimate, until the estimate settles (a few rounds).
+corrected by the estimate so far, and each round moves the estimate half way to its fit,
+until it settles (at most 24 rounds). A full step would over-correct, the rounds alternating
+around the result, and from about 43° of error they would swing ever wider; with half steps
+errors of up to about 45° are fitted, more than a magnet that is merely off centre makes.
 `turns()` then removes the error at the corrected angle: true = measured − error(true), a
 fixed-point iteration from the measured angle to 1e-9 turns. It contracts by the error's
 slope, 0.35 per pass for 20°, so a fixed small number of passes would not do.
 
 `end_calibration()` returns nothing with fewer than 3 turns of data, when no calibration was
-running, or when the result could not be inverted. It does not apply the result. It takes
-some milliseconds; run it on the thread that updates the tracker (the tracker is not
-thread-safe).
+running, when the angles do not cover the turn (a singular fit), when the rounds do not
+settle, and when the error's slope bound `max_slope()`, 2π (|h1| + 2 |h2|), is 0.9 or more:
+the measured angle must rise with the true one for `turns()` to remove the error. It does not
+apply the result. It takes milliseconds for 10 s of data (about 0.1 s in a Debug build) and
+up to some hundred for a full recording; run it on the thread that updates the tracker (the
+tracker is not thread-safe).
 
 On simulated data (a hand at 60 rpm, ±15 % uneven at 1.5 Hz, 10 s, ±1 count of jitter) a
 20° first and a 3° second harmonic are recovered to 0.004° per coefficient (the first harmonic
-as 20.001°), and `turns()` then stays
-within 0.0006 turns (0.2°) of the true angle at 90 rpm, against 0.059 turns without the
-correction. Fitting at the measured angle alone and correcting in two passes leaves
+as 20.001°), and `turns()` then stays within 0.0006 turns (0.2°) of the true angle at
+90 rpm, against 0.059 turns without the correction. Fitting at the measured angle alone and correcting in two passes leaves
 0.011 turns at 20°.
 
 ## Testing on the hardware
