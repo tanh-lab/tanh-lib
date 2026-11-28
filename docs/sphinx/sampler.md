@@ -13,6 +13,9 @@ and writes planar audio.
 | `ZeroCrossing.h` | Upward zero-crossing test and nearest-crossing search |
 | `LoopCrossfade.h` | Quarter-sine fade table and the loop-fade plan |
 | `SamplePlayer.h` | The player / looper built from the above |
+| `VarispeedFollower.h` | A position that follows a target position or a target speed, one frame at a time |
+| `VarispeedSettings.h` | The head's and writer's settings and the limits `prepare()` accepts |
+| `VarispeedHead.h` | A band-limited play head at any speed, through zero and backwards, over circular sources |
 
 ## Using the player
 
@@ -95,8 +98,113 @@ behind the head and a one-shot reaching End all park a copy of the head in a
 pool of three outgoing heads. Those fade out while the live head fades back in;
 a fourth discontinuity inside a fade steals the quietest tail.
 
+## Varispeed head
+
+`SamplePlayer` interpolates linearly and keeps its speed positive. A head that
+follows a hand crank needs more: a speed that is any real number (slowing to a
+stop, turning back), no aliasing when cranked fast, and a motion that follows a
+position arriving every few milliseconds without lag or steps. That is
+`VarispeedHead`.
+
+```cpp
+#include <tanh/dsp/sampler/VarispeedHead.h>
+
+thl::dsp::sampler::VarispeedHead head;
+head.prepare(sample_rate, {.m_max_speed = 4.0});  // allocates: setup thread
+head.set_level_follows_speed(true, 1.5f);
+
+// audio thread, per block
+head.set_target_position(crank_frames);           // Position mode (the default)
+const std::array sources{SampleView::of(take), SampleView::of(noise_surface)};
+std::array<float*, 2> out{take_out, noise_out};
+head.process(sources, out.data(), num_frames);
+```
+
+**Motion.** A `VarispeedFollower` moves the head one frame at a time. In
+Position mode it is a critically damped follower,
+`x'' = w^2 (target - x) - 2 w x'` with `w = 2 pi follow_hz` (default 8 Hz),
+integrated per frame with semi-implicit Euler. The discrete system is slightly
+overdamped: a step in the target does not overshoot and is within 5 % of the
+step after `4.7 / w` (94 ms at 8 Hz). A target that stops moving brings the
+head from speed 1 to |speed| < 0.05 in 96 ms at 8 Hz (113 ms from speed 2,
+129 ms from speed 4). A target sent every 4 ms as a staircase leaves a speed
+ripple of 0.34 % at 250 Hz around speed 1. In Speed mode the head follows a
+target speed through a one-pole smoother (`speed_smoothing_ms`, default 20;
+0 = none). |speed| never exceeds `m_max_speed`. A head that comes to rest stops
+exactly: once |speed| < 1e-9 within 1e-6 frames of the target it lands on the
+target with speed 0 (in Speed mode the speed lands on the target speed), so the
+speed, and a level taken from it, never decays into subnormal numbers.
+Non-finite targets and settings are ignored; positions are clamped to
+±2^52 frames, and the fractional resolution is the double's spacing at the
+position (2^-12 frames after 265 days at 48 kHz).
+
+Switching modes keeps position and speed. Entering Speed mode keeps the
+current speed as the target; entering Position mode aims at
+`position + 2 speed / w`, where the head comes to rest without turning back,
+until the next `set_target_position()`. Targets are head positions: a caller
+whose position source (a crank counter) ran on in Speed mode rebases it on
+`position()` before switching back.
+
+**Interpolation.** Every frame is a windowed sinc (Kaiser, beta 8, about
+80 dB stopband) of `2 m_zero_crossings` taps at |speed| <= 1, with the cutoff
+on the source's Nyquist frequency. With the default 8 zero crossings the
+kernel's transition band spans about ±0.32 of the cutoff around its −6 dB
+point, so above speed 1 a cutoff on the
+folding frequency `1 / |speed|` would let content just above it fold back at
+−40 dB. The cutoff therefore drops to `0.85 / |speed|` of Nyquist, the margin
+ramping in linearly between speed 1 and 1.25 so speed 1 stays exact and the
+response continuous (`detail::SincKernel::stretch_for_speed()`); the kernel
+stretches to `2 m_zero_crossings |speed| / 0.85` taps (76 at speed 4 with the
+default 8 zero crossings), frame by frame with the speed. With 8 zero
+crossings, from speed 1.25 on, whatever would fold to below 20 kHz (at 48 kHz)
+is in the stopband: a 9 kHz
+sine at speed 4, which folds entirely, comes out 104 dB below what a linear
+interpolator produces, and a sine at 1.25 times the folding frequency (landing
+at 18 kHz) 80 to 85 dB below at speeds 1.5, 2 and 4. The price is a passband
+that ends at about 0.68 of the output's Nyquist frequency when the head runs
+faster than 1.25.
+
+The transition band's width scales with `1 / m_zero_crossings`; the margin
+does not. With 4 zero crossings a sine at 1.5 times the folding frequency
+(9 kHz at speed 4) is still 85 dB down, but one at 1.25 times (landing at
+18 kHz) only 38 dB; only what would fold below about 15 kHz is 60 dB down.
+With 16 the margin is generous.
+
+The prototype is tabulated at 512 phases per zero crossing and linearly
+interpolated; the weights are normalised so DC passes at unity at any cutoff.
+At speed 1 from a whole frame the head reproduces the source exactly.
+`detail::SincKernel` holds the table and the margin and is shared with the
+varispeed writer.
+
+Remaining limit: up to speed 1 the cutoff sits on the source's Nyquist
+frequency, so at fractional positions images of source content above about
+0.7 of Nyquist (17 kHz at 48 kHz) are less than 60 dB down.
+
+**Sources.** `process()` reads channel 0 of every source at the one head
+position: position `p` reads source `s` at `p mod s.m_num_frames` (positive
+modulo), so a take and a noise surface of different lengths each wrap at their
+own length and stay in step, and the kernel reads across the end. Frame `n` of
+a block is read at the position before the follower's step and with the
+cutoff of that step, so `reset(p)` then `process()` starts at `p`. An invalid
+view reads as silence.
+
+**Level.** `set_level_follows_speed(true, max_gain)` scales the output by
+`min(|speed|, max_gain)`: a slower stylus moves the diaphragm less, and a still
+head is silent instead of holding a DC value.
+
+**Cost.** Per frame: `2 m_zero_crossings` table reads for the weights up to
+speed 1 and about `2 m_zero_crossings |speed| / 0.85` above, shared by all
+sources, and one dot product of that length per source. The worst case is at
+`m_max_speed`: 152 taps per source with the defaults (max speed 8, 8 zero
+crossings). `prepare()` throws `std::invalid_argument` for a sample rate below
+1 kHz, a max speed outside (0, 64] or zero crossings outside [1, 64]
+(`validate_varispeed_settings()` in `VarispeedSettings.h`, shared with the
+writer); `VarispeedFollower::prepare()` checks the sample rate and the max
+speed the same way.
+
 ## Real-time safety
 
-`prepare()` allocates. `render()`, the setters and the getters are allocation-free
-and lock-free. The host keeps the buffers behind every `SampleView` alive while
-the audio thread may read them.
+`prepare()` allocates. `render()`, `process()`, the setters and the getters are
+allocation-free and lock-free (`VarispeedHead::process()` is
+`TANH_NONBLOCKING_FUNCTION`). The host keeps the buffers behind every
+`SampleView` alive while the audio thread may read them.

@@ -9,6 +9,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Added
 
+- `thl::dsp::sampler::VarispeedHead`: a band-limited play head whose speed is any real number,
+  through zero and backwards, for a hand-cranked phonograph. It reads several mono sources
+  (each circular at its own length) at one position with a windowed sinc whose cutoff drops
+  below the folding frequency above speed 1 (to `0.85 / |speed|` from speed 1.25 on), optionally
+  with the level following the speed. Its motion is a `VarispeedFollower` (new, header-only): a
+  critically damped follower of a target position (default 8 Hz) or a one-pole follower of a
+  target speed, clamped to `m_max_speed`, that stops exactly at rest. The kernel table is
+  `sampler::detail::SincKernel`; `VarispeedSettings.h` holds the settings and the limits
+  `prepare()` checks. Tests: `VarispeedHead.*`, `VarispeedFollower.*`, `SincKernel.*`. Docs:
+  `sampler.md`.
 - `tanh::Net` is the networking component: UDP and OSC 1.0 join HTTPS asset delivery, chosen
   by `TANH_NET_HTTP` and `TANH_NET_OSC` (both ON, so a build with Net has everything;
   `TANH_NET_HTTP_ENABLED` / `TANH_NET_OSC_ENABLED`; `TANH_NET_ENABLED` alone no longer implies
