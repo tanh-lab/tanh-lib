@@ -31,23 +31,23 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
   The level compensation c = 1 / (g (1 - tanh(b)^2)) is one over the slope at rest, so a quiet
   signal keeps its level at any setting (-40 dBFS within 0.06 dB) and louder ones are
-  compressed. Up to asymmetry 0.6 no level comes out louder than it went in. The curve runs at 2x or 4x (chosen at construction) through
-  `thl::dsp::utils::Oversampler` (new). Each 2x step of the oversampler is a polyphase halfband
-  FIR (Kaiser, 100 dB, 79 taps outside and 35 inside). `up()` and `down()` take spans of exact
-  sizes, and the round trip is a whole number of frames, `latency()`: 39 at 2x, 48 at 4x.
+  compressed. Up to asymmetry 0.6 no level comes out louder than it went in. The curve runs at
+  2x or 4x (chosen at construction) through `thl::dsp::utils::Oversampler` (new). Each 2x step
+  of the oversampler is a polyphase halfband FIR (Kaiser, 100 dB, 79 taps outside and 35
+  inside). `up()` and `down()` take spans of exact sizes, and the round trip is a whole number
+  of frames, `latency()`: 39 at 2x, 48 at 4x.
 
   ADAA works at the oversampled rate on F(u) = log cosh(u + b) - u tanh(b): log cosh without
   overflow, the difference in double (a -60 dBFS sine: -152 dBc noise floor, -52 dBc in float),
   and the midpoint below a step of 1e-6. Without ADAA the curve is taken at the midpoint of
   consecutive arguments, so both paths delay by the same half oversampled sample (which
   `latency()` leaves out) and lower 20 kHz the same (0.47 dB at 4x). Switching ADAA crossfades
-  the two over 10 ms from a state kept primed. While
-  the curve runs, `latency_samples()` reports `latency()` with `LinearPhase`; with
-  `LowLatency` it is 0 (the delay is a phase response) and `process_with_dry()` gives the input
-  through a second chain of the same filters and the curve's linear part, so the wet and the
-  dry of a quiet signal line up. Drive 0 is a bit-exact bypass that
-  runs no filter (latency 0), entered and left through a 10 ms crossfade. The parameters are
-  smoothed per block and ramped across it.
+  the two over 10 ms from a state kept primed. While the curve runs, `latency_samples()` reports
+  `latency()` with `LinearPhase`; with `LowLatency` it is 0 (the delay is a phase response) and
+  `process_with_dry()` gives the input through a second chain of the same filters and the
+  curve's linear part, so the wet and the dry of a quiet signal line up. Drive 0 is a bit-exact
+  bypass that runs no filter (latency 0), entered and left through a 10 ms crossfade. The
+  parameters are smoothed per block and ramped across it.
 
   The oversampler and the saturator take a filter choice, `Oversampler::Filter`:
   - `LinearPhase`, the default: the FIRs.
