@@ -18,12 +18,11 @@ all in namespace `thl`:
 - **tanh::Modulation** -- modulation matrix with change-point sub-blocking; reads
   any host's parameters; records and loops motion
 - **tanh::AudioIO** -- audio device I/O over miniaudio (desktop, iOS, Android), multitrack recording and export
-- **tanh::Net** -- verified HTTPS asset delivery (off by default)
+- **tanh::Net** -- networking: UDP, OSC 1.0 with a State bridge, verified HTTPS
+  asset delivery (off by default)
 - **tanh::Midi** -- MIDI 1.0 and MIDI 2.0 as Universal MIDI Packets, device
   input (macOS, iOS, Android) and a lock-free queue to the audio thread
 - **tanh::Link** -- Ableton Link session and Link Audio (off by default)
-- **tanh::Osc** -- allocation-free OSC 1.0 codec, UDP transport and a bridge that
-  sets and reads State parameters over OSC (off by default)
 
 Platforms: macOS 12+, iOS 14+, Android, Linux, Windows, WebAssembly.
 
@@ -59,11 +58,12 @@ Windows, WebAssembly and sanitizer presets.
 | `TANH_BUILD_DSP` | ON | Build the DSP (and Resonator) component |
 | `TANH_BUILD_MODULATION` | ON | Build the Modulation component |
 | `TANH_BUILD_AUDIO_IO` | ON | Build the AudioIO component |
-| `TANH_BUILD_NET` | OFF | Build the Net component (links a platform HTTP stack) |
+| `TANH_BUILD_NET` | OFF | Build the Net component (UDP transport; the parts below) |
+| `TANH_NET_HTTP` | ON | Net: HTTPS asset delivery (`HttpClient`, `AssetStore`, `Sha256`; links the platform HTTP stack, libcurl on Linux) |
+| `TANH_NET_OSC` | ON | Net: OSC 1.0 codec, `Router` and, with State, `StateOscBridge` (Net then links State) |
 | `TANH_BUILD_LINK` | OFF | Build the Link component (Ableton Link: C++ SDK on macOS/Linux/Windows, LinkKit on iOS (CMake 3.28+); other platforms are a configure error; GPLv2+/proprietary licence) |
 | `TANH_BUILD_GRAPH` | OFF | Build the Graph component (needs DSP) |
 | `TANH_BUILD_MIDI` | ON | Build the Midi component |
-| `TANH_BUILD_OSC` | OFF | Build the Osc component (opens UDP sockets; the State bridge needs State) |
 | `TANH_WITH_TESTS` | ON | Build test targets |
 | `TANH_WITH_EXAMPLES` | ON | Build the example projects (iOS audio-io app) |
 | `TANH_WITH_DOCS` | OFF | Add the `sphinx-docs` target (Doxygen + Sphinx) |
@@ -85,7 +85,7 @@ set(TANH_WITH_EXAMPLES OFF)
 add_subdirectory(modules/tanh-lib)
 
 # or from an installed prefix
-find_package(tanh REQUIRED COMPONENTS Core DSP)   # Core Parameters State DSP Resonator Modulation AudioIO Net Link Graph Midi Osc
+find_package(tanh REQUIRED COMPONENTS Core DSP)   # Core Parameters State DSP Resonator Modulation AudioIO Net Link Graph Midi
 
 target_link_libraries(app PRIVATE tanh::Core tanh::DSP)
 ```

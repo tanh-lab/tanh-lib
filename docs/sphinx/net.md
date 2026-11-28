@@ -1,26 +1,58 @@
-# OSC
+# Net
 
-`tanh::Osc` (`include/tanh/osc/`, namespace `thl::osc`) speaks Open Sound Control 1.0 over
-UDP: a codec, address-pattern matching, a router, a UDP receiver and sender, and a bridge
-that makes the parameters of a `thl::State` settable and readable from any OSC controller
-(TouchOSC, Open Stage Control, a script). It is off by default (`TANH_BUILD_OSC`), depends on
-Core, and links State when State is built. The transport is POSIX sockets on Linux, macOS,
-iOS and Android and Winsock on Windows; under Emscripten only the codec and the router
-are built.
+`tanh::Net` (`include/tanh/net/`, namespace `thl::net`) is the networking component: a UDP
+transport, Open Sound Control 1.0 on top of it with a bridge that makes the parameters of a
+`thl::State` settable and readable from any OSC controller (TouchOSC, Open Stage Control, a
+script), and verified HTTPS asset delivery. It is off by default, so nothing that embeds
+`tanh::Core` inherits a network stack, and depends on Core; with OSC and State built, it links
+State.
 
-OSC is implemented here rather than through liblo: parsing allocates nothing, no thread runs
-but the receiver's, and no library beyond the system's socket API is linked.
+| Option | Default | Builds |
+|---|---|---|
+| `TANH_BUILD_NET` | OFF | the component, with the UDP transport (`thl::net`) |
+| `TANH_NET_HTTP` | ON | HTTPS asset delivery (`HttpClient`, `AssetStore`, `Sha256`); finds libcurl on Linux, links the platform HTTP library elsewhere |
+| `TANH_NET_OSC` | ON | the OSC codec, `Router` and, with State, `StateOscBridge` (`thl::net::osc`); links no library |
 
-## The codec
+Each part defines its macro next to `TANH_NET_ENABLED`: `TANH_NET_HTTP_ENABLED`,
+`TANH_NET_OSC_ENABLED`. `tanh/net.h` includes what the build has. The UDP transport is POSIX
+sockets on Linux, macOS, iOS and Android and Winsock on Windows; under Emscripten it is not
+built, and neither is the bridge, which sends through it.
 
-`MessageView::parse()` takes the bytes of one message and checks all of it once: an address
-that starts with `/`, the `,` before the type tags, every string terminated and padded with
-zeros to four bytes, every argument inside the bytes and none left over. The view then reads
-the arguments without any further checks, and without allocating; it points into the bytes,
-which must outlive it.
+## UDP
+
+`UdpReceiver` binds a port in its constructor (it throws when it cannot; port 0 takes any free
+one, see `port()`), and `start()` runs a thread that hands each datagram to its handler with
+the sender's `Endpoint`. The receive buffer is fixed (64 KiB): no allocation per datagram.
+`UdpSender::send()` sends a datagram to an `Endpoint`, IPv4 or IPv6, and may be called from
+several threads. `resolve_endpoint()` turns a host name or a numeric address into an
+`Endpoint`, `to_string()` prints one.
 
 ```cpp
-const auto message = thl::osc::MessageView::parse(bytes);
+thl::net::UdpReceiver receiver(9000);  // every IPv4 interface; "::" for IPv6 too
+thl::net::UdpSender sender;
+receiver.start([&](std::span<const std::byte> packet, const thl::net::Endpoint& from) {
+    router.dispatch(packet, from);
+});
+```
+
+A reply goes to the endpoint the request came from, so a client that wants answers listens on
+the port it sends from.
+
+## OSC
+
+OSC 1.0 is implemented here rather than through liblo: parsing allocates nothing, no thread
+runs but the receiver's, and no library beyond the system's socket API is linked.
+
+### The codec
+
+`osc::MessageView::parse()` takes the bytes of one message and checks all of it once: an
+address that starts with `/`, the `,` before the type tags, every string terminated and padded
+with zeros to four bytes, every argument inside the bytes and none left over. The view then
+reads the arguments without any further checks, and without allocating; it points into the
+bytes, which must outlive it.
+
+```cpp
+const auto message = thl::net::osc::MessageView::parse(bytes);
 if (message && message->address() == "/gain") {
     if (const auto gain = message->number(0)) { set_gain(*gain); }  // i, f, h, d, T or F
 }
@@ -41,7 +73,7 @@ whole packet is checked before the first call, so a malformed packet calls nothi
 
 ```cpp
 std::array<std::byte, 256> buffer;
-const auto packet = thl::osc::MessageBuilder(buffer)
+const auto packet = thl::net::osc::MessageBuilder(buffer)
                         .address("/status")
                         .add("recording")
                         .add(12.5f)
@@ -49,7 +81,7 @@ const auto packet = thl::osc::MessageBuilder(buffer)
 if (packet) { sender.send(to, *packet); }  // nullopt: it did not fit
 ```
 
-## Address patterns and the router
+### Address patterns and the router
 
 `pattern_matches(pattern, address)` implements the matching of OSC 1.0: `?` matches one
 character, `*` any sequence, `[a-z]` and `[!abc]` one character of a class, `{foo,bar}` one of
@@ -57,7 +89,7 @@ the strings. None of them matches `/`, so a pattern matches part by part. In add
 (from OSC 1.1) matches any number of parts: `/param//*` matches `/param/gain` and
 `/param/eq/band0/q`.
 
-`Router` holds handlers under such patterns and hands every message of a packet to every
+`osc::Router` holds handlers under such patterns and hands every message of a packet to every
 handler whose pattern matches its address, on the calling thread. Handlers are added during
 setup; `dispatch()` allocates nothing itself.
 
@@ -68,34 +100,15 @@ OSC needs address-pattern matching, typed messages that arrive with the sender's
 a receive path that allocates nothing.
 
 ```cpp
-thl::osc::Router router;
-router.add("/status", [&](const thl::osc::MessageView&, const thl::osc::Endpoint& from) {
+thl::net::osc::Router router;
+router.add("/status", [&](const thl::net::osc::MessageView&, const thl::net::Endpoint& from) {
     reply_status(from);
 });
 ```
 
-## UDP
+### The State bridge
 
-`UdpReceiver` binds a port in its constructor (it throws when it cannot; port 0 takes any free
-one, see `port()`), and `start()` runs a thread that hands each datagram to its handler with
-the sender's `Endpoint`. The receive buffer is fixed (64 KiB): no allocation per datagram.
-`UdpSender::send()` sends a datagram to an `Endpoint`, IPv4 or IPv6, and may be called from
-several threads.
-
-```cpp
-thl::osc::UdpReceiver receiver(9000);  // every IPv4 interface; "::" for IPv6 too
-thl::osc::UdpSender sender;
-receiver.start([&](std::span<const std::byte> packet, const thl::osc::Endpoint& from) {
-    router.dispatch(packet, from);
-});
-```
-
-A reply goes to the endpoint the request came from, so a client that wants answers listens on
-the port it sends from.
-
-## The State bridge
-
-`StateOscBridge` maps every State path onto an address below a prefix, one part per path
+`osc::StateOscBridge` maps every State path onto an address below a prefix, one part per path
 segment: `/param/crank/normal_rpm 80` sets `crank.normal_rpm`.
 
 | Request | Reply / effect |
@@ -110,12 +123,12 @@ A value is taken in the type of its parameter: a number for a double, float or i
 (an int is truncated, as State does), a number or `T`/`F` for a bool, a string for a string.
 A number outside the range of the parameter's definition is refused (`out of range`); a
 periodic range wraps it. The comparison is in float, the precision a `Range` stores its
-bounds in, so the double 0.025 is inside a range that starts at 0.025. A parameter created from a value alone has the default range 0..1,
-so parameters that are set over OSC are created with a definition. Replies carry the
-parameter's own type (`d`, `f`, `i`, `T`/`F`, `s`).
+bounds in, so the double 0.025 is inside a range that starts at 0.025. A parameter created
+from a value alone has the default range 0..1, so parameters that are set over OSC are created
+with a definition. Replies carry the parameter's own type (`d`, `f`, `i`, `T`/`F`, `s`).
 
 ```cpp
-thl::osc::StateOscBridge bridge(state, sender);  // prefix "/param"
+thl::net::osc::StateOscBridge bridge(state, sender);  // prefix "/param"
 bridge.set_read_only([](std::string_view path) { return is_startup_parameter(path); });
 bridge.attach(router);
 router.add("/param/save", [&](const auto&, const auto&) { save(state); });
@@ -134,3 +147,13 @@ which notifies nobody, so the bridge never sends from it. The State and the send
 outlive the bridge, and the bridge every dispatch through a router it is attached to.
 Destroy the bridge only after the receiver has stopped and while no other thread writes to the
 State: removing a State listener does not wait for a notification running on another thread.
+
+## HTTPS asset delivery
+
+`HttpClient` downloads over the platform's HTTP stack (NSURLSession on Apple, libcurl on
+Linux, WinHTTP on Windows, `java.net.HttpURLConnection` on Android; elsewhere every request
+reports `HttpStatus::Unsupported`), with `Range` resume, progress and cancellation; validation
+uses the system trust store. `Sha256` verifies what arrives, and `AssetStore` installs a
+versioned file set, verified and atomically, into `<root>/<id>/<version>/`, for model or
+sample packs too large to bundle. On Android, `set_android_java_vm()` must be called once at
+startup.
