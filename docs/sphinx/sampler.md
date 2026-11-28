@@ -16,6 +16,7 @@ and writes planar audio.
 | `VarispeedFollower.h` | A position that follows a target position or a target speed, one frame at a time |
 | `VarispeedSettings.h` | The head's and writer's settings and the limits `prepare()` accepts |
 | `VarispeedHead.h` | A band-limited play head at any speed, through zero and backwards, over circular sources |
+| `VarispeedWriter.h` | Records an input stream onto a tape at a moving position (any real speed) |
 
 ## Using the player
 
@@ -202,9 +203,70 @@ crossings). `prepare()` throws `std::invalid_argument` for a sample rate below
 writer); `VarispeedFollower::prepare()` checks the sample rate and the max
 speed the same way.
 
+## Varispeed writer
+
+`VarispeedWriter` is the head's counterpart: it writes an input stream onto a
+tape buffer at a position that moves with a `VarispeedFollower`, like a
+phonograph cylinder that turns at the crank's speed while it is cut. Record
+while cranking slowly and the take plays back higher at normal speed.
+
+```cpp
+#include <tanh/dsp/sampler/VarispeedWriter.h>
+
+thl::dsp::sampler::VarispeedWriter writer;
+writer.prepare(sample_rate, {.m_max_speed = 4.0});  // allocates: setup thread
+writer.reset(0.0);                                  // the start of a take
+
+// audio thread, per block
+writer.set_target_position(crank_frames);
+const size_t take_frames = writer.process(input, take);  // the end of the take so far
+```
+
+**Motion.** The same follower as the head's, in Position or Speed mode, with
+the same setters, the same exact rest and the same position range. With speed
+`v` the tape receives `v` frames per input frame.
+
+**Writing.** Between two input frames the position moves on a straight line.
+Every time it crosses a tape frame, the writer stores the input at the moment
+of crossing, read from a short input history with the head's windowed sinc.
+Slow cranking compresses the signal onto fewer tape frames, folding at `|v|`
+of Nyquist, so it is low-passed first with the head's cutoff margin: the
+stretch is `SincKernel::stretch_for_speed(1 / |v|)`, a cutoff of `0.85 |v|`
+from `|v| = 0.8` down, ramped in from `|v| = 1`. At speed 0.5 (at 48 kHz) a
+sine from 14 kHz up, which would fold back at full level, stays 86 dB down or
+more; only what folds onto the top of the tape's band, 20 to 24 kHz (an input
+of 12 to 14 kHz), lies in the kernel's transition band and is attenuated by 27
+to 51 dB. Fast cranking only stretches the signal. The kernel stretches as far
+as the head's: below `|v| = 1 / m_max_speed` the cutoff stays at
+`0.85 / m_max_speed`.
+
+**Stops and reversals.** Speed 0 writes nothing; a crank that stops lands the
+follower on its target with speed exactly 0, so nothing creeps on. A negative
+speed writes backwards over what is there, and the end `process()` returns
+(one past the highest frame written since `reset()`) never shrinks. Forwards a
+step crosses the frames `from <= k < to`, backwards `to < k <= from`, so a turn
+exactly on a frame writes that frame once.
+
+**Latency.** The kernel reads the input on both sides of the crossing, so the
+input reaches the tape `latency()` input frames late: the kernel's half length
+at its widest, `ceil(m_zero_crossings * stretch_for_speed(m_max_speed))` (76
+frames with the defaults, 38 with `m_max_speed` 4). At speed 1 from a whole frame the tape is the input delayed by that
+much, exactly. Written with a speed curve and read back by a `VarispeedHead`
+with the same curve, the input comes back with the same delay (about 90 dB SNR
+away from the stops). `reset()` clears the history, so a take starts with
+`latency()` frames of silence.
+
+**Tape.** Linear, not circular: frames before 0 and from `tape.size()` on are
+not written, whatever the position (up to the follower's 2^52 frames).
+
+**Cost.** Per input frame about `2 m_zero_crossings / 0.85` taps at any speed
+below 0.8 (`|v|` crossings of `2 m_zero_crossings / (0.85 |v|)` taps each,
+fewer below `1 / m_max_speed`), and `2 m_zero_crossings |v|` above 1.
+
 ## Real-time safety
 
 `prepare()` allocates. `render()`, `process()`, the setters and the getters are
-allocation-free and lock-free (`VarispeedHead::process()` is
-`TANH_NONBLOCKING_FUNCTION`). The host keeps the buffers behind every
-`SampleView` alive while the audio thread may read them.
+allocation-free and lock-free (`VarispeedHead::process()` and
+`VarispeedWriter::process()` are `TANH_NONBLOCKING_FUNCTION`). The host keeps
+the buffers behind every `SampleView` alive while the audio thread may read
+them.

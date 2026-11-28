@@ -27,6 +27,7 @@ target_sources(${PROJECT_NAME} PRIVATE
 	test_MetronomePlayer.cpp
 	test_SamplePlayer.cpp
 	test_VarispeedHead.cpp
+	test_VarispeedWriter.cpp
 	test_Slicing.cpp
 	test_PitchBank.cpp
 	test_GrainEngine.cpp
