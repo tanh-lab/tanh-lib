@@ -13,6 +13,7 @@ and writes planar audio.
 | `ZeroCrossing.h` | Upward zero-crossing test and nearest-crossing search |
 | `LoopCrossfade.h` | Quarter-sine fade table and the loop-fade plan |
 | `SamplePlayer.h` | The player / looper built from the above |
+| `VarispeedWriter.h` | Records an input stream onto a tape at a moving position (any real speed) |
 
 ## Using the player
 
@@ -95,8 +96,51 @@ behind the head and a one-shot reaching End all park a copy of the head in a
 pool of three outgoing heads. Those fade out while the live head fades back in;
 a fourth discontinuity inside a fade steals the quietest tail.
 
+## Recording at a variable speed
+
+`VarispeedWriter` is the counterpart of `VarispeedHead`: it writes an input
+stream onto a tape buffer at a position that moves with a `VarispeedFollower`,
+like a phonograph cylinder that turns at the crank's speed while it is cut.
+Record while cranking slowly and the take plays back higher at normal speed.
+
+```cpp
+#include <tanh/dsp/sampler/VarispeedWriter.h>
+
+thl::dsp::sampler::VarispeedWriter writer;
+writer.prepare(sample_rate, {.m_max_speed = 4.0});  // allocates: setup thread
+writer.reset(0.0);                                  // the start of a take
+
+// audio thread, per block
+writer.set_target_position(crank_frames);
+const size_t take_frames = writer.process(input, take);  // the end of the take so far
+```
+
+- **Motion**: the same follower as the head, in Position or Speed mode. With
+  speed `v` the tape receives `v` frames per input frame.
+- **Writing**: between two input frames the position moves on a straight line.
+  Every time it crosses a tape frame, the writer stores the input at the moment
+  of crossing, read from a short input history with the head's windowed sinc at
+  a cutoff of `min(1, |v|)` of Nyquist. Slow cranking compresses the signal
+  onto fewer tape frames, so it is low-passed first and does not alias; fast
+  cranking stretches it. The kernel stretches as far as the head's
+  (`m_max_speed`): below `|v| = 1 / m_max_speed` the cutoff stays there.
+- **Stops and reversals**: speed 0 writes nothing. A negative speed writes
+  backwards over what is there, and the end `process()` returns (one past the
+  highest frame written since `reset()`) never shrinks. A turn exactly on a
+  frame writes that frame once.
+- **Latency**: the kernel reads the input on both sides of the crossing, so the
+  input reaches the tape `latency()` input frames late, the kernel's half
+  length at its widest (`ceil(m_zero_crossings * m_max_speed)`, 64 frames with
+  the defaults). At speed 1 from a whole frame the tape is the input delayed by
+  that much, exactly. Written with a speed curve and read back by a
+  `VarispeedHead` with the same curve, the input comes back with the same
+  delay. `reset()` clears the history, so a take starts with `latency()` frames
+  of silence.
+- **Tape**: linear, not circular; frames before 0 and from `tape.size()` on are
+  not written.
+
 ## Real-time safety
 
-`prepare()` allocates. `render()`, the setters and the getters are allocation-free
-and lock-free. The host keeps the buffers behind every `SampleView` alive while
+`prepare()` allocates. `render()`, `VarispeedWriter::process()`, the setters and
+the getters are allocation-free and lock-free. The host keeps the buffers behind every `SampleView` alive while
 the audio thread may read them.
