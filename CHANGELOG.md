@@ -92,12 +92,21 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - `tanh::Peripherals` (`TANH_BUILD_PERIPHERALS`, off by default, depends on Core): the
   physical controls of an installation on Linux. `GpioInput` (one line over the GPIO uAPI v2
   character device, bias, active low, kernel debounce, edge events) and `I2cDevice`
-  (register access on i2c-dev) need no library; `As5600` reads the magnetic angle sensor's
-  RAW ANGLE and magnet STATUS; `ToggleSwitch` watches a GPIO line on its own thread or is
-  set from OSC, with a lock-free `is_on()`. The hardware classes build everywhere and throw
-  off Linux; there they throw `std::system_error` with the errno, an I2C register access is
-  one combined `I2C_RDWR` transfer, and opt-in tests (`PeripheralsDevice.*`) run them on a
-  device named by `TANH_TEST_GPIO_CHIP` / `TANH_TEST_GPIO_LINE` / `TANH_TEST_I2C_BUS`.
+  (register access on i2c-dev, an `I2cRegisters`) need no library; `As5600` reads the
+  magnetic angle sensor's RAW ANGLE and magnet STATUS and sets its filters in the volatile
+  CONF register with `configure_filters()`: the slow filter (`SlowFilter`, 16× to 2×, a step
+  response of 2.2 to 0.286 ms), the fast-filter threshold (`FastFilterThreshold`, slow filter
+  only or 6 to 24 LSB) and the hysteresis (`Hysteresis`). That is read, modify, write: the
+  power mode, output stage, PWM frequency, watchdog and the blank bits keep what they held,
+  CONF is read back, and a failed transfer or a mismatch is returned (`ConfigureResult`);
+  `read_configuration()`, `conf_with_filters()` and `filters_from_conf()` read and decode
+  CONF. `As5600` writes no other register, cannot issue the BURN commands (0xFF), and
+  reaches the chip through any `I2cRegisters` (a fake in the tests). `ToggleSwitch` watches a
+  GPIO line on its own thread or is set from OSC, with a lock-free `is_on()`. The hardware
+  classes build everywhere and throw off Linux; there they throw `std::system_error` with
+  the errno, an I2C register access is one combined `I2C_RDWR` transfer, and opt-in tests
+  (`PeripheralsDevice.*`) run them on a device named by `TANH_TEST_GPIO_CHIP` /
+  `TANH_TEST_GPIO_LINE` / `TANH_TEST_I2C_BUS`.
   `AngleTracker` turns raw angles and their times into the unwrapped position,
   `turns()` with an off-centre magnet's error removed, `is_moving()` (a stop seen within one
   60 ms window, sensor jitter below ±motion_counts ignored by a dead band), `rpm()` over one
@@ -105,20 +114,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   twice-per-turn error from 10 s of cranking (20° recovered to 0.004°, position within
   0.0006 turns; errors up to about 45° are fitted). The controls are read on Core's
   `thl::core::ControlLoop` (below). The desktop presets build the component.
-  Tests: `AngleTracker.*`, `ToggleSwitch.*`, `PeripheralsHardware.*`, `FileDescriptor.*`,
-  `PeripheralsDevice.*`. Docs: `peripherals.md`.
-- `thl::peripherals::As5600::configure_filters()`: sets the AS5600's slow filter
-  (`SlowFilter`, 16× to 2×: a step response of 2.2 to 0.286 ms), fast-filter threshold
-  (`FastFilterThreshold`, slow filter only or 6 to 24 LSB) and hysteresis (`Hysteresis`) in
-  the volatile CONF register, which the chip ran at its power-up values so far. Read, modify,
-  write: the power mode, output stage, PWM frequency, watchdog and the blank bits keep what
-  they held; CONF is read back and a failed transfer or a mismatch is returned
-  (`ConfigureResult`). `read_configuration()`, `conf_with_filters()` and `filters_from_conf()`
-  read and decode CONF. `As5600` writes no other register and cannot issue the BURN commands
-  (0xFF). It now reaches the chip through `I2cRegisters` (new), which `I2cDevice` implements,
-  and a second constructor takes any `I2cRegisters` (a fake in the tests). Tests:
-  `As5600Registers.*`, `PeripheralsDevice.As5600ConfiguresItsFiltersAndPutsThemBack`. Docs:
-  `peripherals.md`.
+  Tests: `AngleTracker.*`, `As5600Registers.*`, `ToggleSwitch.*`, `PeripheralsHardware.*`,
+  `FileDescriptor.*`, `PeripheralsDevice.*`. Docs: `peripherals.md`.
 - `thl::core::ControlLoop` (`core/ControlLoop.h`): a fixed-rate loop for control code (reading
   sensors, running a state machine) on the calling thread. It calls a tick on absolute
   deadlines, so the rate does not drift with the tick's duration or the wake-up latency; a tick
