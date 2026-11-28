@@ -661,8 +661,10 @@ if(TANH_BUILD_PERIPHERALS)
     add_library(${PROJECT_NAME}_peripherals
         src/peripherals/AngleTracker.cpp
         src/peripherals/As5600.cpp
+        src/peripherals/ControlLoop.cpp
         src/peripherals/GpioInput.cpp
         src/peripherals/I2cDevice.cpp
+        src/peripherals/ToggleSwitch.cpp
     )
 
     set_target_properties(${PROJECT_NAME}_peripherals PROPERTIES

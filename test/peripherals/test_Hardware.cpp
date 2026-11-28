@@ -4,12 +4,14 @@
 #include <tanh/peripherals/As5600.h>
 #include <tanh/peripherals/GpioInput.h>
 #include <tanh/peripherals/I2cDevice.h>
+#include <tanh/peripherals/ToggleSwitch.h>
 
 #include <stdexcept>
 
 using thl::peripherals::As5600;
 using thl::peripherals::GpioInput;
 using thl::peripherals::I2cDevice;
+using thl::peripherals::ToggleSwitch;
 
 namespace {
 
@@ -31,6 +33,10 @@ TEST(PeripheralsHardware, I2cDeviceOnAMissingBusThrows) {
 
 TEST(PeripheralsHardware, As5600OnAMissingBusThrows) {
     EXPECT_THROW(As5600{k_missing_device}, std::runtime_error);
+}
+
+TEST(PeripheralsHardware, ToggleSwitchOnAMissingChipThrows) {
+    EXPECT_THROW(ToggleSwitch(k_missing_device, 21), std::runtime_error);
 }
 
 TEST(PeripheralsHardware, As5600RawAngleFromRegisters) {
