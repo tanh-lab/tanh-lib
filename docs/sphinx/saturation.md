@@ -1,15 +1,16 @@
 # Saturation
 
 `thl::dsp::fx::SaturatorImpl` (`include/tanh/dsp/fx/Saturator.h`) is an asymmetric tanh
-waveshaper, oversampled and level-compensated, for any number of channels in place. Signals
-that go through it together intermodulate, as they would on one diaphragm: in the phonograph
+waveshaper for any number of channels, processed in place. It is anti-aliased twice, by
+oversampling and by antiderivative anti-aliasing (ADAA), and level-compensated. Signals that go
+through it together intermodulate, as they would on one diaphragm: in the phonograph
 installation the voice and the cylinder noise are summed first and saturated as one signal,
 before the horn's EQ.
 
-It is a `BaseProcessor` like `fx::IntellijelWavefolderImpl` and `filter::ParametricEqImpl`:
-a derived class gives the parameters through `get_parameter_float()`, which `process()` reads
-at the start of every call (at its `modulation_offset`, so `process_modulated()` applies them
-at change points) and `prepare()` once, so the first block starts at them:
+It is a `BaseProcessor` like `fx::IntellijelWavefolderImpl` and `filter::ParametricEqImpl`.
+A derived class gives the parameters through `get_parameter_float()`. `process()` reads them
+at the start of every call, at its `modulation_offset`, so `process_modulated()` applies them
+at change points. `prepare()` reads them once, so the first block starts at them:
 
 ```cpp
 class Saturator : public thl::dsp::fx::SaturatorImpl {
@@ -17,10 +18,16 @@ public:
     using SaturatorImpl::SaturatorImpl;
     std::atomic<float> m_drive_db{9.0f};
     std::atomic<float> m_asymmetry{0.3f};
+    std::atomic<float> m_antialiasing{1.0f};
 
 protected:
     float get_parameter_float(Parameter p, uint32_t /*modulation_offset*/) override {
-        return (p == Drive ? m_drive_db : m_asymmetry).load(std::memory_order_relaxed);
+        switch (p) {
+            case Drive: return m_drive_db.load(std::memory_order_relaxed);
+            case Asymmetry: return m_asymmetry.load(std::memory_order_relaxed);
+            case Antialiasing: return m_antialiasing.load(std::memory_order_relaxed);
+            default: return 0.0f;
+        }
     }
 };
 
@@ -34,17 +41,21 @@ saturator.process(thl::core::BufferView(mix, num_frames));  // in place, audio t
 y = (tanh(g x + b) − tanh(b)) · c, with:
 
 - **Drive**: g = 10^(Drive / 20), Drive in dB from 0 to `k_max_drive_db` (24 dB).
-- **Asymmetry**: b = Asymmetry · `k_max_bias` (1), for Asymmetry from 0 to 1. The bias makes
-  one half-wave clip before the other, which adds even harmonics. Subtracting tanh(b) keeps
-  silence silent. The DC that asymmetric clipping rectifies out of a signal is left in, for a
-  DC blocker downstream (`filter::DCBlocker`).
-- **level compensation**: c = `compensation()`, the gain that keeps a sine of peak
-  `k_reference_level` (−12 dBFS) at its RMS (without its DC). At that level, drive changes how
-  the signal sounds but not how loud it is. Away from it the curve compresses: quieter signals
-  come out louder and louder ones quieter.
+- **Asymmetry**: b = Asymmetry · `k_max_bias` · (1 − 1/g), for Asymmetry from 0 to 1. The bias
+  makes one half-wave clip before the other, which adds even harmonics. It grows with the
+  drive from 0, so near 0 dB the curve is all but the bypass. Subtracting tanh(b) keeps silence
+  silent. The DC that asymmetric clipping rectifies out of a signal is left in, for a DC
+  blocker downstream (`filter::DCBlocker`).
+- **Level compensation**: c = `compensation()` = 1 / (g (1 − tanh²(b))), one over the curve's
+  slope at rest. A quiet signal keeps its level at any drive and asymmetry (−40 dBFS within
+  0.06 dB), so a calibrated noise floor stays where it was. The drive changes the character of
+  louder signals and compresses their peaks. Up to Asymmetry 0.6, no level comes out louder
+  than it went in. Above it, the curve's steeper side lifts a sine around −25 dBFS at high
+  drive: its slope at u = −b is cosh²(b) times the slope at rest. At Asymmetry 1 and 24 dB the
+  lift is up to +1.3 dB.
 
-Both parameters are clamped to their ranges (NaN is 0). `shape()` is the curve settled at
-given settings, for a plot.
+Drive and Asymmetry are clamped to their ranges (NaN is 0). `shape()` is the curve settled at
+given settings, without oversampling or ADAA, for a plot.
 
 Drive 0 is a bypass: `process()` leaves the samples as they were, bit for bit, and runs no
 filter (`is_bypassed()`). Leaving the bypass, or entering it again, crossfades between the dry
@@ -53,10 +64,8 @@ during those 10 ms the two copies comb a little. Between reads the parameters ar
 towards what was read, once per block (time constant `k_smoothing_ms`, 20 ms), and the
 curve's coefficients ramp linearly across the block, so a step does not click.
 
-While the curve runs, the output lags the input by `latency()` frames, and
-`latency_samples()` (what a `Graph` compensates) says so. In the bypass it is 0;
-`max_latency_samples()` is `latency()`. `process_with_dry()` is `BaseProcessor`'s: the
-filters are linear-phase, so the dry signal with the phase of `process()` is the input itself.
+`process_with_dry()` is `BaseProcessor`'s: the filters are linear-phase, so the dry signal with
+the phase of `process()` is the input itself.
 
 ## Oversampling
 
@@ -68,10 +77,9 @@ linear-phase halfband FIR (Kaiser window, 100 dB):
 - **inner step at 4×** (35 taps): only removes what would otherwise fold below 28 kHz.
 
 One phase of a halfband is a pure delay and every other tap of the other phase is zero, so a
-2× step costs one 40-tap (outer) or 18-tap (inner) symmetric FIR per sample.
-
-`latency()` is the round trip, a whole number of frames: 39 at 2×, 48 at 4×. The 4× path
-holds back one sample at twice the base rate, so its inner step's 8.5 frames become 9.
+2× step costs one 40-tap (outer) or 18-tap (inner) symmetric FIR per sample. The round trip
+is a whole number of frames: 39 at 2×, 48 at 4×. The 4× path holds back one sample at twice
+the base rate, so its inner step's 8.5 frames become 9.
 
 The oversampler serves any other nonlinearity the same way, channel by channel:
 
@@ -93,49 +101,78 @@ Its spans take exact sizes: `up()` writes `in.size() * factor()` samples and `do
 the frames that fit. `utils::Resampler` takes spans as well, but it converts one way at any
 ratio and returns a variable count; `Oversampler` is a fixed pair.
 
+## Antiderivative anti-aliasing
+
+Oversampling cannot remove what the curve itself folds back. At high drive and level the curve
+is close to a square wave, and its harmonics above the oversampled Nyquist frequency (96 kHz
+at 4×) fold back before any filter can see them: the 21st harmonic of 9 kHz, 189 kHz, lands on
+3 kHz. First-order ADAA removes most of that. At the oversampled rate, with u = g x:
+
+y[n] = (F(u[n]) − F(u[n−1])) / (u[n] − u[n−1]) · c,  F(u) = log cosh(u + b) − u tanh(b),
+
+F being the antiderivative of the curve. Three details make it work:
+
+- log cosh is evaluated without overflow, as |v| + log1p(e^(−2|v|)) − ln 2.
+- The difference of the two log cosh values is taken in double. They are far larger than
+  their difference, so in float the difference loses its digits: for a −60 dBFS sine at 24 dB
+  drive, the noise floor between the harmonics is −52 dBc in float and −152 dBc in double
+  (`Saturator.AntialiasingAddsNoCancellationNoise`).
+- A step |u[n] − u[n−1]| below `k_adaa_min_step` (10⁻⁶) takes the curve at the midpoint
+  instead of the quotient.
+
+ADAA's two-point average delays the curve by half an oversampled sample, 1/8 frame at 4× and
+1/4 at 2×. `latency()` and `latency_samples()` are whole frames, the oversampler's round
+trip, and leave that remainder out. The average also lowers 20 kHz by 0.5 dB at 4× and by
+2 dB at 2×.
+
+The Antialiasing parameter switches ADAA (on above 0.5; give 1 by default). A switch
+crossfades between the curve with and without it over `k_crossfade_ms`. While ADAA is off, its
+state follows the curve's argument, so switching it back on starts without a transient.
+
+While the curve runs, `latency_samples()` (what a `Graph` compensates) is `latency()`. In the
+bypass it is 0, and `max_latency_samples()` is `latency()`.
+
 ## Measured
 
-From `test/dsp/test_Saturator.cpp` (1 kHz sine at −12 dBFS unless stated, 4×):
+From `test/dsp/test_Saturator.cpp`; a 1 kHz sine at 4× with ADAA unless stated:
 
 | | |
 |---|---|
-| THD at drive 3 / 6 / 12 / 18 / 24 dB, asymmetry 0 | 1.0 / 2.0 / 6.7 / 17 / 30 % |
-| H2 / H3 at drive 12 dB, asymmetry 0 | below −100 dB / −23.6 dB |
-| H2 / H3 at drive 12 dB, asymmetry 0.25, 0.5, 1 | −21.2 / −24.7, −15.5 / −28.8, −10.6 / −31.2 dB |
-| Level change, −12 dBFS, any drive and asymmetry | within ±0.2 dB |
-| Level change at drive 6 / 12 / 24 dB, −24 dBFS | +0.5 / +1.6 / +8.0 dB |
-| Level change at drive 6 / 12 / 24 dB, −6 dBFS | −1.3 / −3.1 / −5.6 dB |
+| THD at drive 3 / 6 / 12 / 18 / 24 dB, −12 dBFS, asymmetry 0 | 1.0 / 2.0 / 6.7 / 17 / 30 % |
+| H2 / H3 at drive 12 dB, −12 dBFS, asymmetry 0 | below −100 dB / −23.6 dB |
+| H2 / H3 at drive 12 dB, −12 dBFS, asymmetry 0.25, 0.5, 1 | −23.7 / −24.2, −17.9 / −26.2, −12.5 / −45.0 dB |
+| Level change at drive 6 / 12 / 18 / 24 dB, −40 dBFS, asymmetry 0.3 | 0.00 / 0.00 / −0.01 / −0.04 dB |
+| Level change at drive 24 dB, −40 dBFS, asymmetry 0 | −0.055 dB |
+| Level change at drive 6 / 12 / 18 / 24 dB, −12 dBFS, asymmetry 0.3 | −0.5 / −1.6 / −4.4 / −9.1 dB |
+| Level change at drive 6 / 12 / 18 / 24 dB, 0 dBFS, asymmetry 0.3 | −4.7 / −9.3 / −14.8 / −20.5 dB |
 
-The worst alias below 20 kHz against the sine, at full drive (24 dB), from the tests:
+The worst alias below 20 kHz of a 0 dBFS sine, against the sine (asymmetry 0; 0.3 is within
+3 dB):
 
-| 9 kHz sine | 4× | 2× |
-|---|---|---|
-| −12 dBFS, asymmetry 0 / 1 | −72.9 / −70.9 dB | −32.6 dB |
-| 0 dBFS, asymmetry 0 / 1 | −33.0 / −31.2 dB | |
-
-For a 0 dBFS sine at asymmetry 0, the worst alias by drive (from a measurement run of the same
-chain; asymmetry 0.3 is within 3 dB, apart from 15 kHz at 6 dB, 4×: −72.7 dB):
-
-| Drive | 6 dB | 12 dB | 20 dB | 24 dB |
+| Sine, factor, ADAA | 6 dB | 12 dB | 20 dB | 24 dB |
 |---|---|---|---|---|
+| 9 kHz, 4×, ADAA | −136 dB | −100 dB | −63 dB | −55 dB |
 | 9 kHz, 4× | −126 dB | −73 dB | −39 dB | −33 dB |
+| 9 kHz, 2×, ADAA | −73 dB | −50 dB | −37 dB | −35 dB |
 | 9 kHz, 2× | −54 dB | −33 dB | −23 dB | −22 dB |
+| 15 kHz, 4×, ADAA | −103 dB | −72 dB | −57 dB | −55 dB |
 | 15 kHz, 4× | −79 dB | −46 dB | −28 dB | −25 dB |
+| 15 kHz, 2×, ADAA | −55 dB | −41 dB | −35 dB | −34 dB |
 | 15 kHz, 2× | −41 dB | −26 dB | −19 dB | −19 dB |
 
-These are the aliases of the curve itself: a tanh sampled at 4× with ideal filters gives the
-same numbers to 0.1 dB. At high drive and level the curve is close to a square wave, and the
-harmonics above the oversampled Nyquist frequency (96 kHz at 4×) fold back before any filter
-can remove them; the 21st harmonic of 9 kHz, 189 kHz, lands on 3 kHz. Only a higher factor
-helps there, or less drive or level. Between 20 and 24 kHz the outer step's transition band
-lets aliases through by design.
+Without ADAA, these are the aliases of the curve itself: a tanh sampled at 4× with ideal
+filters gives the 4× numbers to 0.1 dB. A −12 dBFS 9 kHz sine at 24 dB gives −100 dB at 4×
+with ADAA, −73 dB without, and −33 dB at 2× without. Between 20 and 24 kHz the outer step's
+transition band lets aliases through by design.
 
-CPU per 256-frame block at 48 kHz (5.33 ms), Release, from `BM_Saturator` in
-`benchmark_dsp`, on an Apple M1 under Linux (aarch64, like a Raspberry Pi 5, whose Cortex-A76
-should land between the M1's two kinds of core):
+CPU per 256-frame block at 48 kHz (5.33 ms), Release, from `BM_Saturator` in `benchmark_dsp`,
+on an Apple M1 under Linux (aarch64, like a Raspberry Pi 5, whose Cortex-A76 should land
+between the M1's two kinds of core):
 
 | | M1 performance core | M1 efficiency core |
 |---|---|---|
-| 2×, mono | 4.9 µs | 19.6 µs |
-| 4×, mono | 9.7 µs (0.18 % of the block) | 38 µs (0.71 %) |
-| 4×, stereo | 19.7 µs | 76 µs |
+| 2×, mono | 4.8 µs | 20 µs |
+| 2×, mono, ADAA | 8.3 µs | 33 µs |
+| 4×, mono | 9.9 µs | 39 µs |
+| 4×, mono, ADAA | 16.6 µs (0.31 % of the block) | 65 µs (1.2 %) |
+| 4×, stereo, ADAA | 33 µs | 131 µs |

@@ -22,19 +22,32 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - `thl::dsp::fx::SaturatorImpl`: an asymmetric tanh waveshaper, y = (tanh(g x + b) - tanh(b)) c,
   for any number of channels in place. It is a `BaseProcessor` (prepare(), process(BufferView),
   reset()) whose parameters a derived class gives through `get_parameter_float()`, as
-  `IntellijelWavefolderImpl` and `ParametricEqImpl` do. Drive runs from 0 to 24 dB. Asymmetry,
-  from 0 to 1, biases the curve by up to 1 for even harmonics (the rectified DC is left to a DC
-  blocker). Level compensation c keeps a sine at -12 dBFS at its RMS at every setting (within
-  0.2 dB). The curve runs at 2x or 4x (chosen at construction) through
+  `IntellijelWavefolderImpl` and `ParametricEqImpl` do:
+  - Drive, 0 to 24 dB.
+  - Asymmetry, 0 to 1: a bias of asymmetry (1 - 1/g) for even harmonics, which grows with the
+    drive, so near 0 dB the curve meets the bypass (the rectified DC is left to a DC blocker).
+  - Antialiasing: first-order ADAA on above 0.5, default on.
+
+  The level compensation c = 1 / (g (1 - tanh(b)^2)) is one over the slope at rest, so a quiet
+  signal keeps its level at any setting (-40 dBFS within 0.06 dB) and louder ones are
+  compressed. Up to asymmetry 0.6 no level comes out louder than it went in. The curve runs at 2x or 4x (chosen at construction) through
   `thl::dsp::utils::Oversampler` (new). Each 2x step of the oversampler is a polyphase halfband
   FIR (Kaiser, 100 dB, 79 taps outside and 35 inside). `up()` and `down()` take spans of exact
-  sizes, and the round trip is a whole number of frames, `latency()`: 39 at 2x, 48 at 4x. While
-  the curve runs, `latency_samples()` reports that latency. Drive 0 is a bit-exact bypass that
-  runs no filter (latency 0), entered and left through a 10 ms crossfade. Both parameters are
-  smoothed per block and ramped across it. For the worst alias below 20 kHz of a 9 kHz sine at
-  full drive, 4x gives -73 dB at -12 dBFS and -33 dB at 0 dBFS. Tests: `Saturator.*`,
-  `Oversampler.*`, and `DspAllocation.*` (its own executable, `test_dsp_allocation`).
-  Benchmark: `BM_Saturator` in `benchmark_dsp`. Docs: `saturation.md`.
+  sizes, and the round trip is a whole number of frames, `latency()`: 39 at 2x, 48 at 4x.
+
+  ADAA works at the oversampled rate on F(u) = log cosh(u + b) - u tanh(b): log cosh without
+  overflow, the difference in double (a -60 dBFS sine: -152 dBc noise floor, -52 dBc in float),
+  and the midpoint below a step of 1e-6. It delays half an oversampled sample more, which
+  `latency()` leaves out, and switching it crossfades over 10 ms from a state kept primed. While
+  the curve runs, `latency_samples()` reports `latency()`. Drive 0 is a bit-exact bypass that
+  runs no filter (latency 0), entered and left through a 10 ms crossfade. The parameters are
+  smoothed per block and ramped across it.
+
+  For the worst alias below 20 kHz of a 0 dBFS sine at 24 dB, 4x gives -55 dB with ADAA and
+  -33 dB without (9 kHz), and -55 dB and -25 dB (15 kHz). At 4x mono with ADAA, a 256-frame block
+  costs 16.6 us on an M1 performance core. Tests: `Saturator.*`, `Oversampler.*`, and
+  `DspAllocation.*` (its own executable, `test_dsp_allocation`). Benchmark: `BM_Saturator` in
+  `benchmark_dsp`, with ADAA on and off. Docs: `saturation.md`.
 - `thl::dsp::sampler::VarispeedWriter`: the counterpart of `VarispeedHead`, records an
   input stream onto a tape at a position that follows a `VarispeedFollower` (Position or
   Speed mode), like a cylinder that turns at the crank's speed while it is cut. Every

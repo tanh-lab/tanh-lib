@@ -198,8 +198,9 @@ Sample playback is split into components usable on their own:
   engine and the player behind a parameter enum
 
 Among the effects, :cpp:class:`thl::dsp::fx::SaturatorImpl` is an asymmetric tanh
-waveshaper, level-compensated and oversampled 2x or 4x through
-:cpp:class:`thl::dsp::utils::Oversampler` (see :doc:`saturation`).
+waveshaper, level-compensated, oversampled 2x or 4x through
+:cpp:class:`thl::dsp::utils::Oversampler` and antiderivative anti-aliased (see
+:doc:`saturation`).
 
 Depends on Core; Signalsmith Stretch is fetched and linked privately for the
 pitch banks.
