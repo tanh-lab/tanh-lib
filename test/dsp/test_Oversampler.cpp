@@ -14,6 +14,7 @@
 using thl::dsp::fft::RealFft;
 using thl::dsp::utils::Oversampler;
 using Factor = thl::dsp::utils::Oversampler::Factor;
+using Filter = thl::dsp::utils::Oversampler::Filter;
 
 namespace {
 
@@ -86,6 +87,43 @@ TEST(Oversampler, LatencyIsAWholeNumberOfFrames) {
     EXPECT_EQ(oversampler.latency(), 48u);
 }
 
+// LowLatency is not linear-phase: latency() is the round trip's group delay at 1 kHz (of a
+// 48 kHz base), rounded. A 1 kHz sine's phase delay there is the group delay to well within a
+// frame, and it rises towards 20 kHz.
+TEST(Oversampler, LowLatencyLatencyIsTheGroupDelayAt1kHz) {
+    for (const Factor factor : {Factor::Two, Factor::Four}) {
+        Oversampler oversampler;
+        oversampler.prepare(factor, 1, 256, Filter::LowLatency);
+        EXPECT_EQ(oversampler.filter(), Filter::LowLatency);
+        const double at_1k = oversampler.group_delay(1000.0 / k_rate);
+        EXPECT_EQ(oversampler.latency(), factor == Factor::Two ? 4u : 5u);
+        EXPECT_LE(std::abs(at_1k - static_cast<double>(oversampler.latency())), 0.5);
+        EXPECT_GT(oversampler.group_delay(19000.0 / k_rate), at_1k);
+        RecordProperty(
+            std::string("group_delay_frames_1kHz_") + (factor == Factor::Two ? "2x" : "4x"),
+            std::to_string(at_1k));
+        RecordProperty(
+            std::string("group_delay_frames_19kHz_") + (factor == Factor::Two ? "2x" : "4x"),
+            std::to_string(oversampler.group_delay(19000.0 / k_rate)));
+
+        // The measured phase delay of a 1 kHz sine through the round trip.
+        const std::vector<float> input = sine(60000, 1000.0, 0.5);
+        const std::vector<float> output = round_trip(oversampler, input, 256);
+        const auto second = std::span<const float>(output).last(48000);
+        std::complex<double> sum = 0.0;
+        for (size_t n = 0; n < second.size(); ++n) {
+            const double w = 2.0 * std::numbers::pi * 1000.0 / k_rate;
+            sum += static_cast<double>(second[n]) *
+                   std::polar(1.0, -w * static_cast<double>(n + (output.size() - 48000)));
+        }
+        // sin's phase is -pi/2 at the origin: what the output adds is the delay.
+        const double phase = std::arg(sum) + (std::numbers::pi / 2.0);
+        double delay = -phase / (2.0 * std::numbers::pi * 1000.0 / k_rate);
+        while (delay < 0.0) { delay += k_rate / 1000.0; }
+        EXPECT_NEAR(delay, at_1k, 0.05) << "factor " << oversampler.factor();
+    }
+}
+
 TEST(Oversampler, RoundTripIsTheInputDelayedByTheLatency) {
     std::vector<float> input = sine(8192, 1000.0, 0.3);
     const std::vector<float> high = sine(8192, 7000.0, 0.3);
@@ -107,15 +145,18 @@ TEST(Oversampler, RoundTripIsTheInputDelayedByTheLatency) {
 }
 
 TEST(Oversampler, PassbandIsFlatTo20kHz) {
-    for (const Factor factor : {Factor::Two, Factor::Four}) {
-        for (const double frequency : {100.0, 1000.0, 5000.0, 10000.0, 15000.0, 19500.0}) {
-            Oversampler oversampler;
-            oversampler.prepare(factor, 1, 256);
-            const std::vector<float> input = sine(60000, frequency, 0.5);
-            const std::vector<float> output = round_trip(oversampler, input, 256);
-            const double gain = amplitude_at(output, frequency) / 0.5;
-            EXPECT_NEAR(db(gain), 0.0, 0.005)
-                << "factor " << oversampler.factor() << ", " << frequency << " Hz";
+    for (const Filter filter : {Filter::LinearPhase, Filter::LowLatency}) {
+        for (const Factor factor : {Factor::Two, Factor::Four}) {
+            for (const double frequency : {100.0, 1000.0, 5000.0, 10000.0, 15000.0, 19500.0}) {
+                Oversampler oversampler;
+                oversampler.prepare(factor, 1, 256, filter);
+                const std::vector<float> input = sine(60000, frequency, 0.5);
+                const std::vector<float> output = round_trip(oversampler, input, 256);
+                const double gain = amplitude_at(output, frequency) / 0.5;
+                EXPECT_NEAR(db(gain), 0.0, 0.005)
+                    << "factor " << oversampler.factor() << ", " << frequency << " Hz, filter "
+                    << static_cast<int>(filter);
+            }
         }
     }
 }
@@ -123,27 +164,31 @@ TEST(Oversampler, PassbandIsFlatTo20kHz) {
 // A 9 kHz sine and its images (48 kHz - 9 kHz, ...) all sit on whole bins of a 2^n FFT at the
 // oversampled rate, so the spectrum shows them without leakage.
 TEST(Oversampler, UpsamplingLeavesNoImages) {
-    for (const Factor factor : {Factor::Two, Factor::Four}) {
-        Oversampler oversampler;
-        oversampler.prepare(factor, 1, 512);
-        const size_t f = oversampler.factor();
-        const std::vector<float> input = sine(16384, 9000.0, 0.5);
-        std::vector<float> high(input.size() * f);
-        for (size_t start = 0; start < input.size(); start += 512) {
-            oversampler.up(0,
-                           std::span(input).subspan(start, 512),
-                           std::span(high).subspan(start * f, 512 * f));
+    for (const Filter filter : {Filter::LinearPhase, Filter::LowLatency}) {
+        for (const Factor factor : {Factor::Two, Factor::Four}) {
+            Oversampler oversampler;
+            oversampler.prepare(factor, 1, 512, filter);
+            const size_t f = oversampler.factor();
+            const std::vector<float> input = sine(16384, 9000.0, 0.5);
+            std::vector<float> high(input.size() * f);
+            for (size_t start = 0; start < input.size(); start += 512) {
+                oversampler.up(0,
+                               std::span(input).subspan(start, 512),
+                               std::span(high).subspan(start * f, 512 * f));
+            }
+            const size_t size = 16384;
+            const std::vector<double> amplitudes =
+                spectrum(std::span<const float>(high).last(size));
+            const double rate = k_rate * static_cast<double>(f);
+            const auto signal_bin = static_cast<size_t>(9000.0 * static_cast<double>(size) / rate);
+            double worst = 0.0;
+            for (size_t k = 0; k < amplitudes.size(); ++k) {
+                if (k != signal_bin) { worst = std::max(worst, amplitudes[k]); }
+            }
+            EXPECT_NEAR(amplitudes[signal_bin], 0.5, 1e-3);
+            EXPECT_LT(db(worst / amplitudes[signal_bin]), -95.0)
+                << "factor " << f << ", filter " << static_cast<int>(filter);
         }
-        const size_t size = 16384;
-        const std::vector<double> amplitudes = spectrum(std::span<const float>(high).last(size));
-        const double rate = k_rate * static_cast<double>(f);
-        const auto signal_bin = static_cast<size_t>(9000.0 * static_cast<double>(size) / rate);
-        double worst = 0.0;
-        for (size_t k = 0; k < amplitudes.size(); ++k) {
-            if (k != signal_bin) { worst = std::max(worst, amplitudes[k]); }
-        }
-        EXPECT_NEAR(amplitudes[signal_bin], 0.5, 1e-3);
-        EXPECT_LT(db(worst / amplitudes[signal_bin]), -95.0) << "factor " << f;
     }
 }
 
@@ -162,56 +207,63 @@ TEST(Oversampler, DownsamplingRemovesWhatWouldFold) {
                          Case{Factor::Four, 60000.0},
                          Case{Factor::Four, 75000.0},
                          Case{Factor::Four, 95000.0}}) {
-        Oversampler oversampler;
-        oversampler.prepare(c.m_factor, 1, 512);
-        const size_t f = oversampler.factor();
-        const std::vector<float> high =
-            sine(16384 * f, c.m_frequency, 0.5, k_rate * static_cast<double>(f));
-        std::vector<float> output(16384);
-        for (size_t start = 0; start < output.size(); start += 512) {
-            oversampler.down(0,
-                             std::span(high).subspan(start * f, 512 * f),
-                             std::span(output).subspan(start, 512));
+        for (const Filter filter : {Filter::LinearPhase, Filter::LowLatency}) {
+            Oversampler oversampler;
+            oversampler.prepare(c.m_factor, 1, 512, filter);
+            const size_t f = oversampler.factor();
+            const std::vector<float> high =
+                sine(16384 * f, c.m_frequency, 0.5, k_rate * static_cast<double>(f));
+            std::vector<float> output(16384);
+            for (size_t start = 0; start < output.size(); start += 512) {
+                oversampler.down(0,
+                                 std::span(high).subspan(start * f, 512 * f),
+                                 std::span(output).subspan(start, 512));
+            }
+            float peak = 0.0f;
+            for (size_t n = 1024; n < output.size(); ++n) {
+                peak = std::max(peak, std::abs(output[n]));
+            }
+            EXPECT_LT(db(peak / 0.5), -95.0) << "factor " << f << ", " << c.m_frequency
+                                             << " Hz, filter " << static_cast<int>(filter);
         }
-        float peak = 0.0f;
-        for (size_t n = 1024; n < output.size(); ++n) {
-            peak = std::max(peak, std::abs(output[n]));
-        }
-        EXPECT_LT(db(peak / 0.5), -95.0) << "factor " << f << ", " << c.m_frequency << " Hz";
     }
 }
 
 TEST(Oversampler, ChannelsKeepTheirOwnState) {
-    const std::vector<float> a = sine(4096, 440.0, 0.5);
-    const std::vector<float> b = sine(4096, 3000.0, 0.3);
-    Oversampler alone;
-    alone.prepare(Factor::Four, 1, 128);
-    const std::vector<float> a_alone = round_trip(alone, a, 128);
+    for (const Filter filter : {Filter::LinearPhase, Filter::LowLatency}) {
+        const std::vector<float> a = sine(4096, 440.0, 0.5);
+        const std::vector<float> b = sine(4096, 3000.0, 0.3);
+        Oversampler alone;
+        alone.prepare(Factor::Four, 1, 128, filter);
+        const std::vector<float> a_alone = round_trip(alone, a, 128);
 
-    Oversampler both;
-    both.prepare(Factor::Four, 2, 128);
-    std::vector<float> a_out(a.size());
-    std::vector<float> b_out(b.size());
-    std::vector<float> high(128 * 4);
-    for (size_t start = 0; start < a.size(); start += 128) {
-        // Channel 1 first and interleaved, so shared state would show.
-        both.up(1, std::span(b).subspan(start, 128), high);
-        both.down(1, high, std::span(b_out).subspan(start, 128));
-        both.up(0, std::span(a).subspan(start, 128), high);
-        both.down(0, high, std::span(a_out).subspan(start, 128));
+        Oversampler both;
+        both.prepare(Factor::Four, 2, 128, filter);
+        std::vector<float> a_out(a.size());
+        std::vector<float> b_out(b.size());
+        std::vector<float> high(128 * 4);
+        for (size_t start = 0; start < a.size(); start += 128) {
+            // Channel 1 first and interleaved, so shared state would show.
+            both.up(1, std::span(b).subspan(start, 128), high);
+            both.down(1, high, std::span(b_out).subspan(start, 128));
+            both.up(0, std::span(a).subspan(start, 128), high);
+            both.down(0, high, std::span(a_out).subspan(start, 128));
+        }
+        EXPECT_EQ(a_out, a_alone);
     }
-    EXPECT_EQ(a_out, a_alone);
 }
 
 TEST(Oversampler, ResetStartsFromSilence) {
-    Oversampler oversampler;
-    oversampler.prepare(Factor::Four, 1, 256);
-    const std::vector<float> loud = sine(1024, 5000.0, 0.9);
-    (void)round_trip(oversampler, loud, 256);
-    oversampler.reset();
-    const std::vector<float> silence(1024, 0.0f);
-    const std::vector<float> output = round_trip(oversampler, silence, 256);
-    EXPECT_TRUE(std::all_of(output.begin(), output.end(), [](float s) { return s == 0.0f; }));
+    for (const Filter filter : {Filter::LinearPhase, Filter::LowLatency}) {
+        Oversampler oversampler;
+        oversampler.prepare(Factor::Four, 1, 256, filter);
+        const std::vector<float> loud = sine(1024, 5000.0, 0.9);
+        (void)round_trip(oversampler, loud, 256);
+        oversampler.reset();
+        const std::vector<float> silence(1024, 0.0f);
+        const std::vector<float> output = round_trip(oversampler, silence, 256);
+        EXPECT_TRUE(std::all_of(output.begin(), output.end(), [](float s) { return s == 0.0f; }));
+    }
 }
 
 TEST(Oversampler, PrepareRejectsAnEmptyBlock) {
