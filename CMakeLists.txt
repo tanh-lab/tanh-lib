@@ -293,6 +293,7 @@ if(TANH_BUILD_DSP)
         src/dsp/synth/SineProcessor.cpp
 
         src/dsp/sampler/SamplePlayer.cpp
+        src/dsp/sampler/VarispeedHead.cpp
 
         src/dsp/slicing/TransientSlicer.cpp
 

@@ -9,6 +9,8 @@
 #include "dsp/pitch/PitchBank.h"
 #include "dsp/sampler/LoopMarkers.h"
 #include "dsp/sampler/SamplePlayer.h"
+#include "dsp/sampler/VarispeedFollower.h"
+#include "dsp/sampler/VarispeedHead.h"
 #include "dsp/slicing/SliceMap.h"
 #include "dsp/slicing/SliceSteps.h"
 #include "dsp/slicing/TransientSlicer.h"
