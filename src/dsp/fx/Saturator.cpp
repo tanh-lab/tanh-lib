@@ -53,7 +53,8 @@ double antiderivative_step(double v, double tanh_bias, double& last_v, double& l
 
 }  // namespace
 
-SaturatorImpl::SaturatorImpl(utils::Oversampler::Factor factor) : m_factor(factor) {}
+SaturatorImpl::SaturatorImpl(utils::Oversampler::Factor factor, utils::Oversampler::Filter filter)
+    : m_factor(factor), m_filter(filter) {}
 
 SaturatorImpl::Curve SaturatorImpl::curve_at(float drive_db,
                                              float asymmetry) TANH_NONBLOCKING_FUNCTION {
@@ -89,7 +90,7 @@ void SaturatorImpl::prepare(const double& sample_rate,
     }
     m_sample_rate = sample_rate;
     m_max_block = samples_per_block;
-    m_oversampler.prepare(m_factor, num_channels, samples_per_block);
+    m_oversampler.prepare(m_factor, num_channels, samples_per_block, m_filter);
     m_oversampled.assign(samples_per_block * m_oversampler.factor(), 0.0f);
     m_dry.assign(samples_per_block, 0.0f);
     m_mix_step = static_cast<float>(1.0 / std::max(1.0, k_crossfade_ms * 1e-3 * sample_rate));

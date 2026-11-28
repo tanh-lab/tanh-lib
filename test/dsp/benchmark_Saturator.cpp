@@ -1,6 +1,6 @@
 // The saturator per block: the oversampling filters and one tanh per oversampled sample.
-// Arguments: the oversampling factor, the number of channels and ADAA (1 on, 0 off); 256-frame
-// blocks at 48 kHz.
+// Arguments: the oversampling factor, the number of channels, ADAA (1 on, 0 off) and the
+// filter (0 LinearPhase, 1 LowLatency); 256-frame blocks at 48 kHz.
 // Part of benchmark_dsp, whose main is in benchmark_Granular.cpp.
 
 #include <benchmark/benchmark.h>
@@ -23,8 +23,10 @@ constexpr size_t k_block = 256;
 /// Drive 12 dB, asymmetry 0.3, ADAA as constructed.
 class BenchSaturator : public thl::dsp::fx::SaturatorImpl {
 public:
-    BenchSaturator(thl::dsp::utils::Oversampler::Factor factor, bool antialiasing)
-        : SaturatorImpl(factor), m_antialiasing(antialiasing ? 1.0f : 0.0f) {}
+    BenchSaturator(thl::dsp::utils::Oversampler::Factor factor,
+                   thl::dsp::utils::Oversampler::Filter filter,
+                   bool antialiasing)
+        : SaturatorImpl(factor, filter), m_antialiasing(antialiasing ? 1.0f : 0.0f) {}
 
 protected:
     float get_parameter_float(Parameter parameter, uint32_t /*modulation_offset*/) override {
@@ -43,7 +45,9 @@ private:
 void BM_Saturator(benchmark::State& state) {
     const auto factor = static_cast<thl::dsp::utils::Oversampler::Factor>(state.range(0));
     const auto num_channels = static_cast<size_t>(state.range(1));
-    BenchSaturator saturator(factor, state.range(2) != 0);
+    const auto filter = state.range(3) == 0 ? thl::dsp::utils::Oversampler::Filter::LinearPhase
+                                            : thl::dsp::utils::Oversampler::Filter::LowLatency;
+    BenchSaturator saturator(factor, filter, state.range(2) != 0);
     saturator.prepare(k_sample_rate, k_block, num_channels);
 
     std::vector<std::vector<float>> data(num_channels, std::vector<float>(k_block));
@@ -67,9 +71,14 @@ void BM_Saturator(benchmark::State& state) {
 }  // namespace
 
 BENCHMARK(BM_Saturator)
-    ->Args({2, 1, 0})
-    ->Args({2, 1, 1})
-    ->Args({4, 1, 0})
-    ->Args({4, 1, 1})
-    ->Args({4, 2, 0})
-    ->Args({4, 2, 1});
+    ->Args({2, 1, 0, 0})
+    ->Args({2, 1, 1, 0})
+    ->Args({4, 1, 0, 0})
+    ->Args({4, 1, 1, 0})
+    ->Args({4, 2, 0, 0})
+    ->Args({4, 2, 1, 0})
+    ->Args({2, 1, 0, 1})
+    ->Args({2, 1, 1, 1})
+    ->Args({4, 1, 0, 1})
+    ->Args({4, 1, 1, 1})
+    ->Args({4, 2, 1, 1});

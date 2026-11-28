@@ -28,9 +28,11 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::fx {
  *   louder ones, compressing their peaks.
  *
  * Two kinds of anti-aliasing:
- * - Oversampling: the curve runs at 2x or 4x the sample rate (utils::Oversampler, chosen at
- *   construction), so harmonics up to the oversampled Nyquist frequency are filtered out
- *   instead of folding back.
+ * - Oversampling: the curve runs at 2x or 4x the sample rate (utils::Oversampler, factor and
+ *   filter chosen at construction), so harmonics up to the oversampled Nyquist frequency are
+ *   filtered out instead of folding back. Filter::LinearPhase (the default) delays by 48 frames
+ *   at 4x (39 at 2x); Filter::LowLatency, polyphase-allpass IIRs, by 5 (4 at 2x) at low
+ *   frequencies, more towards 20 kHz, and is not linear-phase.
  * - First-order antiderivative anti-aliasing (ADAA), at the oversampled rate, switched by the
  *   Antialiasing parameter: y[n] = (F(u[n]) - F(u[n-1])) / (u[n] - u[n-1]) c with
  *   F(u) = log cosh(u + b) - u tanh(b), the antiderivative of the curve in u = g x. It removes
@@ -43,13 +45,17 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::fx {
  *   signal, so it comes back without a transient.
  *
  * While the curve runs, the output lags the input by latency() frames, and latency_samples()
- * says so. Both are whole frames: the oversampler's round trip. With ADAA on the output lags
+ * says so. Both are whole frames: the oversampler's latency() (LinearPhase: its exact round
+ * trip; LowLatency: its group delay at 1 kHz of 48 kHz, rounded). With ADAA on the output lags
  * half an oversampled sample more (1/8 frame at 4x, 1/4 at 2x), which they leave out.
  *
  * Drive 0 is a bypass: process() leaves the samples bit for bit as they were and runs no
  * filter, and latency_samples() is 0 (max_latency_samples() is latency()). Leaving or entering
  * the bypass crossfades between the dry input and the curve's output over k_crossfade_ms. The
- * dry input is not delayed, so the crossfade combs briefly where it mixes the two.
+ * dry input is not delayed (the bypass it comes from is not), so the crossfade combs briefly
+ * where it mixes the two: for 10 ms, with notches from 500 Hz up (LinearPhase at 4x) or from
+ * about 5 kHz up (LowLatency at 4x). A dry signal delayed through the filters would match the
+ * curve's phase, but the switch from the bypass to it would step by the latency.
  *
  * A derived class gives the parameters through get_parameter_float(): Drive (dB, clamped to
  * [0, k_max_drive_db]), Asymmetry (clamped to [0, 1]) and Antialiasing (ADAA on above 0.5;
@@ -59,9 +65,10 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::fx {
  * are smoothed towards what was read (time constant k_smoothing_ms) and the curve ramps
  * linearly across the block, so a step does not click.
  *
- * process_with_dry() is BaseProcessor's: the curve's filters are linear-phase, so the dry
- * signal with the phase of process() is the input itself (undelayed, as BaseProcessor's
- * contract asks).
+ * process_with_dry() is BaseProcessor's and gives the input itself, undelayed. With
+ * LinearPhase that is the dry signal with the phase of process(), as BaseProcessor's contract
+ * asks. LowLatency's phase is not a delay plus nothing, so there the dry matches the phase
+ * only at low frequencies.
  *
  * Threads: prepare() allocates. process() and reset() are real-time safe and belong to the
  * audio thread. Denormals are left to the host's flush-to-zero.
@@ -77,7 +84,9 @@ public:
     /// ADAA's step |u[n] - u[n-1]| below which the curve is taken at the midpoint instead.
     static constexpr double k_adaa_min_step = 1e-6;
 
-    explicit SaturatorImpl(utils::Oversampler::Factor factor = utils::Oversampler::Factor::Four);
+    explicit SaturatorImpl(
+        utils::Oversampler::Factor factor = utils::Oversampler::Factor::Four,
+        utils::Oversampler::Filter filter = utils::Oversampler::Filter::LinearPhase);
 
     /// Allocates the state of @p num_channels channels for blocks of up to
     /// @p samples_per_block frames (longer blocks are processed in pieces), clears it and reads
@@ -97,8 +106,9 @@ public:
     void reset() TANH_NONBLOCKING_FUNCTION override;
 
     [[nodiscard]] utils::Oversampler::Factor factor() const { return m_factor; }
-    /// Frames by which the curve's output lags its input: the oversampler's round trip, 39 at
-    /// 2x and 48 at 4x (after prepare()).
+    [[nodiscard]] utils::Oversampler::Filter filter() const { return m_filter; }
+    /// Frames by which the curve's output lags its input: the oversampler's latency(), 48 at 4x
+    /// and 39 at 2x with LinearPhase, 5 and 4 with LowLatency (after prepare()).
     [[nodiscard]] size_t latency() const { return m_oversampler.latency(); }
     /// True while process() passes the samples through: Drive 0 and no crossfade under way.
     [[nodiscard]] bool is_bypassed() const { return !m_active; }
@@ -158,6 +168,7 @@ private:
                             float adaa_to) TANH_NONBLOCKING_FUNCTION;
 
     utils::Oversampler::Factor m_factor;
+    utils::Oversampler::Filter m_filter;
     double m_sample_rate = 48000.0;
     size_t m_max_block = 0;
     float m_target_drive_db = 0.0f;

@@ -200,8 +200,12 @@ TEST(DspAllocation, CountsAnAllocation) {
 }
 
 TEST(DspAllocation, SaturatorAllocatesNothingOncePrepared) {
-    for (const Oversampler::Factor factor : {Oversampler::Factor::Two, Oversampler::Factor::Four}) {
-        TestSaturator saturator(factor);
+    for (const auto [factor, filter] :
+         {std::pair{Oversampler::Factor::Two, Oversampler::Filter::LinearPhase},
+          std::pair{Oversampler::Factor::Four, Oversampler::Filter::LinearPhase},
+          std::pair{Oversampler::Factor::Two, Oversampler::Filter::LowLatency},
+          std::pair{Oversampler::Factor::Four, Oversampler::Filter::LowLatency}}) {
+        TestSaturator saturator(factor, filter);
         saturator.prepare(48000.0, 256, 2);
         std::vector<float> left = sine(4096, 440.0);
         std::vector<float> right = sine(4096, 3000.0);
@@ -217,20 +221,24 @@ TEST(DspAllocation, SaturatorAllocatesNothingOncePrepared) {
             }
             saturator.reset();
         });
-        EXPECT_EQ(count, 0u) << "factor " << static_cast<int>(factor);
+        EXPECT_EQ(count, 0u) << "factor " << static_cast<int>(factor) << ", filter "
+                             << static_cast<int>(filter);
     }
 }
 
 TEST(DspAllocation, OversamplerAllocatesNothingOncePrepared) {
-    Oversampler oversampler;
-    oversampler.prepare(Oversampler::Factor::Four, 1, 256);
-    const std::vector<float> input = sine(256, 1000.0);
-    std::vector<float> high(256 * 4);
-    std::vector<float> output(256);
-    const uint64_t count = allocations_of([&] {
-        oversampler.up(0, input, high);
-        oversampler.down(0, high, output);
-        oversampler.reset();
-    });
-    EXPECT_EQ(count, 0u);
+    for (const Oversampler::Filter filter :
+         {Oversampler::Filter::LinearPhase, Oversampler::Filter::LowLatency}) {
+        Oversampler oversampler;
+        oversampler.prepare(Oversampler::Factor::Four, 1, 256, filter);
+        const std::vector<float> input = sine(256, 1000.0);
+        std::vector<float> high(256 * 4);
+        std::vector<float> output(256);
+        const uint64_t count = allocations_of([&] {
+            oversampler.up(0, input, high);
+            oversampler.down(0, high, output);
+            oversampler.reset();
+        });
+        EXPECT_EQ(count, 0u) << "filter " << static_cast<int>(filter);
+    }
 }

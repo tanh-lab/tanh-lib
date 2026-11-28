@@ -22,6 +22,7 @@ using thl::core::BufferView;
 using thl::dsp::fft::RealFft;
 using thl::dsp::fx::SaturatorImpl;
 using Factor = thl::dsp::utils::Oversampler::Factor;
+using Filter = thl::dsp::utils::Oversampler::Filter;
 
 /// A saturator with plain settable parameters.
 class TestSaturator : public SaturatorImpl {
@@ -82,8 +83,9 @@ std::vector<float> render(TestSaturator& saturator, std::vector<float> input, si
 TestSaturator settled(float drive_db,
                       float asymmetry,
                       Factor factor = Factor::Four,
-                      bool antialiasing = true) {
-    TestSaturator saturator(factor);
+                      bool antialiasing = true,
+                      Filter filter = Filter::LinearPhase) {
+    TestSaturator saturator(factor, filter);
     saturator.set_drive_db(drive_db);
     saturator.set_asymmetry(asymmetry);
     saturator.set_antialiasing(antialiasing);
@@ -147,8 +149,9 @@ double worst_alias_db(double frequency,
                       float asymmetry,
                       double amplitude,
                       Factor factor,
-                      bool antialiasing) {
-    TestSaturator saturator = settled(drive_db, asymmetry, factor, antialiasing);
+                      bool antialiasing,
+                      Filter filter = Filter::LinearPhase) {
+    TestSaturator saturator = settled(drive_db, asymmetry, factor, antialiasing, filter);
     constexpr size_t k_size = 16384;
     const std::vector<float> output = render(saturator, sine(k_size + 4096, frequency, amplitude));
     RealFft fft;
@@ -418,6 +421,45 @@ TEST(Saturator, AliasesAgainstDriveFactorAndAntialiasing) {
     }
 }
 
+// The same table with the LowLatency (IIR) filters at 4x: their stopbands (112 and 103 dB)
+// leave the aliases to the curve as the FIRs do.
+TEST(Saturator, AliasesWithTheLowLatencyFilters) {
+    for (const double frequency : {9000.0, 15000.0}) {
+        for (const float drive_db : {6.0f, 12.0f, 20.0f, SaturatorImpl::k_max_drive_db}) {
+            const double off = worst_alias_db(frequency,
+                                              drive_db,
+                                              0.0f,
+                                              1.0,
+                                              Factor::Four,
+                                              false,
+                                              Filter::LowLatency);
+            const double on = worst_alias_db(frequency,
+                                             drive_db,
+                                             0.0f,
+                                             1.0,
+                                             Factor::Four,
+                                             true,
+                                             Filter::LowLatency);
+            const double linear_phase =
+                worst_alias_db(frequency, drive_db, 0.0f, 1.0, Factor::Four, true);
+            const std::string name = std::to_string(static_cast<int>(frequency)) + "Hz_drive_" +
+                                     std::to_string(static_cast<int>(drive_db));
+            RecordProperty("low_latency_alias_dB_" + name + "_adaa_off", std::to_string(off));
+            RecordProperty("low_latency_alias_dB_" + name + "_adaa_on", std::to_string(on));
+            // Below about -100 dBc what is left is the filters' own stopband, not the curve's
+            // aliases: compare only above it.
+            if (off > -100.0) {
+                EXPECT_LT(on, off + 1.0) << name;
+                EXPECT_NEAR(on, linear_phase, 3.0) << name;
+            }
+            if (drive_db == SaturatorImpl::k_max_drive_db) {
+                EXPECT_LT(on, -50.0) << name;
+                EXPECT_LT(on, off - 15.0) << name;
+            }
+        }
+    }
+}
+
 // A -12 dBFS 9 kHz sine at full drive: what stays of the aliases at a common level.
 TEST(Saturator, AliasesOfAQuieter9kHzSineAtFullDrive) {
     const float drive_db = SaturatorImpl::k_max_drive_db;
@@ -454,63 +496,69 @@ TEST(Saturator, AntialiasingAddsNoCancellationNoise) {
 // ADAA delays by half an oversampled sample; switching it crossfades the two, so the output
 // does not step.
 TEST(Saturator, SwitchingAntialiasingDoesNotStep) {
-    const std::vector<float> input = sine(48000, 200.0, 1.0);
-    float steady = 0.0f;
-    for (const bool antialiasing : {false, true}) {
+    for (const Filter filter : {Filter::LinearPhase, Filter::LowLatency}) {
+        const std::vector<float> input = sine(48000, 200.0, 1.0);
+        float steady = 0.0f;
+        for (const bool antialiasing : {false, true}) {
+            TestSaturator saturator =
+                settled(SaturatorImpl::k_max_drive_db, 0.3f, Factor::Four, antialiasing, filter);
+            steady = std::max(steady, largest_step(render(saturator, input), 4800));
+        }
         TestSaturator saturator =
-            settled(SaturatorImpl::k_max_drive_db, 0.3f, Factor::Four, antialiasing);
-        steady = std::max(steady, largest_step(render(saturator, input), 4800));
-    }
-    TestSaturator saturator = settled(SaturatorImpl::k_max_drive_db, 0.3f);
-    std::vector<float> output = input;
-    for (size_t start = 0; start < output.size(); start += 256) {
-        if (start == 9984 || start == 30208) { saturator.set_antialiasing(false); }
-        if (start == 19968 || start == 40192) { saturator.set_antialiasing(true); }
-        float* channel = output.data() + start;
-        saturator.process(BufferView(channel, std::min<size_t>(256, output.size() - start)));
-    }
-    EXPECT_LE(largest_step(output, 4800), 1.1f * steady);
+            settled(SaturatorImpl::k_max_drive_db, 0.3f, Factor::Four, true, filter);
+        std::vector<float> output = input;
+        for (size_t start = 0; start < output.size(); start += 256) {
+            if (start == 9984 || start == 30208) { saturator.set_antialiasing(false); }
+            if (start == 19968 || start == 40192) { saturator.set_antialiasing(true); }
+            float* channel = output.data() + start;
+            saturator.process(BufferView(channel, std::min<size_t>(256, output.size() - start)));
+        }
+        EXPECT_LE(largest_step(output, 4800), 1.1f * steady) << static_cast<int>(filter);
 
-    // Switched on, ADAA starts from the state it kept: the output is the one of a saturator
-    // that had it on all along (after the crossfade).
-    TestSaturator always = settled(SaturatorImpl::k_max_drive_db, 0.3f);
-    const std::vector<float> reference = render(always, input);
-    float worst = 0.0f;
-    for (size_t n = 40192 + 960; n < output.size(); ++n) {
-        worst = std::max(worst, std::abs(output[n] - reference[n]));
+        // Switched on, ADAA starts from the state it kept: the output is the one of a saturator
+        // that had it on all along (after the crossfade).
+        TestSaturator always =
+            settled(SaturatorImpl::k_max_drive_db, 0.3f, Factor::Four, true, filter);
+        const std::vector<float> reference = render(always, input);
+        float worst = 0.0f;
+        for (size_t n = 40192 + 960; n < output.size(); ++n) {
+            worst = std::max(worst, std::abs(output[n] - reference[n]));
+        }
+        EXPECT_LT(worst, 1e-4f) << static_cast<int>(filter);
     }
-    EXPECT_LT(worst, 1e-4f);
 }
 
 TEST(Saturator, ParameterStepsDoNotClick) {
-    const std::vector<float> input = sine(48000 * 3 / 2, 200.0, k_minus_12_dbfs);
+    for (const Filter filter : {Filter::LinearPhase, Filter::LowLatency}) {
+        const std::vector<float> input = sine(48000 * 3 / 2, 200.0, k_minus_12_dbfs);
 
-    // The largest sample-to-sample step of the output, settled, at each setting the run passes.
-    float steady = 0.0f;
-    for (const auto [drive_db, asymmetry] : {std::pair{0.0f, 0.0f},
-                                             std::pair{24.0f, 0.0f},
-                                             std::pair{24.0f, 1.0f},
-                                             std::pair{6.0f, 1.0f}}) {
-        TestSaturator saturator = settled(drive_db, asymmetry);
-        steady = std::max(steady, largest_step(render(saturator, input), 4800));
-    }
+        // The largest sample-to-sample step of the output, settled, at each setting the run passes.
+        float steady = 0.0f;
+        for (const auto [drive_db, asymmetry] : {std::pair{0.0f, 0.0f},
+                                                 std::pair{24.0f, 0.0f},
+                                                 std::pair{24.0f, 1.0f},
+                                                 std::pair{6.0f, 1.0f}}) {
+            TestSaturator saturator = settled(drive_db, asymmetry, Factor::Four, true, filter);
+            steady = std::max(steady, largest_step(render(saturator, input), 4800));
+        }
 
-    // Each step lands mid-period, at the steepest part of the sine.
-    TestSaturator saturator = settled(0.0f, 0.0f);
-    std::vector<float> output = input;
-    const auto block = [&](size_t start) {
-        float* channel = output.data() + start;
-        saturator.process(BufferView(channel, std::min<size_t>(256, output.size() - start)));
-    };
-    for (size_t start = 0; start < output.size(); start += 256) {
-        if (start == 12000) { saturator.set_drive_db(24.0f); }  // out of the bypass
-        if (start == 24000) { saturator.set_asymmetry(1.0f); }
-        if (start == 36000) { saturator.set_drive_db(6.0f); }
-        if (start == 48000) { saturator.set_drive_db(0.0f); }  // back into it
-        if (start == 60000) { saturator.set_drive_db(24.0f); }
-        block(start);
+        // Each step lands mid-period, at the steepest part of the sine.
+        TestSaturator saturator = settled(0.0f, 0.0f, Factor::Four, true, filter);
+        std::vector<float> output = input;
+        const auto block = [&](size_t start) {
+            float* channel = output.data() + start;
+            saturator.process(BufferView(channel, std::min<size_t>(256, output.size() - start)));
+        };
+        for (size_t start = 0; start < output.size(); start += 256) {
+            if (start == 12000) { saturator.set_drive_db(24.0f); }  // out of the bypass
+            if (start == 24000) { saturator.set_asymmetry(1.0f); }
+            if (start == 36000) { saturator.set_drive_db(6.0f); }
+            if (start == 48000) { saturator.set_drive_db(0.0f); }  // back into it
+            if (start == 60000) { saturator.set_drive_db(24.0f); }
+            block(start);
+        }
+        EXPECT_LE(largest_step(output), 1.1f * steady) << static_cast<int>(filter);
     }
-    EXPECT_LE(largest_step(output), 1.1f * steady);
 }
 
 TEST(Saturator, ChannelsAreIndependentAndExtraOnesPass) {
@@ -587,20 +635,50 @@ TEST(Saturator, ParametersAreClamped) {
 }
 
 TEST(Saturator, LatencyIsReportedWhileTheCurveRuns) {
-    for (const Factor factor : {Factor::Two, Factor::Four}) {
-        TestSaturator saturator(factor);
-        saturator.prepare(k_rate, 256, 1);
-        const auto latency = static_cast<uint32_t>(saturator.latency());
-        EXPECT_EQ(latency, factor == Factor::Two ? 39u : 48u);
-        EXPECT_EQ(saturator.max_latency_samples(), latency);
-        EXPECT_EQ(saturator.latency_samples(), 0u);  // drive 0: the bypass
-        saturator.set_drive_db(6.0f);
-        (void)render(saturator, noise(256, 0.5f));
-        EXPECT_EQ(saturator.latency_samples(), latency);
-        saturator.set_drive_db(0.0f);
-        (void)render(saturator, noise(1024, 0.5f));  // past the crossfade
-        EXPECT_EQ(saturator.latency_samples(), 0u);
+    for (const Filter filter : {Filter::LinearPhase, Filter::LowLatency}) {
+        for (const Factor factor : {Factor::Two, Factor::Four}) {
+            TestSaturator saturator(factor, filter);
+            EXPECT_EQ(saturator.filter(), filter);
+            saturator.prepare(k_rate, 256, 1);
+            const auto latency = static_cast<uint32_t>(saturator.latency());
+            if (filter == Filter::LinearPhase) {
+                EXPECT_EQ(latency, factor == Factor::Two ? 39u : 48u);
+            } else {
+                EXPECT_EQ(latency, factor == Factor::Two ? 4u : 5u);
+            }
+            EXPECT_EQ(saturator.max_latency_samples(), latency);
+            EXPECT_EQ(saturator.latency_samples(), 0u);  // drive 0: the bypass
+            saturator.set_drive_db(6.0f);
+            (void)render(saturator, noise(256, 0.5f));
+            EXPECT_EQ(saturator.latency_samples(), latency);
+            saturator.set_drive_db(0.0f);
+            (void)render(saturator, noise(1024, 0.5f));  // past the crossfade
+            EXPECT_EQ(saturator.latency_samples(), 0u);
+        }
     }
+}
+
+// LowLatency's output lags a quiet, band-limited input by latency() frames at its lowest
+// component and a little more at its highest: the correlation peaks within a frame of it.
+TEST(Saturator, LowLatencyOutputLagsByAboutTheLatency) {
+    std::vector<float> input = sine(9600, 300.0, 0.004);
+    const std::vector<float> mid = sine(9600, 1000.0, 0.003);
+    for (size_t n = 0; n < input.size(); ++n) { input[n] += mid[n]; }
+    TestSaturator saturator = settled(1.0f, 0.0f, Factor::Four, false, Filter::LowLatency);
+    const std::vector<float> output = render(saturator, input);
+    size_t best_lag = 0;
+    double best = -1e30;
+    for (size_t lag = 0; lag < 20; ++lag) {
+        double ab = 0.0;
+        for (size_t n = 2000; n < input.size(); ++n) {
+            ab += static_cast<double>(output[n]) * input[n - lag];
+        }
+        if (ab > best) {
+            best = ab;
+            best_lag = lag;
+        }
+    }
+    EXPECT_LE(std::abs(static_cast<int>(best_lag) - static_cast<int>(saturator.latency())), 1);
 }
 
 TEST(Saturator, PrepareRejectsBadArguments) {
@@ -630,18 +708,20 @@ float rt_block(TestSaturator& saturator,
 // Under -DTANH_WITH_RTSAN=ON this aborts on any allocation or lock in the audio path, through
 // the bypass, both crossfades, the ramps and switching ADAA.
 TEST(Saturator, AudioPathIsRealtimeSafe) {
-    TestSaturator saturator;
-    saturator.prepare(k_rate, 256, 2);
-    std::vector<float> left = noise(256, 0.5f, 1);
-    std::vector<float> right = noise(256, 0.5f, 2);
-    std::array<float*, 2> channels{left.data(), right.data()};
-    float acc = 0.0f;
-    for (size_t block = 0; block < 200; ++block) {
-        const float drive_db = (block / 50) % 2 == 1 ? 18.0f : 0.0f;
-        const float asymmetry = block > 100 ? 1.0f : 0.0f;
-        const bool antialiasing = (block / 25) % 2 == 0;
-        acc +=
-            std::abs(rt_block(saturator, channels.data(), 256, drive_db, asymmetry, antialiasing));
+    for (const Filter filter : {Filter::LinearPhase, Filter::LowLatency}) {
+        TestSaturator saturator(Factor::Four, filter);
+        saturator.prepare(k_rate, 256, 2);
+        std::vector<float> left = noise(256, 0.5f, 1);
+        std::vector<float> right = noise(256, 0.5f, 2);
+        std::array<float*, 2> channels{left.data(), right.data()};
+        float acc = 0.0f;
+        for (size_t block = 0; block < 200; ++block) {
+            const float drive_db = (block / 50) % 2 == 1 ? 18.0f : 0.0f;
+            const float asymmetry = block > 100 ? 1.0f : 0.0f;
+            const bool antialiasing = (block / 25) % 2 == 0;
+            acc += std::abs(
+                rt_block(saturator, channels.data(), 256, drive_db, asymmetry, antialiasing));
+        }
+        EXPECT_GT(acc, 0.0f);
     }
-    EXPECT_GT(acc, 0.0f);
 }
