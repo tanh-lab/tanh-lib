@@ -2,9 +2,9 @@
 
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/core/Exports.h>
-#include <tanh/osc/Dispatcher.h>
 #include <tanh/osc/Endpoint.h>
 #include <tanh/osc/Message.h>
+#include <tanh/osc/Router.h>
 #include <tanh/osc/Udp.h>
 #include <tanh/state/Parameter.h>
 #include <tanh/state/ParameterListener.h>
@@ -46,7 +46,7 @@ namespace thl::inline THL_ABI_NAMESPACE::osc {
 /// Reasons: `unknown path`, `read-only`, `missing value`, `wrong type`, `out of range`,
 /// `missing path` (a `get` without one), `too many subscribers` (more than
 /// k_max_subscribers), or what an exception thrown while writing said. An address below the
-/// prefix that is no parameter is not answered when another handler of the dispatcher
+/// prefix that is no parameter is not answered when another handler of the router
 /// matches it, so an application adds its own commands there (`/param/save`). `value` and
 /// `error` are never answered, so two bridges cannot answer each other forever; `get`,
 /// `dump`, `subscribe` and `unsubscribe` are commands and not parameter names.
@@ -57,8 +57,8 @@ namespace thl::inline THL_ABI_NAMESPACE::osc {
 /// thread's way) notifies nobody, so the bridge never sends from the audio thread. Replies
 /// go out through the UdpSender, from its own port, to the endpoint the request came from.
 ///
-/// Lifetime: the State, the sender and the dispatcher must outlive the bridge, and the bridge
-/// must outlive every dispatch() through a dispatcher it is attached to. Destroy it only after
+/// Lifetime: the State, the sender and the router must outlive the bridge, and the bridge
+/// must outlive every dispatch() through a router it is attached to. Destroy it only after
 /// the receiver that dispatches to it has stopped and while no other thread writes to the
 /// State: StateGroup::remove_listener() does not wait for a notification that is running on
 /// another thread, which could otherwise still call into the destroyed bridge.
@@ -83,8 +83,8 @@ public:
     /// can still be read. Setup time: not while requests are dispatched.
     void set_read_only(std::function<bool(std::string_view path)> is_read_only);
 
-    /// Registers `<prefix>//*`, every address below the prefix, on @p dispatcher.
-    void attach(Dispatcher& dispatcher);
+    /// Registers `<prefix>//*`, every address below the prefix, on @p router.
+    void attach(Router& router);
 
     /// How many endpoints are subscribed.
     [[nodiscard]] size_t subscriber_count() const;
@@ -92,11 +92,11 @@ public:
 private:
     void on_parameter_changed(const Parameter& parameter) override;
 
-    void handle(const MessageView& message, const Endpoint& from, const Dispatcher& dispatcher);
+    void handle(const MessageView& message, const Endpoint& from, const Router& router);
     void handle_set(const MessageView& message,
                     std::string_view command,
                     const Endpoint& from,
-                    const Dispatcher& dispatcher);
+                    const Router& router);
     void handle_get(const MessageView& message, const Endpoint& from);
     void handle_dump(const Endpoint& from);
     void handle_subscribe(const Endpoint& from, bool subscribe);

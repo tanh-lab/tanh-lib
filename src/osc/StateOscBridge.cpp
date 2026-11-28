@@ -1,7 +1,7 @@
 #include <tanh/core/AbiNamespace.h>
-#include <tanh/osc/Dispatcher.h>
 #include <tanh/osc/Endpoint.h>
 #include <tanh/osc/Message.h>
+#include <tanh/osc/Router.h>
 #include <tanh/osc/StateOscBridge.h>
 #include <tanh/osc/Udp.h>
 #include <tanh/parameters/ParameterDefinitions.h>
@@ -125,12 +125,12 @@ void StateOscBridge::set_read_only(std::function<bool(std::string_view path)> is
     m_is_read_only = std::move(is_read_only);
 }
 
-void StateOscBridge::attach(Dispatcher& dispatcher) {
-    const Dispatcher* const attached = &dispatcher;
-    dispatcher.add(m_prefix + "//*",
-                   [this, attached](const MessageView& message, const Endpoint& from) {
-                       handle(message, from, *attached);
-                   });
+void StateOscBridge::attach(Router& router) {
+    const Router* const attached = &router;
+    router.add(m_prefix + "//*",
+               [this, attached](const MessageView& message, const Endpoint& from) {
+                   handle(message, from, *attached);
+               });
 }
 
 size_t StateOscBridge::subscriber_count() const {
@@ -140,7 +140,7 @@ size_t StateOscBridge::subscriber_count() const {
 
 void StateOscBridge::handle(const MessageView& message,
                             const Endpoint& from,
-                            const Dispatcher& dispatcher) {
+                            const Router& router) {
     m_state.ensure_thread_registered();
 
     // The pattern <prefix>//* matches only addresses with at least one part below the prefix.
@@ -159,19 +159,19 @@ void StateOscBridge::handle(const MessageView& message,
     } else if (command == "unsubscribe") {
         handle_subscribe(from, false);
     } else {
-        handle_set(message, command, from, dispatcher);
+        handle_set(message, command, from, router);
     }
 }
 
 void StateOscBridge::handle_set(const MessageView& message,
                                 std::string_view command,
                                 const Endpoint& from,
-                                const Dispatcher& dispatcher) {
+                                const Router& router) {
     const std::string path = to_state_path(command);
     const ParameterRecord* const record = m_state.find_record(path);
     if (record == nullptr) {
         // Another handler serves this address: an application command such as /param/save.
-        if (dispatcher.match_count(message.address()) > 1) { return; }
+        if (router.match_count(message.address()) > 1) { return; }
         send_error(from, path, k_unknown_path);
         return;
     }

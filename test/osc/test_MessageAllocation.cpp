@@ -5,9 +5,9 @@
 // these operators themselves (see CMakeLists.txt).
 
 #include <gtest/gtest.h>
-#include <tanh/osc/Dispatcher.h>
 #include <tanh/osc/Endpoint.h>
 #include <tanh/osc/Message.h>
+#include <tanh/osc/Router.h>
 
 #include <algorithm>
 #include <array>
@@ -256,12 +256,11 @@ TEST(OscAllocation, BuildingAllocatesNothing) {
 }
 
 TEST(OscAllocation, MatchingAndDispatchingAllocateNothing) {
-    Dispatcher dispatcher;
+    Router router;
     int calls = 0;
-    dispatcher.add("/param//*",
-                   [&calls](const MessageView& /*m*/, const Endpoint& /*f*/) { ++calls; });
-    dispatcher.add("/{crank,logic}/[a-z]*",
-                   [&calls](const MessageView& /*m*/, const Endpoint& /*f*/) { ++calls; });
+    router.add("/param//*", [&calls](const MessageView& /*m*/, const Endpoint& /*f*/) { ++calls; });
+    router.add("/{crank,logic}/[a-z]*",
+               [&calls](const MessageView& /*m*/, const Endpoint& /*f*/) { ++calls; });
     const std::vector<std::byte> bytes = a_message();
 
     bool matched = false;
@@ -269,8 +268,8 @@ TEST(OscAllocation, MatchingAndDispatchingAllocateNothing) {
     bool well_formed = false;
     const uint64_t count = allocations_of([&] {
         matched = pattern_matches("/param/*/normal_?pm", "/param/crank/normal_rpm");
-        matching = dispatcher.match_count("/param/crank/normal_rpm");
-        well_formed = dispatcher.dispatch(bytes, Endpoint::ipv4(127, 0, 0, 1, 9000));
+        matching = router.match_count("/param/crank/normal_rpm");
+        well_formed = router.dispatch(bytes, Endpoint::ipv4(127, 0, 0, 1, 9000));
     });
     EXPECT_EQ(count, 0u);
     EXPECT_TRUE(matched);

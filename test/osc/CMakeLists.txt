@@ -6,7 +6,7 @@ add_executable(${PROJECT_NAME})
 target_sources(${PROJECT_NAME} PRIVATE
 	test_Message.cpp
 	test_Pattern.cpp
-	test_Dispatcher.cpp
+	test_Router.cpp
 )
 
 # The transport and the State bridge, where they are built (not under Emscripten).

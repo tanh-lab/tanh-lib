@@ -1,11 +1,11 @@
 # OSC
 
 `tanh::Osc` (`include/tanh/osc/`, namespace `thl::osc`) speaks Open Sound Control 1.0 over
-UDP: a codec, address-pattern matching, a dispatcher, a UDP receiver and sender, and a bridge
+UDP: a codec, address-pattern matching, a router, a UDP receiver and sender, and a bridge
 that makes the parameters of a `thl::State` settable and readable from any OSC controller
 (TouchOSC, Open Stage Control, a script). It is off by default (`TANH_BUILD_OSC`), depends on
 Core, and links State when State is built. The transport is POSIX sockets on Linux, macOS,
-iOS and Android and Winsock on Windows; under Emscripten only the codec and the dispatcher
+iOS and Android and Winsock on Windows; under Emscripten only the codec and the router
 are built.
 
 OSC is implemented here rather than through liblo: parsing allocates nothing, no thread runs
@@ -49,7 +49,7 @@ const auto packet = thl::osc::MessageBuilder(buffer)
 if (packet) { sender.send(to, *packet); }  // nullopt: it did not fit
 ```
 
-## Address patterns and dispatch
+## Address patterns and the router
 
 `pattern_matches(pattern, address)` implements the matching of OSC 1.0: `?` matches one
 character, `*` any sequence, `[a-z]` and `[!abc]` one character of a class, `{foo,bar}` one of
@@ -57,13 +57,19 @@ the strings. None of them matches `/`, so a pattern matches part by part. In add
 (from OSC 1.1) matches any number of parts: `/param//*` matches `/param/gain` and
 `/param/eq/band0/q`.
 
-`Dispatcher` holds handlers under such patterns and hands every message of a packet to every
+`Router` holds handlers under such patterns and hands every message of a packet to every
 handler whose pattern matches its address, on the calling thread. Handlers are added during
 setup; `dispatch()` allocates nothing itself.
 
+It is not core's `thl::Dispatcher`. That one finds listeners by an exact event name, hands
+them a string payload, takes its event and payload as `std::string` (so a caller with an
+address inside a packet allocates for every call), and holds a mutex while its listeners run.
+OSC needs address-pattern matching, typed messages that arrive with the sender's endpoint, and
+a receive path that allocates nothing.
+
 ```cpp
-thl::osc::Dispatcher dispatcher;
-dispatcher.add("/status", [&](const thl::osc::MessageView&, const thl::osc::Endpoint& from) {
+thl::osc::Router router;
+router.add("/status", [&](const thl::osc::MessageView&, const thl::osc::Endpoint& from) {
     reply_status(from);
 });
 ```
@@ -80,7 +86,7 @@ several threads.
 thl::osc::UdpReceiver receiver(9000);  // every IPv4 interface; "::" for IPv6 too
 thl::osc::UdpSender sender;
 receiver.start([&](std::span<const std::byte> packet, const thl::osc::Endpoint& from) {
-    dispatcher.dispatch(packet, from);
+    router.dispatch(packet, from);
 });
 ```
 
@@ -111,13 +117,13 @@ parameter's own type (`d`, `f`, `i`, `T`/`F`, `s`).
 ```cpp
 thl::osc::StateOscBridge bridge(state, sender);  // prefix "/param"
 bridge.set_read_only([](std::string_view path) { return is_startup_parameter(path); });
-bridge.attach(dispatcher);
-dispatcher.add("/param/save", [&](const auto&, const auto&) { save(state); });
+bridge.attach(router);
+router.add("/param/save", [&](const auto&, const auto&) { save(state); });
 ```
 
 Read-only paths are refused with `read-only` and can still be read. An address below the
 prefix that is no parameter is answered with `unknown path` unless another handler of the
-dispatcher matches it, so an application puts its own commands there, as `/param/save` above.
+router matches it, so an application puts its own commands there, as `/param/save` above.
 The reply addresses `value` and `error` are never answered, so two bridges cannot keep
 answering each other.
 
@@ -125,6 +131,6 @@ Threads: requests are handled on the dispatching thread, the receiver's, which t
 registers with the State before it reads. Subscribers are told from the thread that changed
 the value, through a State listener. The audio thread writes through `ParameterHandle::store()`,
 which notifies nobody, so the bridge never sends from it. The State and the sender must
-outlive the bridge, and the bridge every dispatch through a dispatcher it is attached to.
+outlive the bridge, and the bridge every dispatch through a router it is attached to.
 Destroy the bridge only after the receiver has stopped and while no other thread writes to the
 State: removing a State listener does not wait for a notification running on another thread.

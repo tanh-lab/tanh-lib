@@ -923,7 +923,7 @@ if(TANH_BUILD_OSC)
     add_library(${PROJECT_NAME}_osc
         src/osc/Message.cpp
         src/osc/Pattern.cpp
-        src/osc/Dispatcher.cpp
+        src/osc/Router.cpp
     )
 
     if(NOT TANH_OPERATING_SYSTEM STREQUAL "Emscripten")

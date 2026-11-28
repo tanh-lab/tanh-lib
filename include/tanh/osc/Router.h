@@ -22,15 +22,17 @@ namespace thl::inline THL_ABI_NAMESPACE::osc {
 /// dispatch(). Handlers are added during setup: add() must not run concurrently with
 /// dispatch(); dispatch() itself is const and may run on several threads.
 ///
+/// Not core's thl::Dispatcher, which matches exact event names, carries strings and locks while
+/// its listeners run: a Router matches address patterns, hands over typed messages with the
+/// sender's endpoint, and receives without allocating (see docs/sphinx/osc.md).
+///
 /// ```cpp
-/// thl::osc::Dispatcher dispatcher;
-/// dispatcher.add("/status", [&](const thl::osc::MessageView& message, const thl::osc::Endpoint&
-/// from) {
-///     reply_status(from);
-/// });
-/// receiver.start([&](auto packet, const auto& from) { dispatcher.dispatch(packet, from); });
+/// using namespace thl::osc;
+/// Router router;
+/// router.add("/status", [&](const MessageView&, const Endpoint& from) { reply_status(from); });
+/// receiver.start([&](auto packet, const auto& from) { router.dispatch(packet, from); });
 /// ```
-class TANH_API Dispatcher {
+class TANH_API Router {
 public:
     using Handler = std::function<void(const MessageView& message, const Endpoint& from)>;
 

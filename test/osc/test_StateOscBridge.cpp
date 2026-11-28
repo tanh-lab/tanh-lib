@@ -3,9 +3,9 @@
 // client; one test sends its request through a UdpReceiver, as an application does.
 
 #include <gtest/gtest.h>
-#include <tanh/osc/Dispatcher.h>
 #include <tanh/osc/Endpoint.h>
 #include <tanh/osc/Message.h>
+#include <tanh/osc/Router.h>
 #include <tanh/osc/StateOscBridge.h>
 #include <tanh/osc/Udp.h>
 #include <tanh/parameters/ParameterDefinitions.h>
@@ -70,16 +70,14 @@ protected:
         m_state.create("audio.device", std::string("Scarlett"));
 
         m_bridge.set_read_only([](std::string_view path) { return path.starts_with("audio."); });
-        m_bridge.attach(m_dispatcher);
+        m_bridge.attach(m_router);
         m_client.start(m_inbox.handler());
     }
 
     [[nodiscard]] Endpoint client() const { return Endpoint::ipv4(127, 0, 0, 1, m_client.port()); }
 
     /// Dispatches one message as if @p client() had sent it.
-    void request(const Build& build_message) {
-        m_dispatcher.dispatch(build(build_message), client());
-    }
+    void request(const Build& build_message) { m_router.dispatch(build(build_message), client()); }
 
     void set(std::string_view address, const Build& add_value) {
         request([&](MessageBuilder& builder) {
@@ -121,12 +119,12 @@ protected:
     }
 
     // Declaration order is destruction order backwards: the inbox outlives the client that
-    // writes into it, the State and the sender outlive the bridge, the bridge the dispatcher.
+    // writes into it, the State and the sender outlive the bridge, the bridge the router.
     Inbox m_inbox;
     State m_state;
     UdpSender m_sender;
     StateOscBridge m_bridge{m_state, m_sender};
-    Dispatcher m_dispatcher;
+    Router m_router;
     UdpReceiver m_client{0, "127.0.0.1"};
 };
 
@@ -323,8 +321,8 @@ TEST_F(StateOscBridgeTest, AnswersAnUnknownPath) {
 
 TEST_F(StateOscBridgeTest, LeavesAnApplicationsCommandToItsHandler) {
     int saves = 0;
-    m_dispatcher.add("/param/save",
-                     [&](const MessageView& /*message*/, const Endpoint& /*from*/) { ++saves; });
+    m_router.add("/param/save",
+                 [&](const MessageView& /*message*/, const Endpoint& /*from*/) { ++saves; });
     request([](MessageBuilder& b) { b.address("/param/save"); });
     EXPECT_EQ(saves, 1);
     EXPECT_TRUE(m_inbox.stays_empty());
@@ -410,8 +408,8 @@ TEST_F(StateOscBridgeTest, RefusesSubscribersBeyondTheLimit) {
     const auto subscribe = [](MessageBuilder& b) { b.address("/param/subscribe"); };
     for (size_t i = 0; i < StateOscBridge::k_max_subscribers; ++i) {
         // Ports nobody listens on: subscribed, never told anything here.
-        m_dispatcher.dispatch(build(subscribe),
-                              Endpoint::ipv4(127, 0, 0, 1, static_cast<uint16_t>(40000 + i)));
+        m_router.dispatch(build(subscribe),
+                          Endpoint::ipv4(127, 0, 0, 1, static_cast<uint16_t>(40000 + i)));
     }
     EXPECT_EQ(m_bridge.subscriber_count(), StateOscBridge::k_max_subscribers);
     request(subscribe);
@@ -442,29 +440,27 @@ TEST_F(StateOscBridgeTest, AppliesEveryMessageOfABundle) {
         }
         packet.insert(packet.end(), element->begin(), element->end());
     }
-    EXPECT_TRUE(m_dispatcher.dispatch(packet, client()));
+    EXPECT_TRUE(m_router.dispatch(packet, client()));
     EXPECT_DOUBLE_EQ(m_state.get<double>("crank.normal_rpm"), 60.0);
     EXPECT_TRUE(m_state.get<bool>("crank.invert"));
 }
 
 TEST_F(StateOscBridgeTest, ServesItsOwnPrefix) {
     StateOscBridge other(m_state, m_sender, "/p");
-    Dispatcher dispatcher;
-    other.attach(dispatcher);
-    dispatcher.dispatch(
-        build([](MessageBuilder& b) { b.address("/p/crank/normal_rpm").add(50.0); }),
-        client());
+    Router router;
+    other.attach(router);
+    router.dispatch(build([](MessageBuilder& b) { b.address("/p/crank/normal_rpm").add(50.0); }),
+                    client());
     EXPECT_DOUBLE_EQ(m_state.get<double>("crank.normal_rpm"), 50.0);
 
-    dispatcher.dispatch(
-        build([](MessageBuilder& b) { b.address("/p/get").add("crank.normal_rpm"); }),
-        client());
+    router.dispatch(build([](MessageBuilder& b) { b.address("/p/get").add("crank.normal_rpm"); }),
+                    client());
     const auto packet = reply();
     ASSERT_TRUE(packet.has_value());
     EXPECT_EQ(MessageView::parse(*packet)->address(), "/p/value");
 
     // Not below its prefix: not its business.
-    dispatcher.dispatch(
+    router.dispatch(
         build([](MessageBuilder& b) { b.address("/param/crank/normal_rpm").add(70.0); }),
         client());
     EXPECT_DOUBLE_EQ(m_state.get<double>("crank.normal_rpm"), 50.0);
@@ -474,7 +470,7 @@ TEST_F(StateOscBridgeTest, ServesItsOwnPrefix) {
 TEST_F(StateOscBridgeTest, HandlesRequestsOnTheReceiverThread) {
     UdpReceiver server(0, "127.0.0.1");
     server.start([this](std::span<const std::byte> packet, const Endpoint& from) {
-        m_dispatcher.dispatch(packet, from);
+        m_router.dispatch(packet, from);
     });
     UdpSender client_sender;
     ASSERT_TRUE(client_sender.send(

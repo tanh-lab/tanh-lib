@@ -230,7 +230,7 @@ Osc
 rather than through liblo: :cpp:class:`thl::osc::MessageView` parses a message without
 allocating, :cpp:func:`thl::osc::for_each_message` walks bundles,
 :cpp:class:`thl::osc::MessageBuilder` writes into a caller's buffer,
-:cpp:func:`thl::osc::pattern_matches` and :cpp:class:`thl::osc::Dispatcher` route by
+:cpp:func:`thl::osc::pattern_matches` and :cpp:class:`thl::osc::Router` route by
 address pattern, and :cpp:class:`thl::osc::UdpReceiver` / :cpp:class:`thl::osc::UdpSender`
 carry it over UDP (POSIX sockets, Winsock on Windows; not built under Emscripten).
 :cpp:class:`thl::osc::StateOscBridge` maps State paths onto addresses

@@ -35,8 +35,8 @@
 #include <tanh/midi/Midi1Converter.h>
 #endif
 #ifdef TANH_OSC_ENABLED
-#include <tanh/osc/Dispatcher.h>
 #include <tanh/osc/Message.h>
+#include <tanh/osc/Router.h>
 #if !defined(THL_PLATFORM_EMSCRIPTEN)
 #include <tanh/osc/Udp.h>
 #ifdef TANH_STATE_ENABLED
@@ -118,11 +118,11 @@ extern "C" TANH_EXPORTS_MODULE_API std::size_t tanh_exports_entry() {
 #if defined(TANH_OSC_ENABLED) && !defined(THL_PLATFORM_EMSCRIPTEN)
     if (references[0] == nullptr) {
         thl::osc::UdpSender sender;
-        thl::osc::Dispatcher dispatcher;
+        thl::osc::Router router;
 #ifdef TANH_STATE_ENABLED
         thl::State state;
         thl::osc::StateOscBridge bridge(state, sender);
-        bridge.attach(dispatcher);
+        bridge.attach(router);
 #endif
     }
 #endif

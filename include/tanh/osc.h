@@ -1,8 +1,8 @@
 #pragma once
 
-#include "osc/Dispatcher.h"
 #include "osc/Endpoint.h"
 #include "osc/Message.h"
+#include "osc/Router.h"
 
 // The transport, and with it the State bridge, is not built for Emscripten.
 #if !defined(THL_PLATFORM_EMSCRIPTEN)

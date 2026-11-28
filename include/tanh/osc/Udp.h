@@ -35,7 +35,7 @@ TANH_API std::string to_string(const Endpoint& endpoint);
 /// ```cpp
 /// thl::osc::UdpReceiver receiver(9000);  // all interfaces
 /// receiver.start([&](std::span<const std::byte> packet, const thl::osc::Endpoint& from) {
-///     dispatcher.dispatch(packet, from);
+///     router.dispatch(packet, from);
 /// });
 /// ```
 class TANH_API UdpReceiver {
