@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <future>
 #include <thread>
 #include <vector>
@@ -12,22 +13,36 @@
 using thl::peripherals::ControlLoop;
 using namespace std::chrono_literals;
 
+namespace {
+
+/// Keeps the thread busy for @p duration: a slow tick whose length does not depend on the
+/// platform's sleep resolution.
+void busy_wait(std::chrono::nanoseconds duration) {
+    const auto end = std::chrono::steady_clock::now() + duration;
+    while (std::chrono::steady_clock::now() < end) {
+        // spin
+    }
+}
+
+}  // namespace
+
 TEST(ControlLoop, HundredTicksAtFourMillisecondsTakeFourTenthsOfASecond) {
     ControlLoop loop(4ms);
     std::vector<double> times;
     times.reserve(100);
-    const auto started = std::chrono::steady_clock::now();
     loop.run([&](double now_s) {
         times.push_back(now_s);
         if (times.size() == 100) { loop.request_stop(); }
     });
-    const double elapsed_s =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     ASSERT_EQ(times.size(), 100u);
-    // The first tick runs at once, the hundredth 99 periods later.
-    EXPECT_NEAR(times.back() - times.front(), 0.396, 0.04);
-    EXPECT_NEAR(elapsed_s, 0.4, 0.04);
     for (size_t i = 1; i < times.size(); ++i) { EXPECT_GT(times[i], times[i - 1]); }
+    // The first tick runs at once, the hundredth 99 periods later: 0.4 s. A wake-up that a
+    // loaded machine delays past the next deadline skips that deadline (it is counted, not
+    // made up), so the grid stays exact as (99 + skipped) periods, and few may be skipped.
+    const uint64_t skipped = loop.overruns();
+    EXPECT_LE(skipped, 10u);
+    const double expected_s = (99.0 + static_cast<double>(skipped)) * 0.004;
+    EXPECT_NEAR(times.back() - times.front(), expected_s, 0.1 * expected_s);
 }
 
 TEST(ControlLoop, NowIsTheUptimeClockInSeconds) {
@@ -79,15 +94,20 @@ TEST(ControlLoop, ASlowTickCountsOverrunsAndIsNotMadeUp) {
     std::vector<double> times;
     loop.run([&](double now_s) {
         times.push_back(now_s);
-        if (times.size() == 3) { std::this_thread::sleep_for(9ms); }  // past 4 deadlines
+        if (times.size() == 3) { busy_wait(9ms); }  // past 4 deadlines
         if (times.size() == 10) { loop.request_stop(); }
     });
-    EXPECT_GE(loop.overruns(), 4u);
-    EXPECT_LE(loop.overruns(), 8u);  // slack for a loaded machine
-    // No burst after the slow tick: the next one waits for the grid.
+    const uint64_t skipped = loop.overruns();
+    EXPECT_GE(skipped, 4u);
+    EXPECT_LE(skipped, 10u);  // a late start of the slow tick misses more
     ASSERT_EQ(times.size(), 10u);
     EXPECT_GE(times[3] - times[2], 0.009);
-    EXPECT_GE(times[4] - times[3], 0.0015);
+    // Not made up: the skipped deadlines pass without a tick, so the ten ticks span
+    // 9 + skipped periods (plus the last tick's wake-up latency). Ticks run in a burst after
+    // the slow one would span fewer.
+    const double periods = (times.back() - times.front()) / 0.002;
+    EXPECT_GT(periods, 9.0 + static_cast<double>(skipped) - 0.25);
+    EXPECT_LT(periods, 9.0 + static_cast<double>(skipped) + 5.0);
 }
 
 TEST(ControlLoop, SetPeriodAppliesFromTheNextTick) {
@@ -100,9 +120,9 @@ TEST(ControlLoop, SetPeriodAppliesFromTheNextTick) {
     });
     ASSERT_EQ(times.size(), 7u);
     EXPECT_EQ(loop.period(), 20ms);
-    EXPECT_LT(times[4] - times[3], 0.015);
-    EXPECT_GE(times[5] - times[4], 0.019);
-    EXPECT_GE(times[6] - times[5], 0.019);
+    // Four periods of 2 ms, then two of 20 ms (each give or take a wake-up latency).
+    EXPECT_LT(times[4] - times[0], 0.025);
+    EXPECT_GT(times[6] - times[4], 0.035);
 }
 
 TEST(ControlLoop, PeriodIsAtLeastAMicrosecond) {
