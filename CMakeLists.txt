@@ -51,9 +51,10 @@ option(TANH_BUILD_MODULATION "Build Modulation component" ON)
 option(TANH_BUILD_AUDIO_IO "Build AudioIO component" ON)
 option(TANH_BUILD_GRAPH "Build Graph component" OFF)
 # Physical controls on Linux (GPIO and I2C character devices: switches, the AS5600 angle
-# sensor) and a fixed-rate control loop. Off by default: only installations need it. The
-# classes build everywhere; off Linux the hardware ones throw when constructed.
-option(TANH_BUILD_PERIPHERALS "Build Peripherals component (GPIO, I2C, AS5600, control loop)" OFF)
+# sensor) and a crank's angle tracking. Off by default: only installations need it. The
+# classes build everywhere; off Linux the hardware ones throw when constructed. The loop that
+# reads them, ControlLoop, is Core's.
+option(TANH_BUILD_PERIPHERALS "Build Peripherals component (GPIO, I2C, AS5600, angle tracking)" OFF)
 option(TANH_BUILD_MIDI "Build Midi component (MIDI 1.0 / MIDI 2.0 input as Universal MIDI Packets)" ON)
 # Off by default: this is the only component that links a network stack, and
 # consumers embedding tanh::Core (anira) must not inherit it implicitly.
@@ -667,7 +668,6 @@ if(TANH_BUILD_PERIPHERALS)
     add_library(${PROJECT_NAME}_peripherals
         src/peripherals/AngleTracker.cpp
         src/peripherals/As5600.cpp
-        src/peripherals/ControlLoop.cpp
         src/peripherals/FileDescriptor.cpp
         src/peripherals/GpioInput.cpp
         src/peripherals/I2cDevice.cpp

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <tanh/core/AbiNamespace.h>
@@ -8,7 +9,7 @@
 #include <cstdint>
 #include <functional>
 
-namespace thl::inline THL_ABI_NAMESPACE::peripherals {
+namespace thl::inline THL_ABI_NAMESPACE::core {
 
 /// A fixed-rate loop for control code (reading sensors, running a state machine) on the
 /// calling thread.
@@ -65,4 +66,4 @@ private:
                   "request_stop() must be a lock-free store to be async-signal-safe");
 };
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::peripherals
+}  // namespace thl::inline THL_ABI_NAMESPACE::core

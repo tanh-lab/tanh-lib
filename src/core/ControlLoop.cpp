@@ -1,6 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/core/Clock.h>
-#include <tanh/peripherals/ControlLoop.h>
+#include <tanh/core/ControlLoop.h>
 
 #include <algorithm>
 #include <atomic>
@@ -24,7 +25,7 @@
 #endif
 #endif
 
-namespace thl::inline THL_ABI_NAMESPACE::peripherals {
+namespace thl::inline THL_ABI_NAMESPACE::core {
 
 namespace {
 
@@ -96,14 +97,14 @@ void ControlLoop::set_period(std::chrono::nanoseconds period) {
 
 void ControlLoop::run(const std::function<void(double now_s)>& tick) {
     Sleeper sleeper;
-    int64_t deadline_ns = core::uptime_ns();
+    int64_t deadline_ns = uptime_ns();
     while (!stop_requested()) {
-        tick(static_cast<double>(core::uptime_ns()) * 1e-9);
+        tick(static_cast<double>(uptime_ns()) * 1e-9);
         if (stop_requested()) { break; }
 
         const int64_t period_ns = m_period_ns.load(std::memory_order_relaxed);
         deadline_ns += period_ns;
-        int64_t now_ns = core::uptime_ns();
+        int64_t now_ns = uptime_ns();
         if (now_ns >= deadline_ns) {
             // The tick ran past the next deadline: skip every deadline that has passed.
             const int64_t missed = (now_ns - deadline_ns) / period_ns + 1;
@@ -115,7 +116,7 @@ void ControlLoop::run(const std::function<void(double now_s)>& tick) {
         // us) ends a long period early.
         while (!stop_requested() && now_ns < deadline_ns) {
             sleeper.sleep_for(std::min(deadline_ns - now_ns, k_stop_check_ns));
-            now_ns = core::uptime_ns();
+            now_ns = uptime_ns();
         }
     }
 }
@@ -132,4 +133,4 @@ uint64_t ControlLoop::overruns() const noexcept {
     return m_overruns.load(std::memory_order_relaxed);
 }
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::peripherals
+}  // namespace thl::inline THL_ABI_NAMESPACE::core

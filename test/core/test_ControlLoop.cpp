@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 #include <tanh/core/Clock.h>
-#include <tanh/peripherals/ControlLoop.h>
+#include <tanh/core/ControlLoop.h>
 
 #include <atomic>
 #include <chrono>
@@ -10,7 +10,7 @@
 #include <thread>
 #include <vector>
 
-using thl::peripherals::ControlLoop;
+using thl::core::ControlLoop;
 using namespace std::chrono_literals;
 
 namespace {

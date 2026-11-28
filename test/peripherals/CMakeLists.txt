@@ -5,7 +5,6 @@ add_executable(${PROJECT_NAME})
 
 target_sources(${PROJECT_NAME} PRIVATE
 	test_AngleTracker.cpp
-	test_ControlLoop.cpp
 	test_Hardware.cpp
 	test_ToggleSwitch.cpp
 )

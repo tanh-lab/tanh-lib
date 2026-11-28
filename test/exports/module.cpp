@@ -10,6 +10,8 @@
 // in a static build; nothing is executed.
 #include <tanh/core.h>
 
+#include <chrono>
+
 #ifdef TANH_STATE_ENABLED
 #include <tanh/state/State.h>
 #endif
@@ -49,10 +51,7 @@
 #ifdef TANH_PERIPHERALS_ENABLED
 #include <tanh/peripherals/AngleTracker.h>
 #include <tanh/peripherals/As5600.h>
-#include <tanh/peripherals/ControlLoop.h>
 #include <tanh/peripherals/ToggleSwitch.h>
-
-#include <chrono>
 #endif
 
 #include <cstddef>
@@ -101,9 +100,14 @@ extern "C" TANH_EXPORTS_MODULE_API std::size_t tanh_exports_entry() {
         address_of(&thl::net::osc::pattern_matches),
 #endif
     };
-#ifdef TANH_STATE_ENABLED
     // Constructors have no address: instantiate on demand behind a never-true branch
-    // so that the state (and modulation) archives are linked, yet nothing runs.
+    // so that their objects (Core's ControlLoop, the state and modulation archives, ...)
+    // are linked, yet nothing runs.
+    if (references[0] == nullptr) {
+        thl::core::ControlLoop loop(std::chrono::milliseconds(4));
+        loop.request_stop();
+    }
+#ifdef TANH_STATE_ENABLED
     if (references[0] == nullptr) {
         thl::State state;
 #ifdef TANH_MODULATION_ENABLED
@@ -143,8 +147,6 @@ extern "C" TANH_EXPORTS_MODULE_API std::size_t tanh_exports_entry() {
         thl::peripherals::As5600 sensor("/dev/i2c-1");
         (void)sensor.read_raw_angle();
         const thl::peripherals::ToggleSwitch toggle;
-        thl::peripherals::ControlLoop loop(std::chrono::milliseconds(4));
-        loop.request_stop();
     }
 #endif
 #ifdef TANH_DSP_ENABLED
