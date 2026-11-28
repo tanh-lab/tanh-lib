@@ -137,3 +137,29 @@ if(CMAKE_CROSSCOMPILING)
 else()
 	gtest_discover_tests(${PROJECT_NAME})
 endif()
+
+# An executable of its own, as test_core_allocation: it replaces the global operator new to
+# count what the saturator and its oversampler allocate once prepared. Not with ThreadSanitizer,
+# LeakSanitizer or MemorySanitizer, whose runtimes define these operators themselves.
+if(NOT (TANH_WITH_TSAN OR TANH_WITH_LSAN OR TANH_WITH_MSAN))
+	add_executable(test_dsp_allocation)
+
+	target_sources(test_dsp_allocation PRIVATE
+		test_DspAllocation.cpp
+	)
+
+	target_link_libraries(test_dsp_allocation
+		PRIVATE
+			tanh::DSP
+			gtest_main
+			gtest
+	)
+
+	tanh_copy_runtime_dlls(test_dsp_allocation)
+
+	if(CMAKE_CROSSCOMPILING)
+		gtest_add_tests(TARGET test_dsp_allocation)
+	else()
+		gtest_discover_tests(test_dsp_allocation)
+	endif()
+endif()
