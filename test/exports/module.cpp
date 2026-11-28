@@ -39,9 +39,10 @@
 #include <tanh/peripherals/As5600.h>
 #include <tanh/peripherals/ControlLoop.h>
 #include <tanh/peripherals/ToggleSwitch.h>
-#endif
 
 #include <chrono>
+#endif
+
 #include <cstddef>
 #include <optional>
 #include <string_view>
