@@ -41,7 +41,8 @@ bool match(std::string_view pattern, std::string_view address) noexcept {
 
         if (c == '/' && p + 1 < pattern.size() && pattern[p + 1] == '/') {
             // "//": '/' and then any number of whole parts. Try the rest of the pattern (from
-            // its second '/') at every '/' of the address from here on.
+            // its second '/') at this '/' of the address and at every later one.
+            if (a >= address.size() || address[a] != '/') { return false; }
             const std::string_view rest = pattern.substr(p + 1);
             for (size_t s = a; s < address.size(); ++s) {
                 if (address[s] == '/' && match(rest, address.substr(s))) { return true; }
