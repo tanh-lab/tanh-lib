@@ -1,4 +1,26 @@
-# AudioIO: Android notes
+# AudioIO: backends and Android notes
+
+## Choosing the backends
+
+`AudioDeviceManager()` lets miniaudio pick the backend in its default order: on Linux
+PulseAudio, then ALSA, then JACK, so on a desktop where PipeWire runs it goes through
+`pipewire-pulse`. To run on raw ALSA, with the hardware device to itself and no sound server
+in between, pass the backends to try instead:
+
+```cpp
+const std::array backends{thl::AudioBackend::Alsa};
+thl::AudioDeviceManager manager(backends);
+if (!manager.backend()) { /* ALSA did not initialise */ }
+```
+
+The manager tries the backends in the order given and keeps the first whose context
+initialises. `backend()` says which one that is, or `std::nullopt` when none did; then
+`is_context_initialised()` is false and nothing enumerates. A backend this platform does not
+build (`Wasapi` on Linux, say) is skipped, and an empty list behaves like the default
+constructor. `AudioBackend::Null` plays to nowhere and records silence without any hardware
+(every platform but Emscripten), for tests. For a command-line option or a configuration
+file, `audio_backend_from_string()` parses the lower-case names `audio_backend_to_string()`
+gives (`"alsa"`, `"pulseaudio"`, `"jack"`, ...), ignoring case.
 
 ## Android Bluetooth SCO (HFP) Notes
 

@@ -9,6 +9,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Added
 
+- `thl::dsp::sampler::VarispeedHead`: a band-limited play head whose speed is any real number,
+  through zero and backwards, for a hand-cranked phonograph. It reads several mono sources
+  (each circular at its own length) at one position with a windowed sinc whose cutoff drops
+  below the folding frequency above speed 1 (to `0.85 / |speed|` from speed 1.25 on), optionally
+  with the level following the speed. Its motion is a `VarispeedFollower` (new, header-only): a
+  critically damped follower of a target position (default 8 Hz) or a one-pole follower of a
+  target speed, clamped to `m_max_speed`, that stops exactly at rest. The kernel table is
+  `sampler::detail::SincKernel`; `VarispeedSettings.h` holds the settings and the limits
+  `prepare()` checks. Tests: `VarispeedHead.*`, `VarispeedFollower.*`, `SincKernel.*`. Docs:
+  `sampler.md`.
 - `tanh::Net` is the networking component: UDP and OSC 1.0 join HTTPS asset delivery, chosen
   by `TANH_NET_HTTP` and `TANH_NET_OSC` (both ON, so a build with Net has everything;
   `TANH_NET_HTTP_ENABLED` / `TANH_NET_OSC_ENABLED`; `TANH_NET_ENABLED` alone no longer implies
@@ -113,6 +123,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   latency in frames, for `LinkTransportClock::set_output_latency_samples()`. On iOS it is the
   route's `outputLatency` plus `IOBufferDuration`, queried live (call it again after a route
   change); elsewhere the buffered frames ahead of the callback.
+- `AudioDeviceManager(std::span<const AudioBackend>)`: the backends the context tries, in
+  order, keeping the first that initialises, e.g. `{AudioBackend::Alsa}` for raw ALSA with no
+  sound server; an empty span, like the default constructor, keeps miniaudio's order (on Linux
+  PulseAudio, then ALSA, then JACK). `AudioDeviceManager::backend()` says which backend the
+  context uses (`std::nullopt` when none initialised), and `audio_backend_to_string()` /
+  `audio_backend_from_string()` give and parse the lower-case names. Tests: `AudioBackend.*`,
+  `AudioDeviceManager.*Backend*`. Docs: `audio_io.md`.
 - MIDI as notes, controllers and modulation sources, on top of the packets. `midi::EventStream`
   turns a block's packets into `midi::Event`s once per block: `EventDecoder` gives MIDI 1.0 and
   MIDI 2.0 one float form (7 to 32 bits scaled to 0 to 1, pitch bend to -1 to 1, an RPN / NRPN

@@ -298,6 +298,7 @@ if(TANH_BUILD_DSP)
         src/dsp/synth/SineProcessor.cpp
 
         src/dsp/sampler/SamplePlayer.cpp
+        src/dsp/sampler/VarispeedHead.cpp
 
         src/dsp/slicing/TransientSlicer.cpp
 
@@ -541,6 +542,7 @@ if(TANH_BUILD_AUDIO_IO)
 
 
     add_library(${PROJECT_NAME}_audio_io
+        src/audio-io/AudioBackend.cpp
         src/audio-io/AudioDeviceManager.cpp
         src/audio-io/AudioFileLoader.cpp
         src/audio-io/AudioFileSink.cpp
