@@ -19,7 +19,8 @@ all in namespace `thl`:
   any host's parameters; records and loops motion
 - **tanh::AudioIO** -- audio device I/O over miniaudio (desktop, iOS, Android) on the backends
   you choose, multitrack recording and export
-- **tanh::Net** -- verified HTTPS asset delivery (off by default)
+- **tanh::Net** -- networking: UDP, OSC 1.0 with a State bridge, verified HTTPS
+  asset delivery (off by default)
 - **tanh::Midi** -- MIDI 1.0 and MIDI 2.0 as Universal MIDI Packets, device
   input (macOS, iOS, Android) and a lock-free queue to the audio thread
 - **tanh::Link** -- Ableton Link session and Link Audio (off by default)
@@ -58,7 +59,9 @@ Windows, WebAssembly and sanitizer presets.
 | `TANH_BUILD_DSP` | ON | Build the DSP (and Resonator) component |
 | `TANH_BUILD_MODULATION` | ON | Build the Modulation component |
 | `TANH_BUILD_AUDIO_IO` | ON | Build the AudioIO component |
-| `TANH_BUILD_NET` | OFF | Build the Net component (links a platform HTTP stack) |
+| `TANH_BUILD_NET` | OFF | Build the Net component (UDP transport and `Sha256`; the parts below) |
+| `TANH_NET_HTTP` | ON | Net: HTTPS asset delivery (`HttpClient`, `AssetStore`; links the platform HTTP stack, libcurl on Linux); defines `TANH_NET_HTTP_ENABLED` |
+| `TANH_NET_OSC` | ON | Net: OSC 1.0 codec, `Router` and, with State, `StateOscBridge` (Net then links State); defines `TANH_NET_OSC_ENABLED` |
 | `TANH_BUILD_LINK` | OFF | Build the Link component (Ableton Link: C++ SDK on macOS/Linux/Windows, LinkKit on iOS (CMake 3.28+); other platforms are a configure error; GPLv2+/proprietary licence) |
 | `TANH_BUILD_GRAPH` | OFF | Build the Graph component (needs DSP) |
 | `TANH_BUILD_MIDI` | ON | Build the Midi component |
