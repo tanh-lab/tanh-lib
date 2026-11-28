@@ -615,7 +615,18 @@ bool AudioDeviceManager::try_initialise_device(DeviceRole role,
     }();
 
     // --- Open device ---
-    if (ma_device_init(&m_impl->m_context, &dev_config, device) != MA_SUCCESS) { return false; }
+    const ma_result init_result = ma_device_init(&m_impl->m_context, &dev_config, device);
+    if (init_result != MA_SUCCESS) {
+        thl::Logger::logf(thl::Logger::LogLevel::Warning,
+                          "thl.audio_io.audio_device_manager",
+                          "%s: could not open device '%s': %s",
+                          label,
+                          (role == DeviceRole::Playback || role == DeviceRole::Duplex)
+                              ? output_device->m_name.c_str()
+                              : input_device->m_name.c_str(),
+                          ma_result_description(init_result));
+        return false;
+    }
 
 #if defined(THL_PLATFORM_MACOS) || defined(THL_PLATFORM_IOS)
     // The render timestamp of the output unit, for set_block_host_time_us().
