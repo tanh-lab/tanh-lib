@@ -23,7 +23,9 @@ public:
     I2cDevice(const std::string& bus_path, uint8_t address);
     ~I2cDevice();  ///< Closes the bus.
 
+    /// Takes over the bus of @p other, which is left without one.
     I2cDevice(I2cDevice&& other) noexcept;
+    /// Closes this bus and takes over the bus of @p other, which is left without one.
     I2cDevice& operator=(I2cDevice&& other) noexcept;
     I2cDevice(const I2cDevice&) = delete;
     I2cDevice& operator=(const I2cDevice&) = delete;

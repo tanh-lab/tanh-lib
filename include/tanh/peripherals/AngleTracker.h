@@ -34,10 +34,10 @@ struct AngleTrackerSettings {
 ///
 /// AngleTracker::end_calibration() measures it, AngleTracker::set_correction() applies it.
 struct EccentricityCorrection {
-    double m_sin1{0.0};
-    double m_cos1{0.0};
-    double m_sin2{0.0};
-    double m_cos2{0.0};
+    double m_sin1{0.0};  ///< s1: sin θ, in turns
+    double m_cos1{0.0};  ///< c1: cos θ, in turns
+    double m_sin2{0.0};  ///< s2: sin 2θ, in turns
+    double m_cos2{0.0};  ///< c2: cos 2θ, in turns
 
     /// The error, in turns, at @p true_turns.
     [[nodiscard]] double error_turns(double true_turns) const noexcept {
@@ -66,6 +66,8 @@ struct EccentricityCorrection {
 /// take no lock. Not thread-safe: one thread updates and queries (a control loop).
 class TANH_API AngleTracker {
 public:
+    /// Allocates the history and calibration memory. A counts_per_turn below 2 is taken as 2,
+    /// a history_capacity below 2 as 2; the motion settings are clamped as in set_motion().
     explicit AngleTracker(const AngleTrackerSettings& settings = {});
 
     /// Adds a raw angle (taken modulo counts_per_turn) read at @p time_s. The step from the
@@ -83,8 +85,11 @@ public:
 
     /// The correction turns() removes; zero by default.
     void set_correction(const EccentricityCorrection& correction);
+    /// The correction set last (zero until set_correction()).
     [[nodiscard]] const EccentricityCorrection& correction() const { return m_correction; }
 
+    /// The settings in use: the constructor's (clamped to valid values), with the motion
+    /// window and counts of the last set_motion().
     [[nodiscard]] const AngleTrackerSettings& settings() const { return m_settings; }
 
     /// True after the first update() (since construction or reset()).

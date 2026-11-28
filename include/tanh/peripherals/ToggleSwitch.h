@@ -19,6 +19,7 @@ namespace thl::inline THL_ABI_NAMESPACE::peripherals {
 /// called for the starting position.
 class TANH_API ToggleSwitch {
 public:
+    /// Called with the new position after each change.
     using Callback = std::function<void(bool on)>;
 
     /// Hardware: a GpioInput on @p line of @p chip_path, read once for the starting position,

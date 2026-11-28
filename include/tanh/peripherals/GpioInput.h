@@ -11,7 +11,11 @@
 namespace thl::inline THL_ABI_NAMESPACE::peripherals {
 
 /// The bias a GpioInput asks the GPIO controller for (None: bias disabled, no pull resistor).
-enum class Bias { None, PullUp, PullDown };
+enum class Bias {
+    None,      ///< bias disabled: the line floats unless the circuit drives it
+    PullUp,    ///< pulled up to the supply
+    PullDown,  ///< pulled down to ground
+};
 
 /// How a GpioInput requests its line.
 struct GpioInputSettings {
@@ -37,7 +41,9 @@ public:
     GpioInput(const std::string& chip_path, unsigned line, const GpioInputSettings& settings = {});
     ~GpioInput();  ///< Releases the line.
 
+    /// Takes over the line of @p other, which is left without one.
     GpioInput(GpioInput&& other) noexcept;
+    /// Releases this line and takes over the line of @p other, which is left without one.
     GpioInput& operator=(GpioInput&& other) noexcept;
     GpioInput(const GpioInput&) = delete;
     GpioInput& operator=(const GpioInput&) = delete;

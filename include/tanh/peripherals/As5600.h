@@ -27,9 +27,9 @@ public:
         Unknown,      ///< the register could not be read
     };
 
-    static constexpr uint8_t k_address = 0x36;           ///< fixed 7-bit I2C address
-    static constexpr uint32_t k_counts_per_turn = 4096;  ///< 12 bit
-    static constexpr uint8_t k_register_status = 0x0B;
+    static constexpr uint8_t k_address = 0x36;             ///< fixed 7-bit I2C address
+    static constexpr uint32_t k_counts_per_turn = 4096;    ///< 12 bit
+    static constexpr uint8_t k_register_status = 0x0B;     ///< STATUS: MD, ML, MH
     static constexpr uint8_t k_register_raw_angle = 0x0C;  ///< high byte; 0x0D low byte
 
     /// Opens the I2C bus at @p bus_path (e.g. `/dev/i2c-1`) and selects k_address.

@@ -35,6 +35,7 @@ public:
     /// Changes the period from the next tick on; from any thread. At least 1 µs.
     void set_period(std::chrono::nanoseconds period);
 
+    /// The period the next deadline is set with. From any thread.
     [[nodiscard]] std::chrono::nanoseconds period() const noexcept {
         return std::chrono::nanoseconds(m_period_ns.load(std::memory_order_relaxed));
     }
@@ -49,6 +50,7 @@ public:
     /// SIGTERM handler. A stop requested before run() makes run() return without a tick.
     void request_stop() noexcept;
 
+    /// True once request_stop() was called. From any thread, async-signal-safe.
     [[nodiscard]] bool stop_requested() const noexcept;
 
     /// Deadlines skipped because a tick ran past them, since construction.
