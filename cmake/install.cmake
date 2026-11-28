@@ -54,6 +54,7 @@ set(_tanh_header_dirs
     "${PROJECT_NAME}_audio_io=audio-io"
     "${PROJECT_NAME}_link=link"
     "${PROJECT_NAME}_graph=graph"
+    "${PROJECT_NAME}_peripherals=peripherals"
     "${PROJECT_NAME}_midi=midi")
 set(_tanh_umbrella_headers
     "${PROJECT_NAME}_core=core.h"
@@ -62,6 +63,7 @@ set(_tanh_umbrella_headers
     "${PROJECT_NAME}_dsp=dsp.h"
     "${PROJECT_NAME}_audio_io=audio_io.h"
     "${PROJECT_NAME}_link=link.h"
+    "${PROJECT_NAME}_peripherals=peripherals.h"
     "${PROJECT_NAME}_midi=midi.h")
 
 foreach(target IN LISTS TANH_BUILT_COMPONENTS)

@@ -34,6 +34,9 @@
 #ifdef TANH_MIDI_ENABLED
 #include <tanh/midi/Midi1Converter.h>
 #endif
+#ifdef TANH_PERIPHERALS_ENABLED
+#include <tanh/peripherals/As5600.h>
+#endif
 
 #include <cstddef>
 #include <optional>
@@ -100,6 +103,12 @@ extern "C" TANH_EXPORTS_MODULE_API std::size_t tanh_exports_entry() {
     if (references[0] == nullptr) {
         thl::link::LinkSession session;
         (void)session;
+    }
+#endif
+#ifdef TANH_PERIPHERALS_ENABLED
+    if (references[0] == nullptr) {
+        thl::peripherals::As5600 sensor("/dev/i2c-1");
+        (void)sensor.read_raw_angle();
     }
 #endif
 #ifdef TANH_DSP_ENABLED
