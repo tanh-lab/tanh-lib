@@ -22,6 +22,8 @@ components, all in namespace ``thl``:
   off by default)
 - **tanh::Midi** — MIDI 1.0 and MIDI 2.0 as Universal MIDI Packets, device
   input (macOS, iOS, Android) and a lock-free queue to the audio thread
+- **tanh::Osc** — allocation-free OSC 1.0 codec, UDP transport and a bridge
+  that sets and reads State parameters over OSC (off by default)
 
 Platforms: macOS 12+, iOS 14+, Android, Linux, Windows, WebAssembly.
 
@@ -45,6 +47,7 @@ Platforms: macOS 12+, iOS 14+, Android, Linux, Windows, WebAssembly.
    audio_io
    recording
    midi
+   osc
    api/index
    changelog
    contributing
@@ -65,7 +68,8 @@ notes that used to live in the README. :doc:`host_parameters` drives the
 matrix from a host's parameter store; :doc:`transport` covers musical time
 (``TransportInfo``, host/internal/Link clocks) and Ableton Link;
 :doc:`motion_recording` records and loops gestures (a slider, an XY pad). :doc:`sampler`, :doc:`slicing` and :doc:`pitch` describe the sample playback
-components, :doc:`midi` the internal MIDI format.
+components, :doc:`midi` the internal MIDI format, :doc:`osc` Open Sound Control and the
+State bridge.
 
 The :doc:`api/index` is generated from the public headers under
 ``include/tanh/``.

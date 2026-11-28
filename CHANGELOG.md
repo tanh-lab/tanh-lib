@@ -9,6 +9,19 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Added
 
+- `tanh::Osc` (`TANH_BUILD_OSC`, off by default; `thl::osc`): Open Sound Control 1.0 without
+  liblo. `MessageView::parse()` checks a message once and reads it without allocating (every
+  type of the specification is read), `for_each_message()` walks bundles and checks the whole
+  packet before the first callback, `MessageBuilder` writes into a caller's buffer,
+  `pattern_matches()` is OSC 1.0 address-pattern matching plus OSC 1.1's `//`, and `Dispatcher`
+  hands each message to the handlers whose pattern matches. `UdpReceiver` (own thread, fixed
+  64 KiB buffer) and `UdpSender` over POSIX sockets or Winsock, not built under Emscripten.
+  `StateOscBridge` (with State) sets parameters by address (`/param/crank/normal_rpm 80` sets
+  `crank.normal_rpm`, in the parameter's type, range-checked, read-only paths refused) and
+  answers `/param/get`, `/param/dump` and `/param/subscribe` with `/param/value`, anything wrong
+  with `/param/error <path> <reason>`. Tests: `OscMessage.*`, `OscBundle.*`, `OscPattern.*`,
+  `OscDispatcher.*`, `OscUdp.*`, `StateOscBridgeTest.*`, `OscAllocation.*` (its own executable,
+  `test_osc_allocation`). Docs: `osc.md`.
 - `thl::dsp::utils::Resampler`: streaming sample-rate conversion, any ratio (windowed sinc
   from a polyphase table), real-time safe after `prepare()`. Tests: `Resampler.*`.
 - DSP is licensed per file: `BaseProcessor` and `utils/Resampler` are Apache-2.0 (their SPDX
