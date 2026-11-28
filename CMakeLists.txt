@@ -662,6 +662,7 @@ if(TANH_BUILD_PERIPHERALS)
         src/peripherals/AngleTracker.cpp
         src/peripherals/As5600.cpp
         src/peripherals/ControlLoop.cpp
+        src/peripherals/FileDescriptor.cpp
         src/peripherals/GpioInput.cpp
         src/peripherals/I2cDevice.cpp
         src/peripherals/ToggleSwitch.cpp

@@ -10,6 +10,11 @@ target_sources(${PROJECT_NAME} PRIVATE
 	test_ToggleSwitch.cpp
 )
 
+# The descriptor ownership of GpioInput and I2cDevice, on /dev/null descriptors (POSIX).
+if(NOT TANH_OPERATING_SYSTEM STREQUAL "Windows")
+	target_sources(${PROJECT_NAME} PRIVATE test_FileDescriptor.cpp)
+endif()
+
 target_link_libraries(${PROJECT_NAME}
 	PRIVATE
 		tanh::Peripherals

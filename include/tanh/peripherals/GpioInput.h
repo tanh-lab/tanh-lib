@@ -2,6 +2,7 @@
 
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/core/Exports.h>
+#include <tanh/peripherals/detail/FileDescriptor.h>
 
 #include <chrono>
 #include <cstdint>
@@ -36,8 +37,9 @@ struct GpioInputSettings {
 class TANH_API GpioInput {
 public:
     /// Requests @p line of the GPIO chip at @p chip_path as an input.
-    /// @throws std::runtime_error if the chip cannot be opened or the line not be requested
-    /// (missing device, line in use, no permission), and on every platform other than Linux.
+    /// @throws std::system_error (a std::runtime_error, with the errno as its code) if the chip
+    /// cannot be opened or the line not be requested (missing device, line in use, no
+    /// permission); std::runtime_error on every platform other than Linux.
     GpioInput(const std::string& chip_path, unsigned line, const GpioInputSettings& settings = {});
     ~GpioInput();  ///< Releases the line.
 
@@ -49,7 +51,8 @@ public:
     GpioInput& operator=(const GpioInput&) = delete;
 
     /// The current logical level: true = active.
-    /// @throws std::runtime_error if the line cannot be read (or was moved from).
+    /// @throws std::system_error if the line cannot be read, std::runtime_error if this
+    /// GpioInput was moved from.
     [[nodiscard]] bool read() const;
 
     /// Waits up to @p timeout for a debounced edge; the new logical level, or nullopt on a
@@ -58,7 +61,7 @@ public:
     std::optional<bool> wait_for_edge(std::chrono::milliseconds timeout);
 
 private:
-    int m_fd{-1};
+    detail::FileDescriptor m_fd;
 };
 
 }  // namespace thl::inline THL_ABI_NAMESPACE::peripherals

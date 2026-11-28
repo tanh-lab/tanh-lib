@@ -17,8 +17,9 @@ GPIO lines, sensors on an I2C bus, read from a fixed-rate control loop. Off by d
 The hardware classes (`GpioInput`, `I2cDevice`, `As5600`, the hardware `ToggleSwitch`) use
 the Linux character devices (`/dev/gpiochipN` with the GPIO uAPI v2, `/dev/i2c-N`) directly,
 so no libgpiod or i2c-tools is needed. They compile on every platform; off Linux their
-constructors throw `std::runtime_error`, as they do on Linux for a missing device, a line in
-use or a missing permission (the user must be in the `gpio` and `i2c` groups). Everything else
+constructors throw `std::runtime_error`. On Linux they throw `std::system_error` (a
+`std::runtime_error` whose code is the errno) for a missing device, a line in use or a
+missing permission (the user must be in the `gpio` and `i2c` groups). Everything else
 is pure and runs anywhere, which is how a simulator (OSC instead of hardware) and the tests
 use it. Nothing here runs on the audio thread.
 

@@ -2,6 +2,7 @@
 
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/core/Exports.h>
+#include <tanh/peripherals/detail/FileDescriptor.h>
 
 #include <cstdint>
 #include <span>
@@ -18,8 +19,9 @@ namespace thl::inline THL_ABI_NAMESPACE::peripherals {
 class TANH_API I2cDevice {
 public:
     /// Opens the bus at @p bus_path and selects the 7-bit @p address.
-    /// @throws std::runtime_error if the bus cannot be opened or the address not be selected,
-    /// and on every platform other than Linux.
+    /// @throws std::system_error (a std::runtime_error, with the errno as its code) if the bus
+    /// cannot be opened or the address not be selected (EBUSY: a kernel driver owns it);
+    /// std::runtime_error on every platform other than Linux.
     I2cDevice(const std::string& bus_path, uint8_t address);
     ~I2cDevice();  ///< Closes the bus.
 
@@ -41,7 +43,7 @@ public:
     [[nodiscard]] uint8_t address() const noexcept { return m_address; }
 
 private:
-    int m_fd{-1};
+    detail::FileDescriptor m_fd;
     uint8_t m_address{0};
 };
 
