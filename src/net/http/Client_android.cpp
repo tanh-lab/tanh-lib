@@ -2,8 +2,8 @@
 
 #include <jni.h>
 #include <tanh/core/AbiNamespace.h>
-#include <tanh/net/AndroidHttp.h>
-#include <tanh/net/HttpClient.h>
+#include <tanh/net/http/Android.h>
+#include <tanh/net/http/Client.h>
 
 #include <atomic>
 #include <cstddef>
@@ -13,9 +13,9 @@
 #include <string>
 #include <vector>
 
-#include "HttpBackend.h"
+#include "Backend.h"
 
-namespace thl::inline THL_ABI_NAMESPACE::net {
+namespace thl::inline THL_ABI_NAMESPACE::net::http {
 namespace {
 JavaVM* g_java_vm = nullptr;
 }  // namespace
@@ -23,9 +23,9 @@ JavaVM* g_java_vm = nullptr;
 void set_android_java_vm(void* java_vm) {
     g_java_vm = static_cast<JavaVM*>(java_vm);
 }
-}  // namespace thl::inline THL_ABI_NAMESPACE::net
+}  // namespace thl::inline THL_ABI_NAMESPACE::net::http
 
-namespace thl::inline THL_ABI_NAMESPACE::net::detail {
+namespace thl::inline THL_ABI_NAMESPACE::net::http::detail {
 namespace {
 
 constexpr std::size_t k_read_chunk = std::size_t{64} * 1024;
@@ -88,27 +88,27 @@ struct LocalRef {
 
 }  // namespace
 
-HttpResult perform(const Request& request) {
-    HttpResult result;
+Result perform(const Request& request) {
+    Result result;
 
     ScopedJNIEnv scoped(g_java_vm);
     if (!scoped) {
-        result.m_status = HttpStatus::Unsupported;
-        result.m_message = "No JavaVM: call thl::net::set_android_java_vm() during startup.";
+        result.m_status = Status::Unsupported;
+        result.m_message = "No JavaVM: call thl::net::http::set_android_java_vm() during startup.";
         return result;
     }
     JNIEnv* env = scoped.m_env;
 
     const LocalRef url_string(env, env->NewStringUTF(request.m_url.c_str()));
     if (!url_string || failed(env)) {
-        result.m_status = HttpStatus::NetworkError;
+        result.m_status = Status::NetworkError;
         result.m_message = "Could not build the URL string.";
         return result;
     }
 
     const LocalRef url_class(env, env->FindClass("java/net/URL"));
     if (!url_class || failed(env)) {
-        result.m_status = HttpStatus::Unsupported;
+        result.m_status = Status::Unsupported;
         result.m_message = "java.net.URL is unavailable.";
         return result;
     }
@@ -119,7 +119,7 @@ HttpResult perform(const Request& request) {
         env,
         env->NewObject(static_cast<jclass>(url_class.m_object), url_ctor, url_string.m_object));
     if (!url || failed(env)) {
-        result.m_status = HttpStatus::NetworkError;
+        result.m_status = Status::NetworkError;
         result.m_message = "Malformed URL.";
         return result;
     }
@@ -129,14 +129,14 @@ HttpResult perform(const Request& request) {
                                                   "()Ljava/net/URLConnection;");
     const LocalRef connection(env, env->CallObjectMethod(url.m_object, open_connection));
     if (!connection || failed(env)) {
-        result.m_status = HttpStatus::NetworkError;
+        result.m_status = Status::NetworkError;
         result.m_message = "Could not open the connection.";
         return result;
     }
 
     const LocalRef http_class(env, env->FindClass("java/net/HttpURLConnection"));
     if (!http_class || failed(env)) {
-        result.m_status = HttpStatus::Unsupported;
+        result.m_status = Status::Unsupported;
         result.m_message = "java.net.HttpURLConnection is unavailable.";
         return result;
     }
@@ -173,7 +173,7 @@ HttpResult perform(const Request& request) {
     const jint status_code =
         env->CallIntMethod(connection.m_object, env->GetMethodID(http, "getResponseCode", "()I"));
     if (failed(env)) {
-        result.m_status = HttpStatus::NetworkError;
+        result.m_status = Status::NetworkError;
         result.m_message = "Could not read the response status.";
         return result;
     }
@@ -187,7 +187,7 @@ HttpResult perform(const Request& request) {
 
     if (status_code < 200 || status_code >= 300) {
         close_connection();
-        result.m_status = HttpStatus::HttpError;
+        result.m_status = Status::HttpError;
         result.m_message = "Server returned HTTP " + std::to_string(status_code);
         return result;
     }
@@ -207,7 +207,7 @@ HttpResult perform(const Request& request) {
                               env->GetMethodID(http, "getInputStream", "()Ljava/io/InputStream;")));
     if (!stream || failed(env)) {
         close_connection();
-        result.m_status = HttpStatus::NetworkError;
+        result.m_status = Status::NetworkError;
         result.m_message = "Could not open the response stream.";
         return result;
     }
@@ -221,7 +221,7 @@ HttpResult perform(const Request& request) {
     const LocalRef chunk(env, env->NewByteArray(static_cast<jsize>(k_read_chunk)));
     if (!chunk || failed(env)) {
         close_connection();
-        result.m_status = HttpStatus::NetworkError;
+        result.m_status = Status::NetworkError;
         result.m_message = "Could not allocate the read buffer.";
         return result;
     }
@@ -233,7 +233,7 @@ HttpResult perform(const Request& request) {
                                   : (std::ios::binary | std::ios::trunc));
         if (!file.is_open()) {
             close_connection();
-            result.m_status = HttpStatus::FileError;
+            result.m_status = Status::FileError;
             result.m_message = "Could not open the destination for writing.";
             return result;
         }
@@ -241,13 +241,13 @@ HttpResult perform(const Request& request) {
 
     std::vector<char> buffer(k_read_chunk);
     std::uint64_t received = 0;
-    HttpStatus status = HttpStatus::Ok;
+    Status status = Status::Ok;
     std::string message;
 
     while (true) {
         if (request.m_cancelled != nullptr &&
             request.m_cancelled->load(std::memory_order_relaxed)) {
-            status = HttpStatus::Cancelled;
+            status = Status::Cancelled;
             message = "Cancelled.";
             break;
         }
@@ -258,7 +258,7 @@ HttpResult perform(const Request& request) {
                                              0,
                                              static_cast<jint>(k_read_chunk));
         if (failed(env)) {
-            status = HttpStatus::NetworkError;
+            status = Status::NetworkError;
             message = "Read failed.";
             break;
         }
@@ -270,7 +270,7 @@ HttpResult perform(const Request& request) {
                                 read,
                                 reinterpret_cast<jbyte*>(buffer.data()));
         if (failed(env)) {
-            status = HttpStatus::NetworkError;
+            status = Status::NetworkError;
             message = "Could not copy the received data.";
             break;
         }
@@ -278,7 +278,7 @@ HttpResult perform(const Request& request) {
         if (to_file) {
             file.write(buffer.data(), static_cast<std::streamsize>(read));
             if (!file) {
-                status = HttpStatus::FileError;
+                status = Status::FileError;
                 message = "Could not write the received data.";
                 break;
             }
@@ -286,7 +286,7 @@ HttpResult perform(const Request& request) {
             if (request.m_max_body_bytes > 0 &&
                 request.m_body->size() + static_cast<std::size_t>(read) >
                     request.m_max_body_bytes) {
-                status = HttpStatus::HttpError;
+                status = Status::HttpError;
                 message = "Response body exceeded the caller's limit.";
                 break;
             }
@@ -296,12 +296,12 @@ HttpResult perform(const Request& request) {
         received += static_cast<std::uint64_t>(read);
 
         if (request.m_on_progress != nullptr && *request.m_on_progress) {
-            HttpProgress progress;
+            Progress progress;
             progress.m_downloaded = resume_from + received;
             progress.m_total =
                 declared > 0 ? resume_from + static_cast<std::uint64_t>(declared) : 0;
             if (!(*request.m_on_progress)(progress)) {
-                status = HttpStatus::Cancelled;
+                status = Status::Cancelled;
                 message = "Cancelled.";
                 break;
             }
@@ -310,8 +310,8 @@ HttpResult perform(const Request& request) {
 
     if (to_file) {
         file.flush();
-        if (file.bad() && status == HttpStatus::Ok) {
-            status = HttpStatus::FileError;
+        if (file.bad() && status == Status::Ok) {
+            status = Status::FileError;
             message = "Could not write the received data.";
         }
         file.close();
@@ -331,6 +331,6 @@ bool backend_supported() {
     return g_java_vm != nullptr;
 }
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::net::detail
+}  // namespace thl::inline THL_ABI_NAMESPACE::net::http::detail
 
 #endif  // THL_PLATFORM_ANDROID

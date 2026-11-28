@@ -1,7 +1,7 @@
 #pragma once
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/core/Exports.h>
-#include <tanh/net/HttpClient.h>
+#include <tanh/net/http/Client.h>
 
 #include <cstdint>
 #include <filesystem>
@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-namespace thl::inline THL_ABI_NAMESPACE::net {
+namespace thl::inline THL_ABI_NAMESPACE::net::http {
 
 /// One file inside an asset. The caller fills this in from whatever index it
 /// uses — this component has no opinion about manifests.
@@ -70,7 +70,7 @@ struct InstallResult {
     InstallStatus m_status = InstallStatus::FileError;
     /// Which file failed, when one did.
     std::string m_file;
-    HttpResult m_http;
+    Result m_http;
     std::string m_message;
 
     [[nodiscard]] bool ok() const { return m_status == InstallStatus::Ok; }
@@ -103,7 +103,7 @@ public:
     /// so a failed install resumes cheaply. An already-complete version returns
     /// Ok without touching the network.
     InstallResult install(const AssetDescriptor& descriptor,
-                          HttpClient& client,
+                          Client& client,
                           const AssetProgressFn& on_progress = {});
 
     /// True when the version is present, complete and marked.
@@ -137,4 +137,4 @@ private:
     std::filesystem::path m_root;
 };
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::net
+}  // namespace thl::inline THL_ABI_NAMESPACE::net::http

@@ -2,7 +2,7 @@
 #include <curl/easy.h>
 #include <curl/system.h>
 #include <tanh/core/AbiNamespace.h>
-#include <tanh/net/HttpClient.h>
+#include <tanh/net/http/Client.h>
 
 #include <atomic>
 #include <cstddef>
@@ -13,9 +13,9 @@
 #include <ios>
 #include <string>
 
-#include "HttpBackend.h"
+#include "Backend.h"
 
-namespace thl::inline THL_ABI_NAMESPACE::net::detail {
+namespace thl::inline THL_ABI_NAMESPACE::net::http::detail {
 namespace {
 
 /// State the curl callbacks write into. One per request.
@@ -92,7 +92,7 @@ int progress_callback(void* user, curl_off_t total, curl_off_t now, curl_off_t, 
     }
 
     if (request.m_on_progress != nullptr && *request.m_on_progress) {
-        HttpProgress progress;
+        Progress progress;
         progress.m_downloaded = transfer.m_resume_offset + static_cast<std::uint64_t>(now);
         progress.m_total =
             total > 0 ? transfer.m_resume_offset + static_cast<std::uint64_t>(total) : 0;
@@ -106,12 +106,12 @@ int progress_callback(void* user, curl_off_t total, curl_off_t now, curl_off_t, 
 
 }  // namespace
 
-HttpResult perform(const Request& request) {
-    HttpResult result;
+Result perform(const Request& request) {
+    Result result;
 
     CURL* handle = curl_easy_init();
     if (handle == nullptr) {
-        result.m_status = HttpStatus::NetworkError;
+        result.m_status = Status::NetworkError;
         result.m_message = "Could not initialise the transfer.";
         return result;
     }
@@ -128,7 +128,7 @@ HttpResult perform(const Request& request) {
                                                           : (std::ios::binary | std::ios::trunc));
         if (!transfer.m_file.is_open()) {
             curl_easy_cleanup(handle);
-            result.m_status = HttpStatus::FileError;
+            result.m_status = Status::FileError;
             result.m_message = "Could not open the destination for writing.";
             return result;
         }
@@ -189,22 +189,22 @@ HttpResult perform(const Request& request) {
     result.m_http_code = static_cast<int>(http_code);
 
     if (transfer.m_cancelled) {
-        result.m_status = HttpStatus::Cancelled;
+        result.m_status = Status::Cancelled;
         result.m_message = "Cancelled.";
     } else if (transfer.m_write_failed || file_bad) {
-        result.m_status = HttpStatus::FileError;
+        result.m_status = Status::FileError;
         result.m_message = "Could not write the received data.";
     } else if (transfer.m_body_too_large) {
-        result.m_status = HttpStatus::HttpError;
+        result.m_status = Status::HttpError;
         result.m_message = "Response body exceeded the caller's limit.";
     } else if (http_code > 0 && (http_code < 200 || http_code >= 300)) {
-        result.m_status = HttpStatus::HttpError;
+        result.m_status = Status::HttpError;
         result.m_message = "Server returned HTTP " + std::to_string(http_code);
     } else if (code != CURLE_OK) {
-        result.m_status = HttpStatus::NetworkError;
+        result.m_status = Status::NetworkError;
         result.m_message = curl_easy_strerror(code);
     } else {
-        result.m_status = HttpStatus::Ok;
+        result.m_status = Status::Ok;
     }
 
     return result;
@@ -214,4 +214,4 @@ bool backend_supported() {
     return true;
 }
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::net::detail
+}  // namespace thl::inline THL_ABI_NAMESPACE::net::http::detail

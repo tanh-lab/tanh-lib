@@ -12,9 +12,7 @@
 #endif
 
 #if defined(TANH_NET_HTTP_ENABLED)
-#include "net/AndroidHttp.h"
-#include "net/AssetStore.h"
-#include "net/HttpClient.h"
+#include "net/http.h"
 #endif
 
 #if defined(TANH_NET_OSC_ENABLED)

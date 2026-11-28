@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
-#include <tanh/net/AssetStore.h>
-#include <tanh/net/HttpClient.h>
 #include <tanh/net/Sha256.h>
+#include <tanh/net/http/AssetStore.h>
+#include <tanh/net/http/Client.h>
 
 #include <filesystem>
 #include <fstream>
@@ -10,6 +10,7 @@
 #include "TestHttpServer.h"
 
 using namespace thl::net;
+using namespace thl::net::http;
 using thl::net::test::TestHttpServer;
 namespace fs = std::filesystem;
 
@@ -60,14 +61,14 @@ protected:
 };
 
 #define SKIP_WITHOUT_BACKEND() \
-    if (!HttpClient::supported()) { GTEST_SKIP() << "No HTTP backend on this platform."; }
+    if (!Client::supported()) { GTEST_SKIP() << "No HTTP backend on this platform."; }
 
 }  // namespace
 
 TEST_F(AssetStoreTest, InstallsAndMarksComplete) {
     SKIP_WITHOUT_BACKEND();
     AssetStore store(m_root);
-    HttpClient client;
+    Client client;
     const auto descriptor = two_file_descriptor();
 
     const auto result = store.install(descriptor, client);
@@ -103,7 +104,7 @@ TEST_F(AssetStoreTest, RejectsATruncatedFileAndLeavesNothingInstalled) {
     descriptor.m_files = {file};
 
     AssetStore store(m_root);
-    HttpClient client;
+    Client client;
     const auto result = store.install(descriptor, client);
 
     EXPECT_EQ(result.m_status, InstallStatus::VerificationFailed);
@@ -131,7 +132,7 @@ TEST_F(AssetStoreTest, RejectsACorruptedFile) {
     descriptor.m_files = {file};
 
     AssetStore store(m_root);
-    HttpClient client;
+    Client client;
     const auto result = store.install(descriptor, client);
 
     EXPECT_EQ(result.m_status, InstallStatus::VerificationFailed);
@@ -157,7 +158,7 @@ TEST_F(AssetStoreTest, AFailedInstallResumesWithoutRefetchingGoodFiles) {
     descriptor.m_files.push_back(missing);
 
     AssetStore store(m_root);
-    HttpClient client;
+    Client client;
 
     const auto first = store.install(descriptor, client);
     EXPECT_EQ(first.m_status, InstallStatus::DownloadFailed);
@@ -179,7 +180,7 @@ TEST_F(AssetStoreTest, AFailedInstallResumesWithoutRefetchingGoodFiles) {
 TEST_F(AssetStoreTest, ReinstallingAnInstalledVersionTouchesNoNetwork) {
     SKIP_WITHOUT_BACKEND();
     AssetStore store(m_root);
-    HttpClient client;
+    Client client;
     const auto descriptor = two_file_descriptor();
 
     ASSERT_TRUE(store.install(descriptor, client).ok());
@@ -192,7 +193,7 @@ TEST_F(AssetStoreTest, ReinstallingAnInstalledVersionTouchesNoNetwork) {
 TEST_F(AssetStoreTest, ReportsProgressAcrossTheWholeInstall) {
     SKIP_WITHOUT_BACKEND();
     AssetStore store(m_root);
-    HttpClient client;
+    Client client;
     const auto descriptor = two_file_descriptor();
     const std::uint64_t expected_total = 8 * 1024 + 32 * 1024;
 
@@ -217,7 +218,7 @@ TEST_F(AssetStoreTest, ReportsProgressAcrossTheWholeInstall) {
 TEST_F(AssetStoreTest, ProgressCallbackCanCancelAndNothingIsMarked) {
     SKIP_WITHOUT_BACKEND();
     AssetStore store(m_root);
-    HttpClient client;
+    Client client;
     const auto descriptor = two_file_descriptor();
 
     const auto result =
@@ -231,7 +232,7 @@ TEST_F(AssetStoreTest, ProgressCallbackCanCancelAndNothingIsMarked) {
 // traversal attempt must be refused rather than sanitised.
 TEST_F(AssetStoreTest, RefusesUnsafeIdsVersionsAndFileNames) {
     AssetStore store(m_root);
-    HttpClient client;
+    Client client;
 
     const auto attempt =
         [&](const std::string& id, const std::string& version, const std::string& name) {
@@ -258,7 +259,7 @@ TEST_F(AssetStoreTest, RefusesUnsafeIdsVersionsAndFileNames) {
 
 TEST_F(AssetStoreTest, EmptyFileListIsRejected) {
     AssetStore store(m_root);
-    HttpClient client;
+    Client client;
     AssetDescriptor descriptor;
     descriptor.m_id = "pack";
     descriptor.m_version = "0.0.1";
@@ -268,7 +269,7 @@ TEST_F(AssetStoreTest, EmptyFileListIsRejected) {
 TEST_F(AssetStoreTest, VersionsCoexistAndRemoveIndependently) {
     SKIP_WITHOUT_BACKEND();
     AssetStore store(m_root);
-    HttpClient client;
+    Client client;
 
     auto first = two_file_descriptor();
     auto second = first;
@@ -305,7 +306,7 @@ TEST_F(AssetStoreTest, PartialDirectoriesAreNotInstalledAndArePruned) {
 TEST_F(AssetStoreTest, PruneKeepsCompleteInstalls) {
     SKIP_WITHOUT_BACKEND();
     AssetStore store(m_root);
-    HttpClient client;
+    Client client;
     ASSERT_TRUE(store.install(two_file_descriptor(), client).ok());
 
     const auto partial = store.path_for("handpan", "0.0.9");
