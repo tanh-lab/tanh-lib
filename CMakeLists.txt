@@ -295,6 +295,7 @@ if(TANH_BUILD_DSP)
         src/dsp/utils/BandSplitter.cpp
         src/dsp/utils/MultibandLimiter.cpp
         src/dsp/utils/Mixer.cpp
+        src/dsp/utils/Oversampler.cpp
 
         src/dsp/filter/EqDesign.cpp
         src/dsp/filter/ParametricEq.cpp
@@ -317,6 +318,7 @@ if(TANH_BUILD_DSP)
         src/dsp/fx/ConstellationReverb.cpp
         src/dsp/fx/StereoFDN.cpp
         src/dsp/fx/StereoWidener.cpp
+        src/dsp/fx/Saturator.cpp
 
         src/dsp/fft/RealFft.cpp
         src/dsp/fft/StftAnalyser.cpp
@@ -1154,7 +1156,7 @@ if (TANH_WITH_TESTS)
     if(DEVELOPMENT_TEAM)
         set(_ios_team DEVELOPMENT_TEAM "${DEVELOPMENT_TEAM}")
     endif()
-    foreach(_test test_core test_core_allocation test_state test_dsp test_modulation test_audio_io test_net test_link test_graph test_peripherals test_midi test_net_osc_allocation benchmark_state benchmark_graph benchmark_modulation benchmark_dsp)
+    foreach(_test test_core test_core_allocation test_state test_dsp test_modulation test_audio_io test_net test_link test_graph test_peripherals test_midi test_net_osc_allocation test_dsp_allocation benchmark_state benchmark_graph benchmark_modulation benchmark_dsp)
         if(TARGET ${_test})
             tanh_ios_test_bundle(${_test} BUNDLE_ID_PREFIX com.tanh ${_ios_team})
         endif()

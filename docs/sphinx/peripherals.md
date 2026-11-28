@@ -10,7 +10,8 @@ own.
 |---|---|
 | `GpioInput.h` | One input line over the GPIO character device, with kernel debounce and edge events |
 | `I2cDevice.h` | Register reads and writes of one address on an i2c-dev bus |
-| `As5600.h` | The AMS AS5600 12-bit magnetic angle sensor: raw angle and magnet status |
+| `I2cRegisters.h` | The register access a sensor class goes through: `I2cDevice`, or a fake in tests |
+| `As5600.h` | The AMS AS5600 12-bit magnetic angle sensor: raw angle, magnet status and its filters |
 | `AngleTracker.h` | Raw angles in; position, motion, speed and the magnet calibration out |
 | `ToggleSwitch.h` | A switch on a GPIO line watched on its own thread, or a virtual one |
 
@@ -44,6 +45,83 @@ loop.run([&](double now_s) {
 The loop is Core's `thl::core::ControlLoop`: it needs nothing from this component. How it keeps
 its deadlines, skips and counts the ticks it misses, stops from a `SIGINT` / `SIGTERM` handler
 and sleeps on Windows is described in {ref}`core-control-loop`.
+
+## The AS5600's filters
+
+The AS5600 filters the angle before it reaches RAW ANGLE. At power-up it takes the values
+burnt into its one-time-programmable memory, and on a chip never burnt that is the slowest
+setting: the 16× slow filter, whose step response takes 2.2 ms, and no fast filter. For a
+control that should feel immediate (a crank driving a play head) set faster filters once at
+start-up, after the constructor and on the thread that reads the sensor:
+
+```cpp
+using thl::peripherals::As5600;
+
+As5600 sensor("/dev/i2c-1");
+const As5600::ConfigureResult result = sensor.configure_filters({
+    .m_slow_filter = As5600::SlowFilter::X2,
+    .m_fast_filter_threshold = As5600::FastFilterThreshold::Lsb6,
+});
+if (result != As5600::ConfigureResult::Ok) { /* log it; the sensor still reads */ }
+```
+
+`configure_filters()` sets three fields of the CONF register (0x07 / 0x08) and nothing else.
+The figures below are the ams AS5600 datasheet's, revision v1-06 (2018-Jun-20).
+
+The slow filter (`SlowFilter`, SF, Figure 31) trades its step response delay against the
+output noise (maximum RMS, 1 σ; a count is 1/4096 of a turn):
+
+| `SlowFilter` | SF | Step response | Noise |
+|---|---|---|---|
+| `X16` (power-up) | 00 | 2.2 ms | 0.015° (0.17 counts) |
+| `X8` | 01 | 1.1 ms | 0.021° (0.24 counts) |
+| `X4` | 10 | 0.55 ms | 0.030° (0.34 counts) |
+| `X2` | 11 | 0.286 ms | 0.043° (0.49 counts) |
+
+Even at 2× the noise stays far below the ±`motion_counts` (8) of jitter that
+`AngleTracker::is_moving()` ignores at rest.
+
+The fast filter (`FastFilterThreshold`, FTH, Figure 33) takes over when the input varies by
+more than its slow-to-fast threshold: after a step its output is within an error band two
+sampling periods later (at most 150 µs each) and then settles as the slow filter does. Below
+the fast-to-slow threshold the slow filter alone is in charge again. The codes are not in
+threshold order:
+
+| `FastFilterThreshold` | FTH | Slow to fast | Fast to slow |
+|---|---|---|---|
+| `SlowFilterOnly` (power-up) | 000 | | |
+| `Lsb6` | 001 | 6 LSB | 1 LSB |
+| `Lsb7` | 010 | 7 LSB | 1 LSB |
+| `Lsb9` | 011 | 9 LSB | 1 LSB |
+| `Lsb10` | 111 | 10 LSB | 4 LSB |
+| `Lsb18` | 100 | 18 LSB | 2 LSB |
+| `Lsb21` | 101 | 21 LSB | 2 LSB |
+| `Lsb24` | 110 | 24 LSB | 2 LSB |
+
+The third field is the hysteresis (`Hysteresis`, HYST: off, 1, 2 or 3 LSB); the datasheet
+gives its codes and nothing more.
+
+`configure_filters()` reads CONF, replaces the three fields, writes both bytes (0x07, then
+0x08) and reads CONF back. The power mode, the output stage, the PWM frequency, the watchdog
+and the two bits the datasheet leaves blank keep what they held, as the datasheet asks. It
+returns `Ok`, `TransferFailed` (a transfer failed; when it is the first read, nothing has
+been written, and when it is a later one, CONF may be partly written: the high byte without
+the low one, or both but not read back) or `Mismatch` (CONF reads back other than written).
+`read_configuration()` returns CONF, what it holds after a failure too, and
+`filters_from_conf()` decodes its filters, e.g. to log them.
+
+- CONF is volatile here: the chip goes back to its burnt values at every power-up, so
+  configure it at every start.
+- A new configuration takes at least 1 ms to reach the output.
+- In a low power mode (PM other than NOM; NOM at power-up unless burnt) the chip runs the
+  16× slow filter whatever SF holds.
+- `As5600` writes no register but CONF's two. It cannot issue the BURN commands (register
+  0xFF), which program the one-time-programmable memory permanently: BURN_SETTING once,
+  BURN_ANGLE three times.
+
+`As5600` reaches the chip through an `I2cRegisters`, which `I2cDevice` implements: the
+constructor that takes a bus path opens one, the other takes any `I2cRegisters` (the tests
+pass a fake that records every transfer).
 
 ## Switches
 
@@ -147,7 +225,10 @@ as 20.001°), and `turns()` then stays within 0.0006 turns (0.2°) of the true a
 
 The tests in `test/peripherals` need no device: the hardware classes are tested for their
 errors (a missing device, `/dev/null` instead of a GPIO chip or an I2C bus), their descriptor
-ownership on `/dev/null` descriptors (`FileDescriptor.*`) and the AS5600's register decoding.
+ownership on `/dev/null` descriptors (`FileDescriptor.*`) and the AS5600's register decoding,
+and `As5600` runs over a fake `I2cRegisters` (`As5600Registers.*`): the CONF bytes it writes
+for every filter setting, the fields it keeps, the read-back, the failed transfers, and that
+no write ever reaches the BURN register.
 What only a device can show, the reads, the edges, the watcher thread and the I2C transfers,
 is in `PeripheralsDevice.*` (`test_Devices.cpp`, Linux only). Each of those tests skips unless
 environment variables name a device:
@@ -176,5 +257,6 @@ TANH_TEST_GPIO_CHIP=/dev/gpiochip0 TANH_TEST_GPIO_LINE=21 TANH_TEST_I2C_BUS=/dev
 (their names are `GPIO0` to `GPIO27`); `i2cdetect -y 1` should show the sensor at `36`. Nothing
 else may hold the line while the tests run (a running phonograph does): the tests request it
 themselves. The I2C tests write one register back with the value it holds (ZPOS, which the
-AS5600 keeps only until power-off unless burnt) and address 0x7F, which the I2C
-specification reserves, to see a device that does not answer.
+AS5600 keeps only until power-off unless burnt), set the filters to 2× and 6 LSB and then
+back to what CONF held (volatile too), and address 0x7F, which the I2C specification
+reserves, to see a device that does not answer.

@@ -14,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -189,6 +190,40 @@ TEST(PeripheralsDevice, As5600ReadsAngleAndMagnet) {
     EXPECT_NE(magnet, As5600::Magnet::Unknown);
     std::printf("magnet status %d (0 ok, 1 too weak, 2 too strong, 3 not detected)\n",
                 static_cast<int>(magnet));
+}
+
+TEST(PeripheralsDevice, As5600ConfiguresItsFiltersAndPutsThemBack) {
+    TANH_REQUIRE_I2C(bus);
+    As5600 sensor(*bus);
+    const std::optional<uint16_t> before = sensor.read_configuration();
+    ASSERT_TRUE(before.has_value());
+    std::printf("CONF reads 0x%04x\n", static_cast<unsigned>(*before));
+
+    // Every transfer first, CONF put back last, and only then the checks: a failed ASSERT
+    // returns, and must not leave the chip with other filters than it had.
+    const As5600::FilterSettings fast{
+        .m_slow_filter = As5600::SlowFilter::X2,
+        .m_fast_filter_threshold = As5600::FastFilterThreshold::Lsb6,
+    };
+    const As5600::ConfigureResult configured = sensor.configure_filters(fast);
+    const std::optional<uint16_t> after = sensor.read_configuration();
+    // The datasheet gives a new configuration at least 1 ms to reach the output.
+    std::this_thread::sleep_for(2ms);
+    std::array<std::optional<uint32_t>, 20> raws{};
+    for (std::optional<uint32_t>& raw : raws) { raw = sensor.read_raw_angle(); }
+    // What it held (only until power-off anyway: CONF is not burnt).
+    const As5600::ConfigureResult restored =
+        sensor.configure_filters(As5600::filters_from_conf(*before));
+    const std::optional<uint16_t> restored_conf = sensor.read_configuration();
+
+    EXPECT_EQ(configured, As5600::ConfigureResult::Ok);
+    EXPECT_EQ(after, std::optional<uint16_t>(As5600::conf_with_filters(*before, fast)));
+    EXPECT_EQ(restored, As5600::ConfigureResult::Ok);
+    EXPECT_EQ(restored_conf, before);
+    for (size_t i = 0; i < raws.size(); ++i) {
+        ASSERT_TRUE(raws[i].has_value()) << "read " << i;
+        EXPECT_LT(*raws[i], As5600::k_counts_per_turn);
+    }
 }
 
 TEST(PeripheralsDevice, I2cDeviceReadsAndWritesRegisters) {

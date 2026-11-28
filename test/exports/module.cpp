@@ -146,6 +146,7 @@ extern "C" TANH_EXPORTS_MODULE_API std::size_t tanh_exports_entry() {
         tracker.update(0, 0.0);
         thl::peripherals::As5600 sensor("/dev/i2c-1");
         (void)sensor.read_raw_angle();
+        (void)sensor.configure_filters({});
         const thl::peripherals::ToggleSwitch toggle;
     }
 #endif

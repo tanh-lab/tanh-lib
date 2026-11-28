@@ -19,6 +19,48 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   `sampler::detail::SincKernel`; `VarispeedSettings.h` holds the settings and the limits
   `prepare()` checks. Tests: `VarispeedHead.*`, `VarispeedFollower.*`, `SincKernel.*`. Docs:
   `sampler.md`.
+- `thl::dsp::fx::SaturatorImpl`: an asymmetric tanh waveshaper, y = (tanh(g x + b) - tanh(b)) c,
+  for any number of channels in place. It is a `BaseProcessor` (prepare(), process(BufferView),
+  reset()) whose parameters a derived class gives through `get_parameter_float()`, as
+  `IntellijelWavefolderImpl` and `ParametricEqImpl` do:
+  - Drive, 0 to 24 dB.
+  - Asymmetry, 0 to 1: a bias of asymmetry (1 - 1/g) for even harmonics, which grows with the
+    drive from 0 (the rectified DC is left to a DC blocker). Near 0 dB only the bias vanishes:
+    just above Drive 0 a full-scale peak is still about 2.4 dB lower.
+  - Antialiasing: first-order ADAA on above 0.5, default on.
+
+  The level compensation c = 1 / (g (1 - tanh(b)^2)) is one over the slope at rest, so a quiet
+  signal keeps its level at any setting (-40 dBFS within 0.06 dB) and louder ones are
+  compressed. Up to asymmetry 0.6 no level comes out louder than it went in. The curve runs at
+  2x or 4x (chosen at construction) through `thl::dsp::utils::Oversampler` (new). Each 2x step
+  of the oversampler is a polyphase halfband FIR (Kaiser, 100 dB, 79 taps outside and 35
+  inside). `up()` and `down()` take spans of exact sizes, and the round trip is a whole number
+  of frames, `latency()`: 39 at 2x, 48 at 4x.
+
+  ADAA works at the oversampled rate on F(u) = log cosh(u + b) - u tanh(b): log cosh without
+  overflow, the difference in double (a -60 dBFS sine: -152 dBc noise floor, -52 dBc in float),
+  and the midpoint below a step of 1e-6. Without ADAA the curve is taken at the midpoint of
+  consecutive arguments, so both paths delay by the same half oversampled sample (which
+  `latency()` leaves out) and lower 20 kHz the same (0.47 dB at 4x). Switching ADAA crossfades
+  the two over 10 ms from a state kept primed. While the curve runs, `latency_samples()` reports
+  `latency()` with `LinearPhase`; with `LowLatency` it is 0 (the delay is a phase response) and
+  `process_with_dry()` gives the input through a second chain of the same filters and the
+  curve's linear part, so the wet and the dry of a quiet signal line up. Drive 0 is a bit-exact
+  bypass that runs no filter (latency 0), entered and left through a 10 ms crossfade. The
+  parameters are smoothed per block and ramped across it.
+
+  The oversampler and the saturator take a filter choice, `Oversampler::Filter`:
+  - `LinearPhase`, the default: the FIRs.
+  - `LowLatency`: polyphase-allpass IIR halfbands after Valenzuela and Constantinides (1983).
+    `prepare()` designs their elliptic coefficients (7 outer, 112 dB; 4 inner, 103 dB).
+    `latency()` is the round trip's group delay at 1 kHz of 48 kHz, rounded: 4 frames at 2x and
+    5 at 4x, rising to 9.1 and 10.6 at 19 kHz. `group_delay()` gives it at any frequency.
+
+  For the worst alias below 20 kHz of a 0 dBFS sine at 24 dB, 4x gives -55 dB with ADAA and
+  -31 dB without (9 kHz), and -55 dB and -25 dB (15 kHz). At 4x mono with ADAA, a 256-frame block
+  costs 16.6 us on an M1 performance core. Tests: `Saturator.*`, `Oversampler.*`, and
+  `DspAllocation.*` (its own executable, `test_dsp_allocation`). Benchmark: `BM_Saturator` in
+  `benchmark_dsp`, with ADAA on and off. Docs: `saturation.md`.
 - `thl::dsp::sampler::VarispeedWriter`: the counterpart of `VarispeedHead`, records an
   input stream onto a tape at a position that follows a `VarispeedFollower` (Position or
   Speed mode), like a cylinder that turns at the crank's speed while it is cut. Every
@@ -50,12 +92,21 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - `tanh::Peripherals` (`TANH_BUILD_PERIPHERALS`, off by default, depends on Core): the
   physical controls of an installation on Linux. `GpioInput` (one line over the GPIO uAPI v2
   character device, bias, active low, kernel debounce, edge events) and `I2cDevice`
-  (register access on i2c-dev) need no library; `As5600` reads the magnetic angle sensor's
-  RAW ANGLE and magnet STATUS; `ToggleSwitch` watches a GPIO line on its own thread or is
-  set from OSC, with a lock-free `is_on()`. The hardware classes build everywhere and throw
-  off Linux; there they throw `std::system_error` with the errno, an I2C register access is
-  one combined `I2C_RDWR` transfer, and opt-in tests (`PeripheralsDevice.*`) run them on a
-  device named by `TANH_TEST_GPIO_CHIP` / `TANH_TEST_GPIO_LINE` / `TANH_TEST_I2C_BUS`.
+  (register access on i2c-dev, an `I2cRegisters`) need no library; `As5600` reads the
+  magnetic angle sensor's RAW ANGLE and magnet STATUS and sets its filters in the volatile
+  CONF register with `configure_filters()`: the slow filter (`SlowFilter`, 16× to 2×, a step
+  response of 2.2 to 0.286 ms), the fast-filter threshold (`FastFilterThreshold`, slow filter
+  only or 6 to 24 LSB) and the hysteresis (`Hysteresis`). That is read, modify, write: the
+  power mode, output stage, PWM frequency, watchdog and the blank bits keep what they held,
+  CONF is read back, and a failed transfer or a mismatch is returned (`ConfigureResult`);
+  `read_configuration()`, `conf_with_filters()` and `filters_from_conf()` read and decode
+  CONF. `As5600` writes no other register, cannot issue the BURN commands (0xFF), and
+  reaches the chip through any `I2cRegisters` (a fake in the tests). `ToggleSwitch` watches a
+  GPIO line on its own thread or is set from OSC, with a lock-free `is_on()`. The hardware
+  classes build everywhere and throw off Linux; there they throw `std::system_error` with
+  the errno, an I2C register access is one combined `I2C_RDWR` transfer, and opt-in tests
+  (`PeripheralsDevice.*`) run them on a device named by `TANH_TEST_GPIO_CHIP` /
+  `TANH_TEST_GPIO_LINE` / `TANH_TEST_I2C_BUS`.
   `AngleTracker` turns raw angles and their times into the unwrapped position,
   `turns()` with an off-centre magnet's error removed, `is_moving()` (a stop seen within one
   60 ms window, sensor jitter below ±motion_counts ignored by a dead band), `rpm()` over one
@@ -63,8 +114,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   twice-per-turn error from 10 s of cranking (20° recovered to 0.004°, position within
   0.0006 turns; errors up to about 45° are fitted). The controls are read on Core's
   `thl::core::ControlLoop` (below). The desktop presets build the component.
-  Tests: `AngleTracker.*`, `ToggleSwitch.*`, `PeripheralsHardware.*`, `FileDescriptor.*`,
-  `PeripheralsDevice.*`. Docs: `peripherals.md`.
+  Tests: `AngleTracker.*`, `As5600Registers.*`, `ToggleSwitch.*`, `PeripheralsHardware.*`,
+  `FileDescriptor.*`, `PeripheralsDevice.*`. Docs: `peripherals.md`.
 - `thl::core::ControlLoop` (`core/ControlLoop.h`): a fixed-rate loop for control code (reading
   sensors, running a state machine) on the calling thread. It calls a tick on absolute
   deadlines, so the rate does not drift with the tick's duration or the wake-up latency; a tick

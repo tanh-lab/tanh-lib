@@ -197,6 +197,11 @@ Sample playback is split into components usable on their own:
   standalone granulator, and ``GrainProcessorImpl``, a voice that composes the
   engine and the player behind a parameter enum
 
+Among the effects, :cpp:class:`thl::dsp::fx::SaturatorImpl` is an asymmetric tanh
+waveshaper, level-compensated, oversampled 2x or 4x through
+:cpp:class:`thl::dsp::utils::Oversampler` and antiderivative anti-aliased (see
+:doc:`saturation`).
+
 Depends on Core; Signalsmith Stretch is fetched and linked privately for the
 pitch banks.
 
@@ -300,7 +305,8 @@ Peripherals
 ``tanh::Peripherals`` (``include/tanh/peripherals/``) reads the physical controls
 of an installation on Linux: :cpp:class:`thl::peripherals::GpioInput` and
 :cpp:class:`thl::peripherals::I2cDevice` over the GPIO and i2c-dev character
-devices, :cpp:class:`thl::peripherals::As5600` (a magnetic angle sensor) and
+devices, :cpp:class:`thl::peripherals::As5600` (a magnetic angle sensor, with
+its filters) and
 :cpp:class:`thl::peripherals::ToggleSwitch` (a GPIO line on its own thread, or a
 virtual switch). :cpp:class:`thl::peripherals::AngleTracker` turns raw angles
 into position, motion and speed and calibrates an off-centre magnet. They are

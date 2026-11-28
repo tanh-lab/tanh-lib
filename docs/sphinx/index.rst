@@ -46,6 +46,7 @@ Platforms: macOS 12+, iOS 14+, Android, Linux, Windows, WebAssembly.
    sampler
    slicing
    pitch
+   saturation
    audio_io
    recording
    midi
@@ -71,7 +72,7 @@ notes that used to live in the README. :doc:`host_parameters` drives the
 matrix from a host's parameter store; :doc:`transport` covers musical time
 (``TransportInfo``, host/internal/Link clocks) and Ableton Link;
 :doc:`motion_recording` records and loops gestures (a slider, an XY pad). :doc:`sampler`, :doc:`slicing` and :doc:`pitch` describe the sample playback
-components, :doc:`midi` the internal MIDI format, :doc:`net` networking: UDP, OSC with the
+components, :doc:`saturation` the oversampled saturator, :doc:`midi` the internal MIDI format, :doc:`net` networking: UDP, OSC with the
 State bridge and HTTPS asset delivery, :doc:`peripherals` the switches and angle sensors of an
 installation.
 
