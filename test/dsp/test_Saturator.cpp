@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <numbers>
 #include <random>
 #include <span>
@@ -285,6 +286,50 @@ TEST(Saturator, AsymmetryAddsEvenHarmonics) {
         RecordProperty("H3_dB_at_" + std::to_string(asymmetry), std::to_string(h3));
     }
     EXPECT_GT(previous_h2, -20.0);
+}
+
+// THD and the even/odd balance of a -12 dBFS 1 kHz sine at drives 6 / 12 / 24 dB and
+// asymmetries 0 / 0.3 / 1, against the measured table (H2, H3 in dB re the fundamental, THD in
+// %) with margins of 1 dB and 5 % of the THD. Asymmetry 0 makes no H2 (below -100 dB).
+TEST(Saturator, HarmonicsAgainstDriveAndAsymmetry) {
+    struct Expected {
+        float m_drive_db;
+        float m_asymmetry;
+        double m_h2_db;  // NaN: below -100 dB
+        double m_h3_db;
+        double m_thd_percent;
+    };
+    constexpr double k_none = std::numeric_limits<double>::quiet_NaN();
+    const std::array expected{
+        Expected{6.0f, 0.0f, k_none, -34.2, 1.95},
+        Expected{6.0f, 0.3f, -29.5, -34.7, 3.83},
+        Expected{6.0f, 1.0f, -19.5, -41.7, 10.57},
+        Expected{12.0f, 0.0f, k_none, -23.6, 6.65},
+        Expected{12.0f, 0.3f, -22.2, -24.5, 9.90},
+        Expected{12.0f, 1.0f, -12.5, -45.0, 23.9},
+        Expected{24.0f, 0.0f, k_none, -11.4, 29.9},
+        Expected{24.0f, 0.3f, -23.6, -11.5, 30.4},
+        Expected{24.0f, 1.0f, -13.1, -13.7, 34.7},
+    };
+    for (const Expected& e : expected) {
+        const std::vector<double> levels =
+            harmonics(e.m_drive_db, e.m_asymmetry, k_minus_12_dbfs, 19);
+        const double h2 = db(levels[1] / levels[0]);
+        const double h3 = db(levels[2] / levels[0]);
+        const double thd_percent = 100.0 * thd(levels);
+        const std::string name = std::to_string(static_cast<int>(e.m_drive_db)) + "dB_asym_" +
+                                 std::to_string(e.m_asymmetry);
+        RecordProperty("H2_dB_" + name, std::to_string(h2));
+        RecordProperty("H3_dB_" + name, std::to_string(h3));
+        RecordProperty("THD_percent_" + name, std::to_string(thd_percent));
+        if (std::isnan(e.m_h2_db)) {
+            EXPECT_LT(h2, -100.0) << name;
+        } else {
+            EXPECT_NEAR(h2, e.m_h2_db, 1.0) << name;
+        }
+        EXPECT_NEAR(h3, e.m_h3_db, 1.0) << name;
+        EXPECT_NEAR(thd_percent, e.m_thd_percent, 0.05 * e.m_thd_percent) << name;
+    }
 }
 
 TEST(Saturator, DistortionGrowsWithDrive) {

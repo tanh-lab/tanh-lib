@@ -144,16 +144,18 @@ TEST(Oversampler, RoundTripIsTheInputDelayedByTheLatency) {
     }
 }
 
+// The spec's passband: within 0.01 dB up to 20.0 kHz, both filters.
 TEST(Oversampler, PassbandIsFlatTo20kHz) {
     for (const Filter filter : {Filter::LinearPhase, Filter::LowLatency}) {
         for (const Factor factor : {Factor::Two, Factor::Four}) {
-            for (const double frequency : {100.0, 1000.0, 5000.0, 10000.0, 15000.0, 19500.0}) {
+            for (const double frequency :
+                 {100.0, 1000.0, 5000.0, 10000.0, 15000.0, 19500.0, 20000.0}) {
                 Oversampler oversampler;
                 oversampler.prepare(factor, 1, 256, filter);
                 const std::vector<float> input = sine(60000, frequency, 0.5);
                 const std::vector<float> output = round_trip(oversampler, input, 256);
                 const double gain = amplitude_at(output, frequency) / 0.5;
-                EXPECT_NEAR(db(gain), 0.0, 0.005)
+                EXPECT_NEAR(db(gain), 0.0, 0.01)
                     << "factor " << oversampler.factor() << ", " << frequency << " Hz, filter "
                     << static_cast<int>(filter);
             }
@@ -163,6 +165,7 @@ TEST(Oversampler, PassbandIsFlatTo20kHz) {
 
 // A 9 kHz sine and its images (48 kHz - 9 kHz, ...) all sit on whole bins of a 2^n FFT at the
 // oversampled rate, so the spectrum shows them without leakage.
+// The spec's stopband: images at least 96 dB down, both filters.
 TEST(Oversampler, UpsamplingLeavesNoImages) {
     for (const Filter filter : {Filter::LinearPhase, Filter::LowLatency}) {
         for (const Factor factor : {Factor::Two, Factor::Four}) {
@@ -186,7 +189,7 @@ TEST(Oversampler, UpsamplingLeavesNoImages) {
                 if (k != signal_bin) { worst = std::max(worst, amplitudes[k]); }
             }
             EXPECT_NEAR(amplitudes[signal_bin], 0.5, 1e-3);
-            EXPECT_LT(db(worst / amplitudes[signal_bin]), -95.0)
+            EXPECT_LT(db(worst / amplitudes[signal_bin]), -96.0)
                 << "factor " << f << ", filter " << static_cast<int>(filter);
         }
     }
@@ -223,7 +226,7 @@ TEST(Oversampler, DownsamplingRemovesWhatWouldFold) {
             for (size_t n = 1024; n < output.size(); ++n) {
                 peak = std::max(peak, std::abs(output[n]));
             }
-            EXPECT_LT(db(peak / 0.5), -95.0) << "factor " << f << ", " << c.m_frequency
+            EXPECT_LT(db(peak / 0.5), -96.0) << "factor " << f << ", " << c.m_frequency
                                              << " Hz, filter " << static_cast<int>(filter);
         }
     }
