@@ -24,6 +24,8 @@ all in namespace `thl`:
 - **tanh::Midi** -- MIDI 1.0 and MIDI 2.0 as Universal MIDI Packets, device
   input (macOS, iOS, Android) and a lock-free queue to the audio thread
 - **tanh::Link** -- Ableton Link session and Link Audio (off by default)
+- **tanh::Peripherals** -- GPIO switches, I2C sensors (AS5600 angle) and a
+  fixed-rate control loop on Linux; crank position, motion and speed (off by default)
 
 Platforms: macOS 12+, iOS 14+, Android, Linux, Windows, WebAssembly.
 
@@ -64,6 +66,7 @@ Windows, WebAssembly and sanitizer presets.
 | `TANH_NET_OSC` | ON | Net: OSC 1.0 codec, `Router` and, with State, `StateOscBridge` (Net then links State); defines `TANH_NET_OSC_ENABLED` |
 | `TANH_BUILD_LINK` | OFF | Build the Link component (Ableton Link: C++ SDK on macOS/Linux/Windows, LinkKit on iOS (CMake 3.28+); other platforms are a configure error; GPLv2+/proprietary licence) |
 | `TANH_BUILD_GRAPH` | OFF | Build the Graph component (needs DSP) |
+| `TANH_BUILD_PERIPHERALS` | OFF | Build the Peripherals component (GPIO, I2C, AS5600, control loop; the hardware classes throw off Linux) |
 | `TANH_BUILD_MIDI` | ON | Build the Midi component |
 | `TANH_WITH_TESTS` | ON | Build test targets |
 | `TANH_WITH_EXAMPLES` | ON | Build the example projects (iOS audio-io app) |
@@ -86,7 +89,7 @@ set(TANH_WITH_EXAMPLES OFF)
 add_subdirectory(modules/tanh-lib)
 
 # or from an installed prefix
-find_package(tanh REQUIRED COMPONENTS Core DSP)   # Core Parameters State DSP Resonator Modulation AudioIO Net Link Graph Midi
+find_package(tanh REQUIRED COMPONENTS Core DSP)   # Core Parameters State DSP Resonator Modulation AudioIO Net Link Graph Peripherals Midi
 
 target_link_libraries(app PRIVATE tanh::Core tanh::DSP)
 ```
@@ -131,7 +134,8 @@ tanh-lib is licensed per component:
   their objects, while a shared `tanh_dsp` also carries the AGPL code.
 
 - **AGPL-3.0** — all other components and files (`parameters`, `state`, `dsp`, `resonator`,
-  `modulation`, `audio-io`, `net`, `link`, `graph`, `midi`) and files (see [`LICENSE`](LICENSE)).
+  `modulation`, `audio-io`, `net`, `link`, `graph`, `peripherals`, `midi`) and files (see
+  [`LICENSE`](LICENSE)).
 
 - **Ableton Link** — `TANH_BUILD_LINK` fetches the Link SDK (GPLv2+ or a
   proprietary licence from Ableton) on desktop and LinkKit (proprietary only) on

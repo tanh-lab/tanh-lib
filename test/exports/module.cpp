@@ -46,6 +46,14 @@
 #endif
 #endif
 #endif
+#ifdef TANH_PERIPHERALS_ENABLED
+#include <tanh/peripherals/AngleTracker.h>
+#include <tanh/peripherals/As5600.h>
+#include <tanh/peripherals/ControlLoop.h>
+#include <tanh/peripherals/ToggleSwitch.h>
+
+#include <chrono>
+#endif
 
 #include <cstddef>
 #include <optional>
@@ -126,6 +134,17 @@ extern "C" TANH_EXPORTS_MODULE_API std::size_t tanh_exports_entry() {
         thl::net::osc::StateOscBridge bridge(state, sender);
         bridge.attach(router);
 #endif
+    }
+#endif
+#ifdef TANH_PERIPHERALS_ENABLED
+    if (references[0] == nullptr) {
+        thl::peripherals::AngleTracker tracker;
+        tracker.update(0, 0.0);
+        thl::peripherals::As5600 sensor("/dev/i2c-1");
+        (void)sensor.read_raw_angle();
+        const thl::peripherals::ToggleSwitch toggle;
+        thl::peripherals::ControlLoop loop(std::chrono::milliseconds(4));
+        loop.request_stop();
     }
 #endif
 #ifdef TANH_DSP_ENABLED

@@ -1,0 +1,232 @@
+// The hardware paths on real devices, opt-in: every test skips unless environment variables
+// name a device (CI has none). On a Raspberry Pi, see docs/sphinx/peripherals.md, "Testing on
+// the hardware":
+//
+//   TANH_TEST_GPIO_CHIP, TANH_TEST_GPIO_LINE   a line with a switch (or a jumper) to ground
+//   TANH_TEST_GPIO_INTERACTIVE=1               also the tests that ask you to flip the switch
+//   TANH_TEST_I2C_BUS                          a bus with an AS5600 at 0x36
+#include <gtest/gtest.h>
+#include <tanh/peripherals/As5600.h>
+#include <tanh/peripherals/GpioInput.h>
+#include <tanh/peripherals/I2cDevice.h>
+#include <tanh/peripherals/ToggleSwitch.h>
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <thread>
+#include <utility>
+
+using thl::peripherals::As5600;
+using thl::peripherals::GpioInput;
+using thl::peripherals::I2cDevice;
+using thl::peripherals::ToggleSwitch;
+using namespace std::chrono_literals;
+
+namespace {
+
+constexpr auto k_flip_timeout = 15s;
+// AS5600 ZPOS (start position), high and low byte: volatile until burnt, so writing back what
+// it holds changes nothing.
+constexpr uint8_t k_register_zpos_high = 0x01;
+constexpr uint8_t k_register_zpos_low = 0x02;
+// Reserved for future purposes by the I2C specification: no device answers it.
+constexpr uint8_t k_absent_address = 0x7F;
+
+std::optional<std::string> environment(const char* name) {
+    const char* value = std::getenv(name);  // NOLINT(concurrency-mt-unsafe): read before any thread
+    if (value == nullptr || *value == '\0') { return std::nullopt; }
+    return std::string(value);
+}
+
+struct GpioLine {
+    std::string m_chip;
+    unsigned m_line{0};
+};
+
+std::optional<GpioLine> gpio_line() {
+    const std::optional<std::string> chip = environment("TANH_TEST_GPIO_CHIP");
+    const std::optional<std::string> line = environment("TANH_TEST_GPIO_LINE");
+    if (!chip || !line) { return std::nullopt; }
+    return GpioLine{.m_chip = *chip, .m_line = static_cast<unsigned>(std::stoul(*line))};
+}
+
+bool interactive() {
+    return environment("TANH_TEST_GPIO_INTERACTIVE") == std::optional<std::string>("1");
+}
+
+/// Waits up to k_flip_timeout for an edge, telling the person at the switch what to do.
+std::optional<bool> wait_for_flip(GpioInput& input, const char* what) {
+    std::printf("[ ACTION   ] %s within %lld s\n",
+                what,
+                static_cast<long long>(k_flip_timeout.count()));
+    std::fflush(stdout);
+    const auto end = std::chrono::steady_clock::now() + k_flip_timeout;
+    while (std::chrono::steady_clock::now() < end) {
+        if (const std::optional<bool> level = input.wait_for_edge(100ms)) { return level; }
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+#define TANH_REQUIRE_GPIO(name)                       \
+    const std::optional<GpioLine> name = gpio_line(); \
+    if (!(name)) { GTEST_SKIP() << "set TANH_TEST_GPIO_CHIP and TANH_TEST_GPIO_LINE"; }
+
+#define TANH_REQUIRE_I2C(name)                                                \
+    const std::optional<std::string> name = environment("TANH_TEST_I2C_BUS"); \
+    if (!(name)) { GTEST_SKIP() << "set TANH_TEST_I2C_BUS (a bus with an AS5600)"; }
+
+TEST(PeripheralsDevice, GpioInputReadsTheLine) {
+    TANH_REQUIRE_GPIO(device);
+    GpioInput input(device->m_chip, device->m_line);
+    const bool level = input.read();
+    std::printf("line %u of %s reads %s\n",
+                device->m_line,
+                device->m_chip.c_str(),
+                level ? "active" : "inactive");
+    EXPECT_EQ(input.read(), level);
+    // Nobody touches the switch: no edge, or one that agrees with the line.
+    const std::optional<bool> edge = input.wait_for_edge(50ms);
+    if (edge) { EXPECT_EQ(*edge, input.read()); }
+}
+
+TEST(PeripheralsDevice, GpioInputHoldsTheLineUntilItsLastOwnerIsDestroyed) {
+    TANH_REQUIRE_GPIO(device);
+    std::optional<GpioInput> first;
+    first.emplace(device->m_chip, device->m_line);
+    // A requested line is busy for everyone else.
+    EXPECT_THROW(static_cast<void>(GpioInput(device->m_chip, device->m_line)), std::system_error);
+
+    GpioInput moved(std::move(*first));
+    first.reset();  // the moved-from input is destroyed: the line must stay requested
+    EXPECT_THROW(static_cast<void>(GpioInput(device->m_chip, device->m_line)), std::system_error);
+    EXPECT_NO_THROW(static_cast<void>(moved.read()));
+
+    std::optional<GpioInput> assigned;
+    assigned.emplace(std::move(moved));
+    // The moved-from state is what is tested here.
+    // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    EXPECT_THROW(static_cast<void>(moved.read()), std::runtime_error);
+    EXPECT_FALSE(moved.wait_for_edge(10ms).has_value());
+    // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    assigned.reset();  // the last owner: the line is free again
+    EXPECT_NO_THROW(static_cast<void>(GpioInput(device->m_chip, device->m_line)));
+}
+
+TEST(PeripheralsDevice, ToggleSwitchStartsAtTheLinesLevelAndStopsItsWatcher) {
+    TANH_REQUIRE_GPIO(device);
+    bool level = false;
+    {
+        const GpioInput input(device->m_chip, device->m_line);
+        level = input.read();
+    }
+    const auto created = std::chrono::steady_clock::now();
+    {
+        const ToggleSwitch toggle(device->m_chip, device->m_line);
+        EXPECT_TRUE(toggle.is_hardware());
+        EXPECT_EQ(toggle.is_on(), level);
+        std::this_thread::sleep_for(50ms);
+    }  // stops and joins the watcher, which waits for edges 100 ms at a time
+    EXPECT_LT(std::chrono::steady_clock::now() - created, 500ms);
+    // ... and releases the line.
+    EXPECT_NO_THROW(static_cast<void>(GpioInput(device->m_chip, device->m_line)));
+}
+
+TEST(PeripheralsDevice, AFlipIsAnEdgeAndAToggleSwitchCallback) {
+    TANH_REQUIRE_GPIO(device);
+    if (!interactive()) { GTEST_SKIP() << "set TANH_TEST_GPIO_INTERACTIVE=1 and flip the switch"; }
+
+    bool after_first_flip = false;
+    {
+        GpioInput input(device->m_chip, device->m_line);
+        const bool before = input.read();
+        const std::optional<bool> edge = wait_for_flip(input, "Flip the switch");
+        ASSERT_TRUE(edge.has_value()) << "no edge";
+        EXPECT_EQ(*edge, !before);
+        std::this_thread::sleep_for(100ms);  // past the debounce
+        after_first_flip = input.read();
+        EXPECT_EQ(after_first_flip, *edge);
+    }
+
+    std::atomic<int> calls{0};
+    std::atomic<bool> last{after_first_flip};
+    const ToggleSwitch toggle(device->m_chip, device->m_line, [&](bool on) {
+        last = on;
+        calls.fetch_add(1);
+    });
+    EXPECT_EQ(toggle.is_on(), after_first_flip);
+    std::printf("[ ACTION   ] Flip it back within %lld s\n",
+                static_cast<long long>(k_flip_timeout.count()));
+    std::fflush(stdout);
+    const auto end = std::chrono::steady_clock::now() + k_flip_timeout;
+    while (calls.load() == 0 && std::chrono::steady_clock::now() < end) {
+        std::this_thread::sleep_for(10ms);
+    }
+    ASSERT_GT(calls.load(), 0) << "no callback";
+    EXPECT_EQ(last.load(), !after_first_flip);
+    EXPECT_EQ(toggle.is_on(), last.load());
+}
+
+TEST(PeripheralsDevice, As5600ReadsAngleAndMagnet) {
+    TANH_REQUIRE_I2C(bus);
+    As5600 sensor(*bus);
+    for (int i = 0; i < 20; ++i) {
+        const std::optional<uint32_t> raw = sensor.read_raw_angle();
+        ASSERT_TRUE(raw.has_value()) << "read " << i;
+        EXPECT_LT(*raw, As5600::k_counts_per_turn);
+    }
+    const As5600::Magnet magnet = sensor.read_magnet_status();
+    EXPECT_NE(magnet, As5600::Magnet::Unknown);
+    std::printf("magnet status %d (0 ok, 1 too weak, 2 too strong, 3 not detected)\n",
+                static_cast<int>(magnet));
+}
+
+TEST(PeripheralsDevice, I2cDeviceReadsAndWritesRegisters) {
+    TANH_REQUIRE_I2C(bus);
+    I2cDevice device(*bus, As5600::k_address);
+    std::array<uint8_t, 2> zpos{};
+    ASSERT_TRUE(device.read_registers(k_register_zpos_high, zpos));
+    ASSERT_TRUE(device.write_register(k_register_zpos_low, zpos[1]));  // the value it holds
+    std::array<uint8_t, 1> low{};
+    ASSERT_TRUE(device.read_registers(k_register_zpos_low, low));
+    EXPECT_EQ(low[0], zpos[1]);
+    // Several registers in one transfer agree with the sensor class.
+    std::array<uint8_t, 2> raw{};
+    ASSERT_TRUE(device.read_registers(As5600::k_register_raw_angle, raw));
+    EXPECT_LT(As5600::raw_angle_from_registers(raw[0], raw[1]), As5600::k_counts_per_turn);
+    EXPECT_TRUE(device.read_registers(As5600::k_register_status, std::span<uint8_t>{}));
+}
+
+TEST(PeripheralsDevice, I2cDeviceMovesItsBus) {
+    TANH_REQUIRE_I2C(bus);
+    I2cDevice first(*bus, As5600::k_address);
+    I2cDevice second(std::move(first));
+    std::array<uint8_t, 1> status{};
+    EXPECT_TRUE(second.read_registers(As5600::k_register_status, status));
+    // The moved-from state is what is tested here: no bus, no transfer.
+    // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    EXPECT_FALSE(first.read_registers(As5600::k_register_status, status));
+    EXPECT_FALSE(first.write_register(k_register_zpos_low, 0));
+    // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    I2cDevice third(*bus, k_absent_address);
+    third = std::move(second);  // closes the bus of the absent device, takes the sensor's
+    EXPECT_TRUE(third.read_registers(As5600::k_register_status, status));
+}
+
+TEST(PeripheralsDevice, I2cDeviceReportsADeviceThatDoesNotAnswer) {
+    TANH_REQUIRE_I2C(bus);
+    I2cDevice absent(*bus, k_absent_address);
+    std::array<uint8_t, 1> value{};
+    EXPECT_FALSE(absent.read_registers(0x00, value));
+    EXPECT_FALSE(absent.write_register(0x00, 0x00));
+}
