@@ -18,6 +18,12 @@ namespace thl::inline THL_ABI_NAMESPACE::peripherals {
 /// register (0x07/0x08, configure_filters()). Positive direction is the sensor's (its DIR pin).
 /// Feed the raw angles to an AngleTracker for position, motion and speed.
 ///
+/// CONF is 16 bits, the high byte (bits 15:8) in register 0x07 and the low byte (7:0) in 0x08
+/// (datasheet Figure 22): PM 1:0 (power mode), HYST 3:2 (hysteresis), OUTS 5:4 (output stage),
+/// PWMF 7:6 (PWM frequency), SF 9:8 (slow filter), FTH 12:10 (fast filter threshold), WD 13
+/// (watchdog); bits 15:14 are unused (blank in the datasheet). configure_filters() sets SF,
+/// FTH and HYST and writes every other bit back as it read it.
+///
 /// The only registers it writes are CONF's two, which the chip keeps until power-off. It
 /// cannot issue the BURN commands (register 0xFF), which program the one-time-programmable
 /// memory permanently and only a limited number of times. Register values and figures here are
