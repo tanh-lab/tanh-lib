@@ -1,0 +1,144 @@
+#pragma once
+
+#include <tanh/core/AbiNamespace.h>
+#include <tanh/core/BufferView.h>
+#include <tanh/core/Exports.h>
+#include <tanh/dsp/BaseProcessor.h>
+#include <tanh/dsp/utils/Oversampler.h>
+#include <tanh/utils/RealtimeSanitizer.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace thl::inline THL_ABI_NAMESPACE::dsp::fx {
+
+/**
+ * @brief An asymmetric tanh saturator, oversampled 2x or 4x and level-compensated, for any
+ * number of channels in place.
+ *
+ * The curve is y = (tanh(g x + b) - tanh(b)) c:
+ * - g = 10^(Drive / 20), Drive in dB (0 to k_max_drive_db);
+ * - b = Asymmetry k_max_bias, a bias (Asymmetry 0 to 1) that clips one half-wave earlier than
+ *   the other and so adds even harmonics. Subtracting tanh(b) keeps silence silent. The DC that
+ *   the asymmetric clipping rectifies out of a signal is left in, for a DC blocker downstream;
+ * - c = compensation(), the gain that keeps a sine of peak k_reference_level (-12 dBFS) at its
+ *   RMS. Drive then changes the character of a signal at that level, not its loudness.
+ *   Quieter signals come out louder, and louder ones quieter, as the curve compresses them.
+ *
+ * The curve runs at 2x or 4x the sample rate (utils::Oversampler, chosen at construction), so
+ * harmonics up to the oversampled Nyquist frequency are filtered out instead of folding back.
+ * While it runs, the output lags the input by latency() frames, and latency_samples() says so.
+ *
+ * Drive 0 is a bypass: process() leaves the samples bit for bit as they were and runs no
+ * filter, and latency_samples() is 0 (max_latency_samples() is latency()). Leaving or entering
+ * the bypass crossfades between the dry input and the curve's output over k_crossfade_ms. The
+ * dry input is not delayed, so the crossfade combs briefly where it mixes the two.
+ *
+ * A derived class gives the parameters through get_parameter_float(): Drive (dB, clamped to
+ * [0, k_max_drive_db]) and Asymmetry (clamped to [0, 1]); NaN is 0. They are read at the start
+ * of every process() call at @p modulation_offset, so process_modulated() applies them at its
+ * change points, and once in prepare(), so the first block starts at them. Between reads they
+ * are smoothed towards what was read (time constant k_smoothing_ms) and the curve ramps
+ * linearly across the block, so a step does not click.
+ *
+ * process_with_dry() is BaseProcessor's: the curve's filters are linear-phase, so the dry
+ * signal with the phase of process() is the input itself (undelayed, as BaseProcessor's
+ * contract asks).
+ *
+ * Threads: prepare() allocates. process() and reset() are real-time safe and belong to the
+ * audio thread. Denormals are left to the host's flush-to-zero.
+ */
+class TANH_API SaturatorImpl : public BaseProcessor {
+public:
+    static constexpr float k_max_drive_db = 24.0f;
+    /// The bias at Asymmetry 1.
+    static constexpr float k_max_bias = 1.0f;
+    /// The peak of the sine compensation() keeps at its RMS: -12 dBFS.
+    static constexpr float k_reference_level = 0.25f;
+    static constexpr double k_smoothing_ms = 20.0;
+    static constexpr double k_crossfade_ms = 10.0;
+
+    explicit SaturatorImpl(utils::Oversampler::Factor factor = utils::Oversampler::Factor::Four);
+
+    /// Allocates the state of @p num_channels channels for blocks of up to
+    /// @p samples_per_block frames (longer blocks are processed in pieces), clears it and reads
+    /// the parameters, which start there without a ramp.
+    /// @throws std::invalid_argument if @p sample_rate is not positive and finite or
+    ///         @p samples_per_block is 0.
+    void prepare(const double& sample_rate,
+                 const size_t& samples_per_block,
+                 const size_t& num_channels) override;
+
+    /// Saturates @p buffer in place; channels beyond the prepared count pass unchanged.
+    void process(thl::core::BufferView buffer,
+                 uint32_t modulation_offset = 0) TANH_NONBLOCKING_FUNCTION override;
+
+    /// Clears the filters' state and ends the smoothing and any crossfade at the parameters
+    /// last read.
+    void reset() TANH_NONBLOCKING_FUNCTION override;
+
+    [[nodiscard]] utils::Oversampler::Factor factor() const { return m_factor; }
+    /// Frames by which the curve's output lags its input: the oversampler's round trip, 39 at
+    /// 2x and 48 at 4x (after prepare()).
+    [[nodiscard]] size_t latency() const { return m_oversampler.latency(); }
+    /// True while process() passes the samples through: Drive 0 and no crossfade under way.
+    [[nodiscard]] bool is_bypassed() const { return !m_active; }
+
+    /// The curve settled at @p drive_db and @p asymmetry, without oversampling: what a slow
+    /// signal goes through (for a plot, or a test). Drive 0 is the identity.
+    [[nodiscard]] static float shape(float x, float drive_db, float asymmetry);
+    /// The output gain c of the curve at @p drive_db and @p asymmetry: a sine of peak
+    /// k_reference_level comes out at the RMS it went in with, its DC not counted.
+    [[nodiscard]] static float compensation(float drive_db, float asymmetry);
+
+protected:
+    enum Parameter {
+        Drive = 0,
+        Asymmetry = 1,
+
+        NumParameters = 2
+    };
+
+    virtual float get_parameter_float(Parameter parameter, uint32_t modulation_offset = 0) = 0;
+
+private:
+    /// The curve's coefficients at one moment: gain, bias, tanh(bias) and output gain.
+    struct Curve {
+        float m_gain = 1.0f;
+        float m_bias = 0.0f;
+        float m_tanh_bias = 0.0f;
+        float m_output = 1.0f;
+
+        friend bool operator==(const Curve&, const Curve&) = default;
+    };
+
+    [[nodiscard]] static Curve curve_at(float drive_db, float asymmetry) TANH_NONBLOCKING_FUNCTION;
+    void read_parameters(uint32_t modulation_offset) TANH_NONBLOCKING_FUNCTION;
+    /// Frames [offset, offset + num_samples) of @p buffer, num_samples <= m_max_block.
+    void process_block(thl::core::BufferView& buffer,
+                       size_t num_channels,
+                       size_t offset,
+                       size_t num_samples) TANH_NONBLOCKING_FUNCTION;
+    void shape_block(float* samples,
+                     size_t num_samples,
+                     const Curve& from,
+                     const Curve& to) const TANH_NONBLOCKING_FUNCTION;
+
+    utils::Oversampler::Factor m_factor;
+    double m_sample_rate = 48000.0;
+    size_t m_max_block = 0;
+    float m_target_drive_db = 0.0f;
+    float m_target_asymmetry = 0.0f;
+    float m_drive_db = 0.0f;   // smoothed
+    float m_asymmetry = 0.0f;  // smoothed
+    Curve m_curve;             // at the smoothed values, the end of the last block
+    bool m_active = false;     // the curve runs (Drive > 0, or the crossfade out of it)
+    float m_mix = 0.0f;        // the curve's share of the output, 1 outside a crossfade
+    float m_mix_step = 0.0f;   // per frame
+    utils::Oversampler m_oversampler;
+    std::vector<float> m_oversampled;  // max_block * factor
+    std::vector<float> m_dry;          // max_block: one channel's input during a crossfade
+};
+
+}  // namespace thl::inline THL_ABI_NAMESPACE::dsp::fx

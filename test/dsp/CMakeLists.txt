@@ -52,6 +52,7 @@ target_sources(${PROJECT_NAME} PRIVATE
 	test_LookaheadLimiter.cpp
 	test_Crossfade.cpp
 	test_Oversampler.cpp
+	test_Saturator.cpp
 )
 
 if(TARGET tanh_resonator)
