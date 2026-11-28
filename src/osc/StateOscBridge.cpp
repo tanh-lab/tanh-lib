@@ -52,7 +52,8 @@ bool is_number(ArgType type) noexcept {
            type == ArgType::Float64;
 }
 
-/// @p value wrapped into [min, max), as Range::wrap() does in float.
+/// @p value wrapped into [min, max), as Range::wrap() does. Not Range::wrap() itself: it works
+/// in float, and a double parameter would lose its precision on the way.
 double wrap(double value, double min, double max) noexcept {
     const double span = max - min;
     if (span <= 0.0) { return min; }
@@ -73,6 +74,15 @@ bool in_range(double value, const Range& range) noexcept {
         as_float = static_cast<float>(value);
     }
     return as_float >= range.m_min && as_float <= range.m_max;
+}
+
+/// @p value (already truncated) as an int, clamped to the range of int. State has the same
+/// conversion for JSON (double_to_int() in State.cpp), but not in its API, and set_in_root()
+/// with a double casts without clamping, which is undefined beyond the range of int.
+int to_int(double value) noexcept {
+    constexpr auto k_int_min = static_cast<double>(std::numeric_limits<int>::min());
+    constexpr auto k_int_max = static_cast<double>(std::numeric_limits<int>::max());
+    return static_cast<int>(std::clamp(value, k_int_min, k_int_max));
 }
 
 /// `<address> <key> <value>` for @p parameter in @p buffer (resized to fit).
@@ -219,10 +229,7 @@ void StateOscBridge::handle_set(const MessageView& message,
                 } else if (definition.m_type == ParameterType::Float) {
                     m_state.set_in_root(path, static_cast<float>(value));
                 } else {
-                    constexpr auto k_int_min = static_cast<double>(std::numeric_limits<int>::min());
-                    constexpr auto k_int_max = static_cast<double>(std::numeric_limits<int>::max());
-                    m_state.set_in_root(path,
-                                        static_cast<int>(std::clamp(value, k_int_min, k_int_max)));
+                    m_state.set_in_root(path, to_int(value));
                 }
                 return;
             }

@@ -9,6 +9,8 @@
 #include <tanh/osc/StateOscBridge.h>
 #include <tanh/osc/Udp.h>
 #include <tanh/parameters/ParameterDefinitions.h>
+#include <tanh/state/Parameter.h>
+#include <tanh/state/ParameterListener.h>
 #include <tanh/state/State.h>
 
 #include <array>
@@ -20,6 +22,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -238,6 +241,58 @@ TEST_F(StateOscBridgeTest, TakesADoubleAtABoundThatAFloatCannotHold) {
     expect_error("crank.window_s", "out of range");
     EXPECT_EQ(m_state.get<double>("noise.grain_s"), 0.025);
     EXPECT_EQ(m_state.get<double>("crank.window_s"), 0.5);
+}
+
+TEST_F(StateOscBridgeTest, TruncatesAndClampsAnInt) {
+    m_state.create("logic.offset",
+                   ParameterDefinition::make_int("Offset", Range::linear(-1e10f, 1e10f), 0));
+
+    set("/param/logic/offset", [](MessageBuilder& b) { b.add(-7.9); });
+    EXPECT_EQ(m_state.get<int>("logic.offset"), -7);  // toward zero
+    set("/param/logic/offset", [](MessageBuilder& b) { b.add(5e9); });
+    EXPECT_EQ(m_state.get<int>("logic.offset"), std::numeric_limits<int>::max());
+    set("/param/logic/offset", [](MessageBuilder& b) { b.add(-5e9); });
+    EXPECT_EQ(m_state.get<int>("logic.offset"), std::numeric_limits<int>::min());
+    set("/param/logic/offset", [](MessageBuilder& b) { b.add(int64_t{1} << 33); });  // 8.6e9
+    EXPECT_EQ(m_state.get<int>("logic.offset"), std::numeric_limits<int>::max());
+    EXPECT_TRUE(m_inbox.stays_empty());
+
+    // Beyond the definition's range it is refused, before any clamping.
+    set("/param/logic/offset", [](MessageBuilder& b) { b.add(int64_t{1} << 40); });
+    expect_error("logic.offset", "out of range");
+    EXPECT_EQ(m_state.get<int>("logic.offset"), std::numeric_limits<int>::max());
+}
+
+TEST_F(StateOscBridgeTest, WrapsAnIntIntoAPeriodicRange) {
+    m_state.create(
+        "crank.semitone",
+        ParameterDefinition::make_int("Semitone", Range::periodic(0.0f, 12.0f, 1.0f), 0));
+
+    set("/param/crank/semitone", [](MessageBuilder& b) { b.add(int32_t{13}); });
+    EXPECT_EQ(m_state.get<int>("crank.semitone"), 1);
+    set("/param/crank/semitone", [](MessageBuilder& b) { b.add(int32_t{-1}); });
+    EXPECT_EQ(m_state.get<int>("crank.semitone"), 11);
+    set("/param/crank/semitone", [](MessageBuilder& b) { b.add(12.7f); });  // 12, then wrapped
+    EXPECT_EQ(m_state.get<int>("crank.semitone"), 0);
+    set("/param/crank/semitone", [](MessageBuilder& b) { b.add(int32_t{25}); });
+    EXPECT_EQ(m_state.get<int>("crank.semitone"), 1);
+    EXPECT_TRUE(m_inbox.stays_empty());
+}
+
+TEST_F(StateOscBridgeTest, ReportsAListenerThatThrew) {
+    CallbackListener refusing([](const Parameter& parameter) {
+        if (parameter.key() == "crank.mode") { throw std::runtime_error("mode is locked"); }
+    });
+    m_state.add_listener(&refusing);
+
+    set("/param/crank/mode", [](MessageBuilder& b) { b.add("speed"); });
+    expect_error("crank.mode", "mode is locked");
+    // Other parameters are not affected.
+    set("/param/crank/normal_rpm", [](MessageBuilder& b) { b.add(100.0); });
+    EXPECT_DOUBLE_EQ(m_state.get<double>("crank.normal_rpm"), 100.0);
+    EXPECT_TRUE(m_inbox.stays_empty());
+
+    m_state.remove_listener(&refusing);
 }
 
 TEST_F(StateOscBridgeTest, WrapsAValueIntoAPeriodicRange) {
