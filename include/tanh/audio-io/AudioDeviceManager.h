@@ -85,7 +85,8 @@ TANH_API bool is_classic_bluetooth_connected();
  * 1. Construct an AudioDeviceManager (initialises the audio context)
  * 2. Enumerate available devices using enumerateInputDevices() /
  * enumerateOutputDevices()
- * 3. Call initialise() with the desired device configuration
+ * 3. Call initialise() with the desired device configuration and, if only some
+ *    kinds of callback are used, the DeviceRoles to open
  * 4. Register callbacks using addPlaybackCallback(), addCaptureCallback(),
  *    and/or addDuplexCallback()
  * 5. Call startPlayback() (and optionally startCapture()/startDuplex())
@@ -142,6 +143,44 @@ public:
      * @brief Identifies a device role for queries and internal routing.
      */
     enum class DeviceRole { Playback, Capture, Duplex };
+
+    /**
+     * @brief A set of device roles: which devices initialise() opens.
+     *
+     * Combine roles with `|` and test for one with `&`:
+     *
+     * @code
+     * using Roles = AudioDeviceManager::DeviceRoles;
+     * const Roles roles = Roles::Playback | Roles::Capture;
+     * const bool has_duplex = (roles & Roles::Duplex) != Roles::None;  // false
+     * @endcode
+     *
+     * A caller that registers only a duplex callback asks for `Duplex` alone, so the card is
+     * not also held by an idle playback and an idle capture device (on raw ALSA without dmix
+     * those two would keep the duplex device from opening at all).
+     *
+     * @see initialise()
+     * @see open_device_roles()
+     */
+    enum class DeviceRoles : uint8_t {
+        None = 0,      ///< No role.
+        Playback = 1,  ///< The playback device; needs an output device.
+        Capture = 2,   ///< The capture device; needs an input device.
+        Duplex = 4,    ///< The duplex device; needs an input and an output device.
+        All = 7,       ///< Every role the given devices allow (initialise()'s default).
+    };
+
+    /// The union of two role sets.
+    friend constexpr DeviceRoles operator|(DeviceRoles lhs, DeviceRoles rhs) {
+        // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange) every bit mix is a set
+        return static_cast<DeviceRoles>(static_cast<uint8_t>(lhs) | static_cast<uint8_t>(rhs));
+    }
+
+    /// The intersection of two role sets.
+    friend constexpr DeviceRoles operator&(DeviceRoles lhs, DeviceRoles rhs) {
+        // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange) every bit mix is a set
+        return static_cast<DeviceRoles>(static_cast<uint8_t>(lhs) & static_cast<uint8_t>(rhs));
+    }
 
     /**
      * @brief Callback type for device notification events.
@@ -267,8 +306,9 @@ public:
     /**
      * @brief Initialises the audio device with the specified configuration.
      *
-     * Sets up separate playback, capture, and (when both devices are provided)
-     * duplex audio devices depending on which device pointers are provided.
+     * Opens a playback device (needs @p output_device), a capture device (needs
+     * @p input_device) and a duplex device (needs both), each only if @p roles asks for it.
+     * With the default, DeviceRoles::All, every role the given devices allow is opened.
      *
      * @param input_device Pointer to the input device info, or nullptr for
      * output-only.
@@ -280,8 +320,12 @@ public:
      * load.
      * @param num_input_channels Number of input audio channels (default: 1).
      * @param num_output_channels Number of output audio channels (default: 1).
+     * @param roles The device roles to open (default: DeviceRoles::All). A requested role
+     *              the given devices do not allow is skipped.
      *
-     * @return true if initialisation succeeded, false otherwise.
+     * @return true if at least one of the requested roles opened, false otherwise; then no
+     *         device is open and no callback was prepared. open_device_roles() says which
+     *         roles opened.
      *
      * @note At least one of input_device or output_device must be non-null.
      * @note The actual buffer size may differ from the requested size depending
@@ -296,7 +340,16 @@ public:
                     uint32_t sample_rate = 44100,
                     uint32_t buffer_size_in_frames = 512,
                     uint32_t num_input_channels = 1,
-                    uint32_t num_output_channels = 1);
+                    uint32_t num_output_channels = 1,
+                    DeviceRoles roles = DeviceRoles::All);
+
+    /**
+     * @brief The device roles the last initialise() opened.
+     *
+     * @return The open roles, or DeviceRoles::None before initialise(), after a failed one
+     *         and after shutdown().
+     */
+    [[nodiscard]] DeviceRoles open_device_roles() const;
 
     /**
      * @brief Shuts down the audio device and releases associated resources.

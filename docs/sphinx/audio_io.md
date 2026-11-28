@@ -1,4 +1,4 @@
-# AudioIO: backends and Android notes
+# AudioIO: backends, device roles and Android notes
 
 ## Choosing the backends
 
@@ -21,6 +21,35 @@ constructor. `AudioBackend::Null` plays to nowhere and records silence without a
 (every platform but Emscripten), for tests. For a command-line option or a configuration
 file, `audio_backend_from_string()` parses the lower-case names `audio_backend_to_string()`
 gives (`"alsa"`, `"pulseaudio"`, `"jack"`, ...), ignoring case.
+
+## Choosing the device roles
+
+Given an input and an output device, `initialise()` opens three miniaudio devices by default:
+a playback, a capture and a duplex device, one per kind of callback
+(`add_playback_callback()`, `add_capture_callback()`, `add_duplex_callback()`). A caller that
+registers only one kind leaves the other devices open and idle on the same card: through
+PipeWire that is two extra nodes and threads; on plain ALSA miniaudio opens each of them
+through `dmix:` / `dsnoop:`, so the period comes from the dmix configuration, and on a `hw:`
+device without dmix the first two hold the card and the duplex device does not open at all.
+The last parameter of `initialise()` says which devices to open:
+
+```cpp
+using Roles = thl::AudioDeviceManager::DeviceRoles;
+manager.add_duplex_callback(&engine);
+if (!manager.initialise(&input, &output, 48000, 128, 2, 2, Roles::Duplex)) {
+    /* the duplex device did not open */
+}
+manager.start_duplex();
+```
+
+`DeviceRoles` is a set: `Playback`, `Capture` and `Duplex` combine with `|` and test with `&`,
+`None` is empty and `All` (the default) is every role. A requested role the given devices do
+not allow is skipped (Playback needs an output, Capture an input, Duplex both).
+`initialise()` succeeds when at least one requested role opened; when none did (`Duplex`
+without an input, say) it returns false with every device closed and no callback prepared.
+`open_device_roles()` says which roles the last `initialise()` opened (`None` after
+`shutdown()`), and the log names the requested and the opened roles, with miniaudio's reason
+for a device that did not open.
 
 ## Android Bluetooth SCO (HFP) Notes
 
