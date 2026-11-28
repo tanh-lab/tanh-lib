@@ -441,3 +441,57 @@ TEST(AngleTracker, CalibrationStopsRecordingWhenFull) {
     ASSERT_TRUE(fitted.has_value());
     EXPECT_NEAR(std::hypot(fitted->m_sin1, fitted->m_cos1), 10.0 / 360.0, 1e-3);
 }
+
+namespace {
+
+/// 10 s of a hand at about 60 rpm, uneven by ±15 % at 1.5 Hz, through a sensor with @p error.
+std::optional<EccentricityCorrection> calibrate(const EccentricityCorrection& error,
+                                                double jitter_counts = 1.0) {
+    SimulatedSensor sensor(jitter_counts, error);
+    AngleTracker tracker;
+    tracker.begin_calibration();
+    double angle = 0.3;
+    for (int i = 0; i < 2500; ++i) {
+        const double t = i * k_tick_s;
+        angle += (1.0 + 0.15 * std::sin(k_two_pi * 1.5 * t)) * k_tick_s;
+        tracker.update(sensor.read(angle), t);
+    }
+    return tracker.end_calibration();
+}
+
+}  // namespace
+
+TEST(AngleTracker, CalibrationRecoversALargeError) {
+    // 43 degrees: the rounds alternate around the result and need their half steps to settle.
+    const std::optional<EccentricityCorrection> fitted = calibrate(off_centre(0.12 * 360.0));
+    ASSERT_TRUE(fitted.has_value());
+    EXPECT_NEAR(std::hypot(fitted->m_sin1, fitted->m_cos1), 0.12, 1e-3);
+}
+
+TEST(AngleTracker, CalibrationRejectsAnErrorTooLargeToRemove) {
+    // 72 degrees (slope bound 1.26): the measured angle runs backwards for part of the turn.
+    EXPECT_FALSE(calibrate(off_centre(0.2 * 360.0)).has_value());
+    // A first harmonic of 0.10 turns and a second of 0.025: slope bound 0.94.
+    const EccentricityCorrection error{.m_sin1 = 0.10 * std::cos(0.7),
+                                       .m_cos1 = 0.10 * std::sin(0.7),
+                                       .m_sin2 = 0.025 * std::cos(-1.9),
+                                       .m_cos2 = 0.025 * std::sin(-1.9)};
+    EXPECT_GE(error.max_slope(), 0.9);
+    EXPECT_FALSE(calibrate(error).has_value());
+}
+
+TEST(AngleTracker, MaxSlopeBoundsTheErrorsSlope) {
+    const EccentricityCorrection error{.m_sin1 = 0.03,
+                                       .m_cos1 = -0.04,
+                                       .m_sin2 = 0.006,
+                                       .m_cos2 = 0.008};
+    EXPECT_NEAR(error.max_slope(), k_two_pi * (0.05 + 2.0 * 0.01), 1e-12);
+    double steepest = 0.0;
+    for (int i = 0; i < 4096; ++i) {
+        const double a = i / 4096.0;
+        const double slope = (error.error_turns(a + 1e-6) - error.error_turns(a - 1e-6)) / 2e-6;
+        steepest = std::max(steepest, std::abs(slope));
+    }
+    EXPECT_LE(steepest, error.max_slope() + 1e-6);
+    EXPECT_DOUBLE_EQ(EccentricityCorrection{}.max_slope(), 0.0);
+}

@@ -23,8 +23,11 @@ constexpr double k_correction_tolerance_turns = 1e-9;
 
 // end_calibration(): [1, u, u^2, u^3, sin, cos, sin 2, cos 2].
 constexpr size_t k_fit_parameters = 8;
-constexpr int k_max_fit_rounds = 16;
+constexpr int k_max_fit_rounds = 24;
+constexpr double k_fit_step = 0.5;
 constexpr double k_fit_tolerance_turns = 1e-9;
+// The last round's change at most: a fit that still moves by more has not settled.
+constexpr double k_fit_settled_turns = 1e-5;
 constexpr double k_min_calibration_turns = 3.0;
 // A correction whose slope reaches 1 makes measured(true) non-monotonic: no inverse.
 constexpr double k_max_error_slope = 0.9;
@@ -226,6 +229,7 @@ std::optional<EccentricityCorrection> AngleTracker::end_calibration() {
     // takes the measured angle, every further round the angle corrected by the previous
     // round's estimate, until the estimate settles.
     EccentricityCorrection estimate{};
+    double change = 0.0;
     for (int round = 0; round < k_max_fit_rounds; ++round) {
         NormalEquations normal{};
         for (size_t i = 0; i < count; ++i) {
@@ -255,14 +259,19 @@ std::optional<EccentricityCorrection> AngleTracker::end_calibration() {
                                           .m_cos1 = (*solution)[5],
                                           .m_sin2 = (*solution)[6],
                                           .m_cos2 = (*solution)[7]};
-        const double change = largest_difference(next, estimate);
-        estimate = next;
+        change = largest_difference(next, estimate);
+        // Half a step: the full step over-corrects (the rounds alternate around the result),
+        // and from about 0.12 turns of error on the swings would grow instead of dying out.
+        estimate.m_sin1 += k_fit_step * (next.m_sin1 - estimate.m_sin1);
+        estimate.m_cos1 += k_fit_step * (next.m_cos1 - estimate.m_cos1);
+        estimate.m_sin2 += k_fit_step * (next.m_sin2 - estimate.m_sin2);
+        estimate.m_cos2 += k_fit_step * (next.m_cos2 - estimate.m_cos2);
         if (change < k_fit_tolerance_turns) { break; }
     }
 
-    const double slope = k_two_pi * (std::hypot(estimate.m_sin1, estimate.m_cos1) +
-                                     2.0 * std::hypot(estimate.m_sin2, estimate.m_cos2));
-    if (!(slope < k_max_error_slope)) { return std::nullopt; }
+    // An error too large to fit (beyond about 45 degrees) keeps the rounds from settling.
+    if (!(change < k_fit_settled_turns)) { return std::nullopt; }
+    if (!(estimate.max_slope() < k_max_error_slope)) { return std::nullopt; }
     return estimate;
 }
 

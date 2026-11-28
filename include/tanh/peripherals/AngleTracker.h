@@ -45,6 +45,15 @@ struct EccentricityCorrection {
         return m_sin1 * std::sin(theta) + m_cos1 * std::cos(theta) +
                m_sin2 * std::sin(2.0 * theta) + m_cos2 * std::cos(2.0 * theta);
     }
+
+    /// An upper bound of the error's slope, |d error / d true turns|: 2π (|h1| + 2 |h2|), with
+    /// h1 and h2 the amplitudes of the two harmonics. Below 1 the measured angle rises with
+    /// the true one and turns() can remove the error; AngleTracker::end_calibration() accepts
+    /// nothing from 0.9 on.
+    [[nodiscard]] double max_slope() const noexcept {
+        return 2.0 * std::numbers::pi *
+               (std::hypot(m_sin1, m_cos1) + 2.0 * std::hypot(m_sin2, m_cos2));
+    }
 };
 
 /// Turns a stream of raw sensor angles into position, motion and speed. Pure: no device, no
@@ -127,9 +136,12 @@ public:
 
     /// Ends the recording and fits the once- and twice-per-turn error: measured turns against
     /// a cubic in time (the hand's slow speed changes) plus the four harmonics of the
-    /// corrected angle, by linear least squares, a few rounds starting from the measured
-    /// angle. nullopt with fewer than 3 turns of data (or when not calibrating, or when the
-    /// fit is singular or not invertible). Does not apply the result: call set_correction().
+    /// corrected angle, by linear least squares, in rounds starting from the measured angle,
+    /// each taking half a step towards its fit. Errors of up to about 45 degrees are fitted.
+    /// nullopt with fewer than 3 turns of data, when not calibrating, when the fit is singular
+    /// (angles that do not cover the turn), when the rounds do not settle, and when the
+    /// result's max_slope() is 0.9 or more. Takes milliseconds for 10 s of data, up to some
+    /// hundred for a full recording. Does not apply the result: call set_correction().
     std::optional<EccentricityCorrection> end_calibration();
 
 private:
