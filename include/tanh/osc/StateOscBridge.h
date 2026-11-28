@@ -57,8 +57,11 @@ namespace thl::inline THL_ABI_NAMESPACE::osc {
 /// thread's way) notifies nobody, so the bridge never sends from the audio thread. Replies
 /// go out through the UdpSender, from its own port, to the endpoint the request came from.
 ///
-/// The State, the sender and the dispatcher must outlive the bridge, and the bridge must
-/// outlive every dispatch() through a dispatcher it is attached to.
+/// Lifetime: the State, the sender and the dispatcher must outlive the bridge, and the bridge
+/// must outlive every dispatch() through a dispatcher it is attached to. Destroy it only after
+/// the receiver that dispatches to it has stopped and while no other thread writes to the
+/// State: StateGroup::remove_listener() does not wait for a notification that is running on
+/// another thread, which could otherwise still call into the destroyed bridge.
 class TANH_API StateOscBridge : private ParameterListener {
 public:
     /// Subscribers beyond this many are refused.
@@ -67,7 +70,9 @@ public:
     /// Listens to @p state for subscribers from now on. @p prefix is a plain address (no
     /// pattern characters) without a trailing '/'.
     StateOscBridge(State& state, UdpSender& sender, std::string prefix = "/param");
-    ~StateOscBridge() override;  ///< Stops listening to the State.
+    /// Stops listening to the State. Only when no other thread dispatches to the bridge or
+    /// writes to the State (see the class's lifetime note).
+    ~StateOscBridge() override;
 
     StateOscBridge(const StateOscBridge&) = delete;
     StateOscBridge& operator=(const StateOscBridge&) = delete;

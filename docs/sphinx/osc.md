@@ -126,3 +126,5 @@ registers with the State before it reads. Subscribers are told from the thread t
 the value, through a State listener. The audio thread writes through `ParameterHandle::store()`,
 which notifies nobody, so the bridge never sends from it. The State and the sender must
 outlive the bridge, and the bridge every dispatch through a dispatcher it is attached to.
+Destroy the bridge only after the receiver has stopped and while no other thread writes to the
+State: removing a State listener does not wait for a notification running on another thread.
