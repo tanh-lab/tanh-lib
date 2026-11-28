@@ -65,6 +65,18 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   `thl::core::ControlLoop` (below). The desktop presets build the component.
   Tests: `AngleTracker.*`, `ToggleSwitch.*`, `PeripheralsHardware.*`, `FileDescriptor.*`,
   `PeripheralsDevice.*`. Docs: `peripherals.md`.
+- `thl::peripherals::As5600::configure_filters()`: sets the AS5600's slow filter
+  (`SlowFilter`, 16× to 2×: a step response of 2.2 to 0.286 ms), fast-filter threshold
+  (`FastFilterThreshold`, slow filter only or 6 to 24 LSB) and hysteresis (`Hysteresis`) in
+  the volatile CONF register, which the chip ran at its power-up values so far. Read, modify,
+  write: the power mode, output stage, PWM frequency, watchdog and the blank bits keep what
+  they held; CONF is read back and a failed transfer or a mismatch is returned
+  (`ConfigureResult`). `read_configuration()`, `conf_with_filters()` and `filters_from_conf()`
+  read and decode CONF. `As5600` writes no other register and cannot issue the BURN commands
+  (0xFF). It now reaches the chip through `I2cRegisters` (new), which `I2cDevice` implements,
+  and a second constructor takes any `I2cRegisters` (a fake in the tests). Tests:
+  `As5600Registers.*`, `PeripheralsDevice.As5600ConfiguresItsFiltersAndPutsThemBack`. Docs:
+  `peripherals.md`.
 - `thl::core::ControlLoop` (`core/ControlLoop.h`): a fixed-rate loop for control code (reading
   sensors, running a state machine) on the calling thread. It calls a tick on absolute
   deadlines, so the rate does not drift with the tick's duration or the wake-up latency; a tick
