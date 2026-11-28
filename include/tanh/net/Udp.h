@@ -17,7 +17,7 @@ namespace thl::inline THL_ABI_NAMESPACE::net {
 
 /// The endpoint of @p host, a numeric IPv4 or IPv6 address ("127.0.0.1", "::1") or a host
 /// name, and @p port. A name is resolved through the system resolver and may block; IPv4 is
-/// preferred when a name has both. nullopt when @p host cannot be resolved.
+/// preferred when a name has both. nullopt when @p host is empty or cannot be resolved.
 TANH_API std::optional<Endpoint> resolve_endpoint(std::string_view host, uint16_t port);
 
 /// "a.b.c.d:port" for IPv4, "[address]:port" for IPv6.

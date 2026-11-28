@@ -25,7 +25,7 @@ tanh-lib in one process stay apart; code spells ``thl::`` (see
        dsp        [label="tanh::DSP\nprocessors, effects, sampler,\nslicing, granular, Rings resonator"];
        modulation [label="tanh::Modulation\nmodulation matrix,\nchange-point sub-blocking"];
        audio_io   [label="tanh::AudioIO\ndevice I/O over miniaudio"];
-       net        [label="tanh::Net\nUDP, OSC 1.0, State bridge,\nHttpClient, AssetStore"];
+       net        [label="tanh::Net\nUDP, OSC 1.0, State bridge,\nhttp::Client, http::AssetStore"];
        graph_node [label="tanh::Graph\nprocessor graph,\nlatency compensation"];
        midi       [label="tanh::Midi\nUniversal MIDI Packets,\ndevice input, InputQueue"];
        peripherals [label="tanh::Peripherals\nGPIO, I2C, AS5600,\nAngleTracker, ToggleSwitch"];
@@ -243,9 +243,10 @@ always part of it; OSC and HTTP are on by default and can be left out one by one
   address pattern. With State, :cpp:class:`thl::net::osc::StateOscBridge` maps State paths
   onto addresses (``/param/crank/normal_rpm 80``), answers ``get`` and ``dump`` and sends
   changes to subscribers.
-- HTTPS asset delivery (``TANH_NET_HTTP``): :cpp:class:`thl::net::HttpClient` (GET to a
-  file or string, ``Range`` resume, progress with cancellation) over the platform HTTP
-  stack and :cpp:class:`thl::net::AssetStore` for the install, verified with ``Sha256``
+- HTTPS asset delivery (``TANH_NET_HTTP``, ``thl::net::http``):
+  :cpp:class:`thl::net::http::Client` (GET to a file or string, ``Range`` resume, progress
+  with cancellation) over the platform HTTP stack and
+  :cpp:class:`thl::net::http::AssetStore` for the install, verified with ``Sha256``
   and atomic, into ``<root>/<id>/<version>/``. ``TANH_NET_ENABLED`` alone no longer implies
   it: ``TANH_NET_HTTP_ENABLED`` does.
 

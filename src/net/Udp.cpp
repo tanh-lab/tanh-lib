@@ -305,6 +305,10 @@ std::optional<std::pair<sockaddr_storage, AddressLength>> numeric_address(const 
 }  // namespace
 
 std::optional<Endpoint> resolve_endpoint(std::string_view host, uint16_t port) {
+    // Refused here, not left to the resolver: getaddrinfo() fails on "" on Linux and macOS,
+    // but Winsock's returns every address registered on the local computer.
+    if (host.empty()) { return std::nullopt; }
+
     const Network network{};
     if (network.error() != 0) { return std::nullopt; }
 

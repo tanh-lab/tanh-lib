@@ -1,6 +1,6 @@
 #include <tanh/core/AbiNamespace.h>
 
-#include "HttpBackend.h"
+#include "Backend.h"
 
 #import <Foundation/Foundation.h>
 
@@ -37,7 +37,7 @@
 @property(nonatomic, strong) NSMutableData* body;
 @property(nonatomic, assign) std::size_t maxBodyBytes;
 @property(nonatomic, assign) const std::atomic<bool>* cancelled;
-@property(nonatomic, assign) const thl::net::HttpProgressFn* onProgress;
+@property(nonatomic, assign) const thl::net::http::ProgressFn* onProgress;
 @property(nonatomic, strong) NSError* failure;
 @property(nonatomic, strong) NSString* destinationPath;
 // strong, not assign: under ARC a dispatch object is an Objective-C object,
@@ -114,7 +114,7 @@
     self.received += data.length;
 
     if (self.onProgress != nullptr && *self.onProgress) {
-        thl::net::HttpProgress progress;
+        thl::net::http::Progress progress;
         progress.m_downloaded = self.resumeOffset + self.received;
         progress.m_total = self.expected > 0 ? self.resumeOffset + self.expected : 0;
         if (!(*self.onProgress)(progress)) {
@@ -133,21 +133,21 @@
 
 @end
 
-namespace thl::inline THL_ABI_NAMESPACE::net::detail {
+namespace thl::inline THL_ABI_NAMESPACE::net::http::detail {
 
-HttpResult perform(const Request& request) {
-    HttpResult result;
+Result perform(const Request& request) {
+    Result result;
 
     @autoreleasepool {
         NSString* const url_string = [NSString stringWithUTF8String:request.m_url.c_str()];
         if (url_string == nil) {
-            result.m_status = HttpStatus::NetworkError;
+            result.m_status = Status::NetworkError;
             result.m_message = "URL is not valid UTF-8.";
             return result;
         }
         NSURL* const url = [NSURL URLWithString:url_string];
         if (url == nil) {
-            result.m_status = HttpStatus::NetworkError;
+            result.m_status = Status::NetworkError;
             result.m_message = "Malformed URL.";
             return result;
         }
@@ -167,7 +167,7 @@ HttpResult perform(const Request& request) {
             delegate.file =
                 std::fopen(delegate.destinationPath.UTF8String, resume_from > 0 ? "ab" : "wb");
             if (delegate.file == nullptr) {
-                result.m_status = HttpStatus::FileError;
+                result.m_status = Status::FileError;
                 result.m_message = "Could not open the destination for writing.";
                 return result;
             }
@@ -226,22 +226,22 @@ HttpResult perform(const Request& request) {
         result.m_http_code = delegate.httpCode;
 
         if (delegate.cancelledByCaller) {
-            result.m_status = HttpStatus::Cancelled;
+            result.m_status = Status::Cancelled;
             result.m_message = "Cancelled.";
         } else if (delegate.writeFailed) {
-            result.m_status = HttpStatus::FileError;
+            result.m_status = Status::FileError;
             result.m_message = "Could not write the received data.";
         } else if (delegate.bodyTooLarge) {
-            result.m_status = HttpStatus::HttpError;
+            result.m_status = Status::HttpError;
             result.m_message = "Response body exceeded the caller's limit.";
         } else if (delegate.httpCode > 0 && (delegate.httpCode < 200 || delegate.httpCode >= 300)) {
-            result.m_status = HttpStatus::HttpError;
+            result.m_status = Status::HttpError;
             result.m_message = "Server returned HTTP " + std::to_string(delegate.httpCode);
         } else if (delegate.failure != nil) {
-            result.m_status = HttpStatus::NetworkError;
+            result.m_status = Status::NetworkError;
             result.m_message = delegate.failure.localizedDescription.UTF8String;
         } else {
-            result.m_status = HttpStatus::Ok;
+            result.m_status = Status::Ok;
         }
 
         return result;
@@ -252,4 +252,4 @@ bool backend_supported() {
     return true;
 }
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::net::detail
+}  // namespace thl::inline THL_ABI_NAMESPACE::net::http::detail

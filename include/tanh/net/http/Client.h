@@ -10,10 +10,10 @@
 #include <memory>
 #include <string>
 
-namespace thl::inline THL_ABI_NAMESPACE::net {
+namespace thl::inline THL_ABI_NAMESPACE::net::http {
 
 /// Why a transfer stopped. `Ok` is the only success.
-enum class HttpStatus {
+enum class Status {
     Ok,
     /// No backend compiled in for this platform.
     Unsupported,
@@ -28,8 +28,8 @@ enum class HttpStatus {
 };
 
 /// Outcome of a single request.
-struct HttpResult {
-    HttpStatus m_status = HttpStatus::NetworkError;
+struct Result {
+    Status m_status = Status::NetworkError;
     /// Set when m_status is HttpError; 0 otherwise.
     int m_http_code = 0;
     /// Bytes written to the destination by this call — excludes bytes already
@@ -38,19 +38,19 @@ struct HttpResult {
     /// Human-readable detail for logs. Never shown verbatim to a user.
     std::string m_message;
 
-    [[nodiscard]] bool ok() const { return m_status == HttpStatus::Ok; }
+    [[nodiscard]] bool ok() const { return m_status == Status::Ok; }
 };
 
 /// Transfer progress. `m_total` is zero when the server does not say how big the
 /// body is, so callers must tolerate an unknown total rather than dividing by it.
-struct HttpProgress {
+struct Progress {
     std::uint64_t m_downloaded = 0;
     std::uint64_t m_total = 0;
 };
 
 /// Called on an unspecified worker thread as bytes arrive. Return false to
 /// abort the transfer. Implementations must be cheap: it is called often.
-using HttpProgressFn = std::function<bool(const HttpProgress&)>;
+using ProgressFn = std::function<bool(const Progress&)>;
 
 /// Minimal HTTPS GET-to-file client.
 ///
@@ -61,11 +61,11 @@ using HttpProgressFn = std::function<bool(const HttpProgress&)>;
 /// Backends are platform-native (NSURLSession, WinHTTP) rather than a vendored
 /// TLS stack, so certificate validation uses the OS trust store and there is no
 /// CA bundle to ship or rotate. Where no backend exists the calls return
-/// HttpStatus::Unsupported instead of failing to link.
+/// Status::Unsupported instead of failing to link.
 ///
 /// Thread-safe for use from one thread at a time per instance; cancel() may be
 /// called from any thread.
-class TANH_API HttpClient {
+class TANH_API Client {
 public:
     struct Options {
         /// Give up if the transfer stalls this long. Zero uses the backend default.
@@ -76,27 +76,27 @@ public:
         bool m_allow_resume = true;
     };
 
-    HttpClient();
-    explicit HttpClient(Options options);
-    ~HttpClient();
+    Client();
+    explicit Client(Options options);
+    ~Client();
 
-    HttpClient(const HttpClient&) = delete;
-    HttpClient& operator=(const HttpClient&) = delete;
+    Client(const Client&) = delete;
+    Client& operator=(const Client&) = delete;
 
     /// Fetch `url` into `destination`, creating parent directories as needed.
     ///
     /// On success the file holds the complete body. On any failure the file is
     /// left as-is so a later call can resume it; callers that want a clean slate
     /// delete it themselves. Blocks until finished, cancelled or timed out.
-    HttpResult get_to_file(const std::string& url,
-                           const std::filesystem::path& destination,
-                           const HttpProgressFn& on_progress = {});
+    Result get_to_file(const std::string& url,
+                       const std::filesystem::path& destination,
+                       const ProgressFn& on_progress = {});
 
     /// Fetch a small resource into memory — manifests, not payloads. Bodies
     /// larger than `max_bytes` fail with HttpError rather than allocating.
-    HttpResult get_to_string(const std::string& url,
-                             std::string& out_body,
-                             std::size_t max_bytes = std::size_t{4} * 1024 * 1024);
+    Result get_to_string(const std::string& url,
+                         std::string& out_body,
+                         std::size_t max_bytes = std::size_t{4} * 1024 * 1024);
 
     /// Ask the in-flight request to stop. Safe from any thread; a request that
     /// has already finished is unaffected. The flag stays set until reset().
@@ -108,7 +108,7 @@ public:
     [[nodiscard]] bool cancelled() const { return m_cancelled.load(std::memory_order_relaxed); }
 
     /// True when this build has a real backend. False means every request will
-    /// return HttpStatus::Unsupported.
+    /// return Status::Unsupported.
     [[nodiscard]] static bool supported();
 
 private:
@@ -119,4 +119,4 @@ private:
     std::unique_ptr<Backend> m_backend;
 };
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::net
+}  // namespace thl::inline THL_ABI_NAMESPACE::net::http

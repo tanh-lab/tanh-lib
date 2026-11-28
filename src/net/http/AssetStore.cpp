@@ -1,7 +1,7 @@
 #include <tanh/core/AbiNamespace.h>
-#include <tanh/net/AssetStore.h>
-#include <tanh/net/HttpClient.h>
 #include <tanh/net/Sha256.h>
+#include <tanh/net/http/AssetStore.h>
+#include <tanh/net/http/Client.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -16,7 +16,7 @@
 
 namespace fs = std::filesystem;
 
-namespace thl::inline THL_ABI_NAMESPACE::net {
+namespace thl::inline THL_ABI_NAMESPACE::net::http {
 namespace {
 
 /// A path segment we are willing to turn into a directory name. Rejects
@@ -103,7 +103,7 @@ bool AssetStore::is_installed(const std::string& id, const std::string& version)
 }
 
 InstallResult AssetStore::install(const AssetDescriptor& descriptor,
-                                  HttpClient& client,
+                                  Client& client,
                                   const AssetProgressFn& on_progress) {
     InstallResult result;
 
@@ -158,7 +158,7 @@ InstallResult AssetStore::install(const AssetDescriptor& descriptor,
 
         const std::uint64_t done_before = progress.m_bytes_done;
         const auto transfer =
-            client.get_to_file(file.m_url, destination, [&](const HttpProgress& http) {
+            client.get_to_file(file.m_url, destination, [&](const Progress& http) {
                 if (!on_progress) { return true; }
                 progress.m_bytes_done = done_before + http.m_downloaded;
                 return on_progress(progress);
@@ -167,7 +167,7 @@ InstallResult AssetStore::install(const AssetDescriptor& descriptor,
         if (!transfer.ok()) {
             result.m_http = transfer;
             result.m_file = file.m_name;
-            result.m_status = transfer.m_status == HttpStatus::Cancelled
+            result.m_status = transfer.m_status == Status::Cancelled
                                   ? InstallStatus::Cancelled
                                   : InstallStatus::DownloadFailed;
             result.m_message = transfer.m_message;
@@ -257,4 +257,4 @@ std::size_t AssetStore::prune_partial() {
     return pruned;
 }
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::net
+}  // namespace thl::inline THL_ABI_NAMESPACE::net::http

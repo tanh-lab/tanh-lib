@@ -1,6 +1,6 @@
 #pragma once
 #include <tanh/core/AbiNamespace.h>
-#include <tanh/net/HttpClient.h>
+#include <tanh/net/http/Client.h>
 
 #include <atomic>
 #include <cstddef>
@@ -8,9 +8,9 @@
 #include <filesystem>
 #include <string>
 
-/// Internal seam between HttpClient and its per-platform implementations.
+/// Internal seam between Client and its per-platform implementations.
 /// Not installed and not part of the public API.
-namespace thl::inline THL_ABI_NAMESPACE::net::detail {
+namespace thl::inline THL_ABI_NAMESPACE::net::http::detail {
 
 /// One transfer. Either m_destination (stream to file) or m_body (collect in
 /// memory) is set, never both.
@@ -31,13 +31,13 @@ struct Request {
     /// Polled by the backend; never null.
     const std::atomic<bool>* m_cancelled = nullptr;
     /// May point at an empty std::function; backends must check before calling.
-    const HttpProgressFn* m_on_progress = nullptr;
+    const ProgressFn* m_on_progress = nullptr;
 };
 
 /// Run a request to completion. Blocks.
-HttpResult perform(const Request& request);
+Result perform(const Request& request);
 
 /// False when this build has no real backend.
 bool backend_supported();
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::net::detail
+}  // namespace thl::inline THL_ABI_NAMESPACE::net::http::detail
