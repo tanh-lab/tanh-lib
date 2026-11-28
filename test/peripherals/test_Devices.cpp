@@ -218,12 +218,12 @@ TEST(PeripheralsDevice, As5600ConfiguresItsFiltersAndPutsThemBack) {
 
     EXPECT_EQ(configured, As5600::ConfigureResult::Ok);
     EXPECT_EQ(after, std::optional<uint16_t>(As5600::conf_with_filters(*before, fast)));
+    EXPECT_EQ(restored, As5600::ConfigureResult::Ok);
+    EXPECT_EQ(restored_conf, before);
     for (size_t i = 0; i < raws.size(); ++i) {
         ASSERT_TRUE(raws[i].has_value()) << "read " << i;
         EXPECT_LT(*raws[i], As5600::k_counts_per_turn);
     }
-    EXPECT_EQ(restored, As5600::ConfigureResult::Ok);
-    EXPECT_EQ(restored_conf, before);
 }
 
 TEST(PeripheralsDevice, I2cDeviceReadsAndWritesRegisters) {
