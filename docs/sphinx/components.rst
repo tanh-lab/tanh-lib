@@ -19,7 +19,7 @@ tanh-lib in one process stay apart; code spells ``thl::`` (see
        node [shape=box, style="rounded,filled", fillcolor="#eef3fb", fontname="Helvetica", fontsize=11];
        edge [color="#5b6b82", arrowsize=0.7];
 
-       core       [label="tanh::Core\nDispatcher, Logger, RCU,\nLockFreeQueue, Buffer, WavReader"];
+       core       [label="tanh::Core\nDispatcher, Logger, RCU,\nLockFreeQueue, Buffer, WavReader,\nControlLoop"];
        parameters [label="tanh::Parameters\ndefinitions, ranges,\nscopes, lookup errors"];
        state      [label="tanh::State\nhierarchical parameters,\nRCU reads, JSON"];
        dsp        [label="tanh::DSP\nprocessors, effects, sampler,\nslicing, granular, Rings resonator"];
@@ -28,7 +28,7 @@ tanh-lib in one process stay apart; code spells ``thl::`` (see
        net        [label="tanh::Net\nUDP, OSC 1.0, State bridge,\nHttpClient, AssetStore"];
        graph_node [label="tanh::Graph\nprocessor graph,\nlatency compensation"];
        midi       [label="tanh::Midi\nUniversal MIDI Packets,\ndevice input, InputQueue"];
-       peripherals [label="tanh::Peripherals\nGPIO, I2C, AS5600,\nAngleTracker, ControlLoop"];
+       peripherals [label="tanh::Peripherals\nGPIO, I2C, AS5600,\nAngleTracker, ToggleSwitch"];
        link       [label="tanh::Link\nLinkSession (Ableton Link)", style="rounded,dashed"];
 
        parameters -> core;
@@ -70,10 +70,61 @@ other components build on:
 - ``read_wav`` (``WavReader.h``) — a header-only WAV decoder
 - :cpp:class:`thl::core::Thread` — an OS thread with a requested scheduling
   class
+- :cpp:class:`thl::core::ControlLoop` — a fixed-rate loop for control code on
+  the calling thread (:ref:`core-control-loop`)
 
 Core links no platform system library by default; the Linux journald sink is
 opt-in through ``TANH_WITH_JOURNALD``. Allocation failure in the containers
 throws ``std::bad_alloc``; contract violations ``assert``.
+
+.. _core-control-loop:
+
+The control loop
+~~~~~~~~~~~~~~~~
+
+:cpp:class:`thl::core::ControlLoop` runs control code (reading sensors, running
+a state machine) at a fixed rate on the calling thread and stops from a signal
+handler. It needs nothing but Core's clock, so it is Core's; :doc:`peripherals`
+reads switches and angle sensors on it.
+
+.. code-block:: cpp
+
+   #include <tanh/core/ControlLoop.h>
+
+   #include <csignal>
+
+   namespace {
+   thl::core::ControlLoop* g_loop = nullptr;
+   void on_signal(int) { g_loop->request_stop(); }  // one lock-free store
+   }
+
+   thl::core::ControlLoop loop(std::chrono::milliseconds(4));
+   g_loop = &loop;
+   std::signal(SIGINT, on_signal);
+   std::signal(SIGTERM, on_signal);
+
+   loop.run([&](double now_s) {
+       read_inputs(now_s);  // the sensors, the switches, the state machine
+   });
+
+``run()`` calls the tick on a grid of absolute deadlines (``period`` apart from
+the first tick), so neither the tick's duration nor the scheduler's wake-up
+latency makes the rate drift. ``now_s`` is ``thl::core::uptime_ns()`` in
+seconds. A tick that runs past the next deadline is not made up by ticks in a
+burst: the deadlines it missed are skipped and counted in ``overruns()``.
+``set_period()`` applies from the next tick. ``request_stop()`` is safe in a
+signal handler; ``run()`` returns after the current tick, or within 10 ms when
+it is between ticks.
+
+The loop is as precise as the platform's sleep: well under a millisecond on
+Linux and macOS. Windows sleeps in steps of its 15.6 ms default timer, which
+would turn a 4 ms loop into a 64 Hz one with three overruns per tick, so there
+``run()`` waits on a high-resolution waitable timer (Windows 10 1803 and later,
+about 0.5 ms). That timer leaves the system-wide timer resolution alone, unlike
+``timeBeginPeriod()``; older Windows falls back to the default timer. Under
+Emscripten it builds and runs too, but ``run()`` blocks the thread it is called
+on, as any sleep there does: in a browser, call it from a worker, not from the
+main thread.
 
 Parameters
 ----------
@@ -249,8 +300,8 @@ of an installation on Linux: :cpp:class:`thl::peripherals::GpioInput` and
 devices, :cpp:class:`thl::peripherals::As5600` (a magnetic angle sensor) and
 :cpp:class:`thl::peripherals::ToggleSwitch` (a GPIO line on its own thread, or a
 virtual switch). :cpp:class:`thl::peripherals::AngleTracker` turns raw angles
-into position, motion and speed and calibrates an off-centre magnet;
-:cpp:class:`thl::peripherals::ControlLoop` calls a tick on absolute deadlines.
+into position, motion and speed and calibrates an off-centre magnet. They are
+read on Core's :cpp:class:`thl::core::ControlLoop` (:ref:`core-control-loop`).
 The hardware classes build everywhere and throw off Linux. See
 :doc:`peripherals`. Off by default (``TANH_BUILD_PERIPHERALS``). Depends on
 Core.

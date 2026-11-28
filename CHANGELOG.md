@@ -40,11 +40,20 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   60 ms window, sensor jitter below ±motion_counts ignored by a dead band), `rpm()` over one
   full turn that never averages across a stop, and a calibration that fits the once- and
   twice-per-turn error from 10 s of cranking (20° recovered to 0.004°, position within
-  0.0006 turns; errors up to about 45° are fitted). `ControlLoop` calls a tick on absolute
-  deadlines (on Windows through a high-resolution waitable timer), skips and counts the ticks
-  it misses, and stops from a signal handler. The desktop presets build the component.
-  Tests: `AngleTracker.*`, `ToggleSwitch.*`, `ControlLoop.*`, `PeripheralsHardware.*`,
-  `FileDescriptor.*`, `PeripheralsDevice.*`. Docs: `peripherals.md`.
+  0.0006 turns; errors up to about 45° are fitted). The controls are read on Core's
+  `thl::core::ControlLoop` (below). The desktop presets build the component.
+  Tests: `AngleTracker.*`, `ToggleSwitch.*`, `PeripheralsHardware.*`, `FileDescriptor.*`,
+  `PeripheralsDevice.*`. Docs: `peripherals.md`.
+- `thl::core::ControlLoop` (`core/ControlLoop.h`): a fixed-rate loop for control code (reading
+  sensors, running a state machine) on the calling thread. It calls a tick on absolute
+  deadlines, so the rate does not drift with the tick's duration or the wake-up latency; a tick
+  that runs past the next deadline is not made up, the deadlines it missed are skipped and
+  counted (`overruns()`). `set_period()` applies from the next tick; `request_stop()` is one
+  lock-free store, safe in a signal handler. On Windows `run()` waits on a high-resolution
+  waitable timer (Windows 10 1803 and later, about 0.5 ms) instead of the 15.6 ms default
+  timer, without changing the system-wide timer resolution. It needs nothing but Core's clock,
+  so it is Core's (Apache-2.0, like the rest of Core) rather than Peripherals'. Tests:
+  `ControlLoop.*`. Docs: `components.rst` (Core, "The control loop").
 - `thl::dsp::utils::Resampler`: streaming sample-rate conversion, any ratio (windowed sinc
   from a polyphase table), real-time safe after `prepare()`. Tests: `Resampler.*`.
 - DSP is licensed per file: `BaseProcessor` and `utils/Resampler` are Apache-2.0 (their SPDX

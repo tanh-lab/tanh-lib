@@ -1,9 +1,10 @@
-# Peripherals: switches, angle sensors, a control loop
+# Peripherals: switches and angle sensors
 
 `tanh::Peripherals` (`include/tanh/peripherals/`, namespace `thl::peripherals`) reads the
 physical controls of an installation on a Raspberry Pi or another Linux board: switches on
-GPIO lines, sensors on an I2C bus, read from a fixed-rate control loop. Off by default
-(`TANH_BUILD_PERIPHERALS`); it depends on Core only and links no library of its own.
+GPIO lines, sensors on an I2C bus, read from a fixed-rate loop (Core's `thl::core::ControlLoop`).
+Off by default (`TANH_BUILD_PERIPHERALS`); it depends on Core only and links no library of its
+own.
 
 | Header | What it gives you |
 |---|---|
@@ -12,7 +13,6 @@ GPIO lines, sensors on an I2C bus, read from a fixed-rate control loop. Off by d
 | `As5600.h` | The AMS AS5600 12-bit magnetic angle sensor: raw angle and magnet status |
 | `AngleTracker.h` | Raw angles in; position, motion, speed and the magnet calibration out |
 | `ToggleSwitch.h` | A switch on a GPIO line watched on its own thread, or a virtual one |
-| `ControlLoop.h` | A loop that calls a tick on absolute deadlines and stops from a signal |
 
 The hardware classes (`GpioInput`, `I2cDevice`, `As5600`, the hardware `ToggleSwitch`) use
 the Linux character devices (`/dev/gpiochipN` with the GPIO uAPI v2, `/dev/i2c-N`) directly,
@@ -23,27 +23,17 @@ missing permission (the user must be in the `gpio` and `i2c` groups). Everything
 is pure and runs anywhere, which is how a simulator (OSC instead of hardware) and the tests
 use it. Nothing here runs on the audio thread.
 
-## The control loop
+## Reading on a fixed rate
 
 ```cpp
+#include <tanh/core/ControlLoop.h>
 #include <tanh/peripherals.h>
-
-#include <csignal>
-
-namespace {
-thl::peripherals::ControlLoop* g_loop = nullptr;
-void on_signal(int) { g_loop->request_stop(); }  // one lock-free store
-}
 
 thl::peripherals::As5600 sensor("/dev/i2c-1");
 thl::peripherals::AngleTracker tracker;
 thl::peripherals::ToggleSwitch record_switch("/dev/gpiochip0", 21);
 
-thl::peripherals::ControlLoop loop(std::chrono::milliseconds(4));
-g_loop = &loop;
-std::signal(SIGINT, on_signal);
-std::signal(SIGTERM, on_signal);
-
+thl::core::ControlLoop loop(std::chrono::milliseconds(4));
 loop.run([&](double now_s) {
     if (const auto raw = sensor.read_raw_angle()) { tracker.update(*raw, now_s); }
     // hand the position, the motion and the switch to the application
@@ -51,19 +41,9 @@ loop.run([&](double now_s) {
 });
 ```
 
-`run()` calls the tick on a grid of absolute deadlines (`period` apart from the first tick),
-so neither the tick's duration nor the scheduler's wake-up latency makes the rate drift.
-`now_s` is `thl::core::uptime_ns()` in seconds. A tick that runs past the next deadline is
-not made up by ticks in a burst: the deadlines it missed are skipped and counted in
-`overruns()`. `set_period()` applies from the next tick. `request_stop()` is safe in a
-signal handler; `run()` returns after the current tick, or within 10 ms when it is between
-ticks.
-
-The loop is as precise as the platform's sleep: well under a millisecond on Linux and macOS.
-Windows sleeps in steps of its 15.6 ms default timer, which would turn a 4 ms loop into a
-64 Hz one with three overruns per tick, so there `run()` waits on a high-resolution waitable
-timer (Windows 10 1803 and later, about 0.5 ms). That timer leaves the system-wide timer
-resolution alone, unlike `timeBeginPeriod()`; older Windows falls back to the default timer.
+The loop is Core's `thl::core::ControlLoop`: it needs nothing from this component. How it keeps
+its deadlines, skips and counts the ticks it misses, stops from a `SIGINT` / `SIGTERM` handler
+and sleeps on Windows is described in {ref}`core-control-loop`.
 
 ## Switches
 
