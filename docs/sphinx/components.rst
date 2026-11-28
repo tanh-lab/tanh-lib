@@ -28,6 +28,7 @@ tanh-lib in one process stay apart; code spells ``thl::`` (see
        net        [label="tanh::Net\nHttpClient, Sha256,\nAssetStore"];
        graph_node [label="tanh::Graph\nprocessor graph,\nlatency compensation"];
        midi       [label="tanh::Midi\nUniversal MIDI Packets,\ndevice input, InputQueue"];
+       peripherals [label="tanh::Peripherals\nGPIO, I2C, AS5600,\nAngleTracker, ControlLoop"];
        link       [label="tanh::Link\nLinkSession (Ableton Link)", style="rounded,dashed"];
 
        parameters -> core;
@@ -38,6 +39,7 @@ tanh-lib in one process stay apart; code spells ``thl::`` (see
        modulation -> parameters;
        modulation -> state [style=dashed, label="optional", fontsize=9];
        midi -> core;
+       peripherals -> core;
        graph_node -> core;
        graph_node -> dsp;
        modulation -> dsp;
@@ -220,6 +222,21 @@ is the engine interface a host calls with a block's audio and its events, and
 :cpp:class:`thl::AudioMidiCallback` is that host for an app: it runs an engine from the
 audio device and the MIDI inputs, the events aligned with the audio to the sample. See
 :doc:`midi`. Depends on Core.
+
+Peripherals
+-----------
+
+``tanh::Peripherals`` (``include/tanh/peripherals/``) reads the physical controls
+of an installation on Linux: :cpp:class:`thl::peripherals::GpioInput` and
+:cpp:class:`thl::peripherals::I2cDevice` over the GPIO and i2c-dev character
+devices, :cpp:class:`thl::peripherals::As5600` (a magnetic angle sensor) and
+:cpp:class:`thl::peripherals::ToggleSwitch` (a GPIO line on its own thread, or a
+virtual switch). :cpp:class:`thl::peripherals::AngleTracker` turns raw angles
+into position, motion and speed and calibrates an off-centre magnet;
+:cpp:class:`thl::peripherals::ControlLoop` calls a tick on absolute deadlines.
+The hardware classes build everywhere and throw off Linux. See
+:doc:`peripherals`. Off by default (``TANH_BUILD_PERIPHERALS``). Depends on
+Core.
 
 Platforms
 ---------

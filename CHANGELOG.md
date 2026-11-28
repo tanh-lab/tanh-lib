@@ -30,6 +30,25 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   half length, 76 frames at the defaults). The settings are checked like the head's. Read
   back through `VarispeedHead` with the same speed curve, the input comes back. Tests:
   `VarispeedWriter.*`. Docs: `sampler.md`.
+- `tanh::Peripherals` (`TANH_BUILD_PERIPHERALS`, off by default, depends on Core): the
+  physical controls of an installation on Linux. `GpioInput` (one line over the GPIO uAPI v2
+  character device, bias, active low, kernel debounce, edge events) and `I2cDevice`
+  (register access on i2c-dev) need no library; `As5600` reads the magnetic angle sensor's
+  RAW ANGLE and magnet STATUS; `ToggleSwitch` watches a GPIO line on its own thread or is
+  set from OSC, with a lock-free `is_on()`. The hardware classes build everywhere and throw
+  off Linux; there they throw `std::system_error` with the errno, an I2C register access is
+  one combined `I2C_RDWR` transfer, and opt-in tests (`PeripheralsDevice.*`) run them on a
+  device named by `TANH_TEST_GPIO_CHIP` / `TANH_TEST_GPIO_LINE` / `TANH_TEST_I2C_BUS`.
+  `AngleTracker` turns raw angles and their times into the unwrapped position,
+  `turns()` with an off-centre magnet's error removed, `is_moving()` (a stop seen within one
+  60 ms window, sensor jitter below ±motion_counts ignored by a dead band), `rpm()` over one
+  full turn that never averages across a stop, and a calibration that fits the once- and
+  twice-per-turn error from 10 s of cranking (20° recovered to 0.004°, position within
+  0.0006 turns; errors up to about 45° are fitted). `ControlLoop` calls a tick on absolute
+  deadlines (on Windows through a high-resolution waitable timer), skips and counts the ticks
+  it misses, and stops from a signal handler. The desktop presets build the component.
+  Tests: `AngleTracker.*`, `ToggleSwitch.*`, `ControlLoop.*`, `PeripheralsHardware.*`,
+  `FileDescriptor.*`, `PeripheralsDevice.*`. Docs: `peripherals.md`.
 - `thl::dsp::utils::Resampler`: streaming sample-rate conversion, any ratio (windowed sinc
   from a polyphase table), real-time safe after `prepare()`. Tests: `Resampler.*`.
 - DSP is licensed per file: `BaseProcessor` and `utils/Resampler` are Apache-2.0 (their SPDX
