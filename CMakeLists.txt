@@ -295,6 +295,7 @@ if(TANH_BUILD_DSP)
         src/dsp/utils/BandSplitter.cpp
         src/dsp/utils/MultibandLimiter.cpp
         src/dsp/utils/Mixer.cpp
+        src/dsp/utils/Oversampler.cpp
 
         src/dsp/filter/EqDesign.cpp
         src/dsp/filter/ParametricEq.cpp

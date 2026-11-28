@@ -31,5 +31,6 @@
 #include "dsp/utils/HannWindow.h"
 #include "dsp/utils/LinearSmootherBank.h"
 #include "dsp/utils/Mixdown.h"
+#include "dsp/utils/Oversampler.h"
 #include "dsp/utils/Scales.h"
 #include "dsp/utils/SmoothedValue.h"
