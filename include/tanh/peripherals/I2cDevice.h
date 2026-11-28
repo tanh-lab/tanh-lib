@@ -43,9 +43,6 @@ public:
     /// Writes @p value to register @p reg. False if the transfer failed.
     bool write_register(uint8_t reg, uint8_t value);
 
-    /// The 7-bit address given to the constructor.
-    [[nodiscard]] uint8_t address() const noexcept { return m_address; }
-
 private:
     detail::FileDescriptor m_fd;
     uint8_t m_address{0};
