@@ -12,6 +12,7 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -107,6 +108,15 @@ TEST(AudioDeviceManager, StopWithoutStart) {
 // AudioBackend Tests
 // =============================================================================
 
+namespace {
+// A backend miniaudio does not build on this platform.
+#if defined(THL_PLATFORM_WINDOWS)
+constexpr AudioBackend k_unbuilt_backend = AudioBackend::CoreAudio;
+#else
+constexpr AudioBackend k_unbuilt_backend = AudioBackend::Wasapi;
+#endif
+}  // namespace
+
 TEST(AudioBackend, NamesAreTheLowerCaseBackendNames) {
     const std::array<std::pair<AudioBackend, std::string_view>, 14> expected{{
         {AudioBackend::Wasapi, "wasapi"},
@@ -149,6 +159,48 @@ TEST(AudioBackend, UnknownNamesGiveNullopt) {
     EXPECT_EQ(audio_backend_from_string("custom"), std::nullopt);
     EXPECT_EQ(audio_backend_from_string("als"), std::nullopt);
     EXPECT_EQ(audio_backend_from_string("alsa "), std::nullopt);
+}
+
+TEST(AudioDeviceManager, NullBackendInitialisesAndReportsDevices) {
+#if defined(THL_PLATFORM_EMSCRIPTEN)
+    GTEST_SKIP() << "miniaudio has no null backend on Emscripten";
+#endif
+    const std::array backends{AudioBackend::Null};
+    const AudioDeviceManager manager(backends);
+    ASSERT_TRUE(manager.is_context_initialised());
+    EXPECT_EQ(manager.backend(), AudioBackend::Null);
+    EXPECT_FALSE(manager.enumerate_output_devices().empty());
+    EXPECT_FALSE(manager.enumerate_input_devices().empty());
+}
+
+TEST(AudioDeviceManager, BackendNotBuiltLeavesContextUninitialised) {
+    const std::array backends{k_unbuilt_backend};
+    const AudioDeviceManager manager(backends);
+    EXPECT_FALSE(manager.is_context_initialised());
+    EXPECT_EQ(manager.backend(), std::nullopt);
+    EXPECT_TRUE(manager.enumerate_output_devices().empty());
+}
+
+TEST(AudioDeviceManager, BackendNotBuiltFallsThroughToNext) {
+#if defined(THL_PLATFORM_EMSCRIPTEN)
+    GTEST_SKIP() << "miniaudio has no null backend on Emscripten";
+#endif
+    const std::array backends{k_unbuilt_backend, AudioBackend::Null};
+    const AudioDeviceManager manager(backends);
+    ASSERT_TRUE(manager.is_context_initialised());
+    EXPECT_EQ(manager.backend(), AudioBackend::Null);
+}
+
+TEST(AudioDeviceManager, EmptyBackendListBehavesLikeDefault) {
+    const AudioDeviceManager default_order;
+    const AudioDeviceManager empty_list(std::span<const AudioBackend>{});
+    EXPECT_EQ(empty_list.is_context_initialised(), default_order.is_context_initialised());
+    EXPECT_EQ(empty_list.backend(), default_order.backend());
+}
+
+TEST(AudioDeviceManager, DefaultConstructorReportsItsBackend) {
+    const AudioDeviceManager manager;
+    EXPECT_EQ(manager.backend().has_value(), manager.is_context_initialised());
 }
 
 // =============================================================================

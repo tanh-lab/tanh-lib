@@ -8,11 +8,13 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "miniaudio.h"
+#include "tanh/audio-io/AudioBackend.h"
 #include "tanh/audio-io/AudioDeviceInfo.h"
 #include "tanh/audio-io/AudioIODeviceCallback.h"
 #include "tanh/core/AtomicSharedPtr.h"
@@ -182,6 +184,48 @@ ma_device_type to_ma_device_type(DeviceType type) {
     return ma_device_type_playback;
 }
 
+ma_backend to_ma_backend(AudioBackend backend) {
+    switch (backend) {
+        case AudioBackend::Wasapi: return ma_backend_wasapi;
+        case AudioBackend::DirectSound: return ma_backend_dsound;
+        case AudioBackend::WinMM: return ma_backend_winmm;
+        case AudioBackend::CoreAudio: return ma_backend_coreaudio;
+        case AudioBackend::Sndio: return ma_backend_sndio;
+        case AudioBackend::Audio4: return ma_backend_audio4;
+        case AudioBackend::Oss: return ma_backend_oss;
+        case AudioBackend::PulseAudio: return ma_backend_pulseaudio;
+        case AudioBackend::Alsa: return ma_backend_alsa;
+        case AudioBackend::Jack: return ma_backend_jack;
+        case AudioBackend::AAudio: return ma_backend_aaudio;
+        case AudioBackend::OpenSL: return ma_backend_opensl;
+        case AudioBackend::WebAudio: return ma_backend_webaudio;
+        case AudioBackend::Null: return ma_backend_null;
+    }
+    return ma_backend_null;
+}
+
+/// nullopt for ma_backend_custom, which no AudioDeviceManager asks for.
+std::optional<AudioBackend> from_ma_backend(ma_backend backend) {
+    switch (backend) {
+        case ma_backend_wasapi: return AudioBackend::Wasapi;
+        case ma_backend_dsound: return AudioBackend::DirectSound;
+        case ma_backend_winmm: return AudioBackend::WinMM;
+        case ma_backend_coreaudio: return AudioBackend::CoreAudio;
+        case ma_backend_sndio: return AudioBackend::Sndio;
+        case ma_backend_audio4: return AudioBackend::Audio4;
+        case ma_backend_oss: return AudioBackend::Oss;
+        case ma_backend_pulseaudio: return AudioBackend::PulseAudio;
+        case ma_backend_alsa: return AudioBackend::Alsa;
+        case ma_backend_jack: return AudioBackend::Jack;
+        case ma_backend_aaudio: return AudioBackend::AAudio;
+        case ma_backend_opensl: return AudioBackend::OpenSL;
+        case ma_backend_webaudio: return AudioBackend::WebAudio;
+        case ma_backend_custom: return std::nullopt;
+        case ma_backend_null: return AudioBackend::Null;
+    }
+    return std::nullopt;
+}
+
 struct EnumUserData {
     std::vector<AudioDeviceInfo>* m_devices;
     ma_device_type m_target_type;
@@ -232,7 +276,10 @@ uint32_t AudioDeviceManager::clamp_buffer_size_for_bluetooth_route(uint32_t buff
     return (buffer_size_in_frames > max_frames) ? max_frames : buffer_size_in_frames;
 }
 
-AudioDeviceManager::AudioDeviceManager() : m_impl(std::make_unique<Impl>()) {
+AudioDeviceManager::AudioDeviceManager() : AudioDeviceManager(std::span<const AudioBackend>{}) {}
+
+AudioDeviceManager::AudioDeviceManager(std::span<const AudioBackend> backends)
+    : m_impl(std::make_unique<Impl>()) {
     m_impl->m_playback_user_data.m_manager = this;
     m_impl->m_playback_user_data.m_role = DeviceRole::Playback;
     m_impl->m_capture_user_data.m_manager = this;
@@ -252,7 +299,15 @@ AudioDeviceManager::AudioDeviceManager() : m_impl(std::make_unique<Impl>()) {
     configure_android_bluetooth_session();
 #endif
 
-    ma_result const result = ma_context_init(nullptr, 0, &ctx_config, &m_impl->m_context);
+    std::vector<ma_backend> order;
+    order.reserve(backends.size());
+    for (const AudioBackend backend : backends) { order.push_back(to_ma_backend(backend)); }
+
+    // No backends: nullptr, miniaudio's default order.
+    ma_result const result = ma_context_init(order.empty() ? nullptr : order.data(),
+                                             static_cast<ma_uint32>(order.size()),
+                                             &ctx_config,
+                                             &m_impl->m_context);
     m_impl->m_context_initialised = (result == MA_SUCCESS);
 }
 
@@ -266,6 +321,11 @@ AudioDeviceManager::~AudioDeviceManager() {
 
 bool AudioDeviceManager::is_context_initialised() const {
     return m_impl->m_context_initialised;
+}
+
+std::optional<AudioBackend> AudioDeviceManager::backend() const {
+    if (!m_impl->m_context_initialised) { return std::nullopt; }
+    return from_ma_backend(m_impl->m_context.backend);
 }
 
 void AudioDeviceManager::populate_sample_rates(std::vector<AudioDeviceInfo>& devices) const {
