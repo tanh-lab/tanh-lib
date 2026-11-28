@@ -191,6 +191,35 @@ TEST(PeripheralsDevice, As5600ReadsAngleAndMagnet) {
                 static_cast<int>(magnet));
 }
 
+TEST(PeripheralsDevice, As5600ConfiguresItsFiltersAndPutsThemBack) {
+    TANH_REQUIRE_I2C(bus);
+    As5600 sensor(*bus);
+    const std::optional<uint16_t> before = sensor.read_configuration();
+    ASSERT_TRUE(before.has_value());
+    std::printf("CONF reads 0x%04x\n", static_cast<unsigned>(*before));
+
+    const As5600::FilterSettings fast{
+        .m_slow_filter = As5600::SlowFilter::X2,
+        .m_fast_filter_threshold = As5600::FastFilterThreshold::Lsb6,
+    };
+    EXPECT_EQ(sensor.configure_filters(fast), As5600::ConfigureResult::Ok);
+    const std::optional<uint16_t> after = sensor.read_configuration();
+    ASSERT_TRUE(after.has_value());
+    EXPECT_EQ(*after, As5600::conf_with_filters(*before, fast));
+    // The datasheet gives a new configuration at least 1 ms to reach the output.
+    std::this_thread::sleep_for(2ms);
+    for (int i = 0; i < 20; ++i) {
+        const std::optional<uint32_t> raw = sensor.read_raw_angle();
+        ASSERT_TRUE(raw.has_value()) << "read " << i;
+        EXPECT_LT(*raw, As5600::k_counts_per_turn);
+    }
+
+    // What it held (only until power-off anyway: CONF is not burnt).
+    EXPECT_EQ(sensor.configure_filters(As5600::filters_from_conf(*before)),
+              As5600::ConfigureResult::Ok);
+    EXPECT_EQ(sensor.read_configuration(), before);
+}
+
 TEST(PeripheralsDevice, I2cDeviceReadsAndWritesRegisters) {
     TANH_REQUIRE_I2C(bus);
     I2cDevice device(*bus, As5600::k_address);
