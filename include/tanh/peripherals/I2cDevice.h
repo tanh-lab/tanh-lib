@@ -45,7 +45,7 @@ public:
 
 private:
     detail::FileDescriptor m_fd;
-    uint8_t m_address{0};
+    [[maybe_unused]] uint8_t m_address{0};  // used by the transfers, which only Linux has
 };
 
 }  // namespace thl::inline THL_ABI_NAMESPACE::peripherals
