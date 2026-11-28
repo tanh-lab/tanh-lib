@@ -54,7 +54,7 @@ public:
     ///
     /// @throws std::system_error when the address is invalid or the socket cannot be bound
     ///         (the port is in use, no permission).
-    explicit UdpReceiver(uint16_t port, std::string bind_address = "0.0.0.0");
+    explicit UdpReceiver(uint16_t port, const std::string& bind_address = "0.0.0.0");
     ~UdpReceiver();  ///< stop(), then closes the socket.
 
     UdpReceiver(const UdpReceiver&) = delete;

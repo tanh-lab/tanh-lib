@@ -81,7 +81,7 @@ std::optional<StringField> read_string(std::span<const std::byte> bytes, size_t 
     if (!all_zero(bytes.subspan(offset + length + 1, end - offset - length - 1))) {
         return std::nullopt;
     }
-    return StringField{{begin, length}, end};
+    return StringField{.m_text = {begin, length}, .m_end = end};
 }
 
 /// The size of the data of an argument of type @p tag at @p offset, padding included;
@@ -264,15 +264,12 @@ std::optional<bool> MessageView::boolean(size_t index) const noexcept TANH_NONBL
 }
 
 std::optional<double> MessageView::number(size_t index) const noexcept TANH_NONBLOCKING_FUNCTION {
-    switch (type(index)) {
-        case ArgType::Int32: return static_cast<double>(*int32(index));
-        case ArgType::Int64: return static_cast<double>(*int64(index));
-        case ArgType::Float32: return static_cast<double>(*float32(index));
-        case ArgType::Float64: return *float64(index);
-        case ArgType::True: return 1.0;
-        case ArgType::False: return 0.0;
-        default: return std::nullopt;
-    }
+    if (const auto value = int32(index)) { return static_cast<double>(*value); }
+    if (const auto value = int64(index)) { return static_cast<double>(*value); }
+    if (const auto value = float32(index)) { return static_cast<double>(*value); }
+    if (const auto value = float64(index)) { return value; }
+    if (const auto value = boolean(index)) { return *value ? 1.0 : 0.0; }
+    return std::nullopt;
 }
 
 // ── Packets ─────────────────────────────────────────────────────────────────

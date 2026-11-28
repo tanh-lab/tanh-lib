@@ -184,11 +184,12 @@ void StateOscBridge::handle_set(const MessageView& message,
             case ParameterType::Double:
             case ParameterType::Float:
             case ParameterType::Int: {
-                if (!is_number(message.type(0))) {
+                const auto number = message.number(0);
+                if (!number || !is_number(message.type(0))) {
                     send_error(from, path, k_wrong_type);
                     return;
                 }
-                double value = *message.number(0);
+                double value = *number;
                 // An int is truncated, as State does with a number it reads for one.
                 if (definition.m_type == ParameterType::Int) { value = std::trunc(value); }
                 const Range& range = definition.m_range;

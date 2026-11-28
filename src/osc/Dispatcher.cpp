@@ -12,7 +12,7 @@
 namespace thl::inline THL_ABI_NAMESPACE::osc {
 
 void Dispatcher::add(std::string pattern, Handler handler) {
-    m_entries.push_back({std::move(pattern), std::move(handler)});
+    m_entries.push_back({.m_pattern = std::move(pattern), .m_handler = std::move(handler)});
 }
 
 bool Dispatcher::dispatch(std::span<const std::byte> packet, const Endpoint& from) const {

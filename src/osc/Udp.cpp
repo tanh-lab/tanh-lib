@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <span>
@@ -34,7 +35,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
-#include <poll.h>
+#include <sys/poll.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -348,7 +349,7 @@ struct UdpReceiver::Impl {
     }
 };
 
-UdpReceiver::UdpReceiver(uint16_t port, std::string bind_address)
+UdpReceiver::UdpReceiver(uint16_t port, const std::string& bind_address)
     : m_impl(std::make_unique<Impl>()) {
     if (m_impl->m_network.error() != 0) {
         throw_socket_error(m_impl->m_network.error(), "UdpReceiver: cannot initialise sockets");
@@ -388,9 +389,9 @@ void UdpReceiver::start(Handler handler) {
     if (m_impl->m_thread.joinable()) { throw std::logic_error("UdpReceiver: already running"); }
     m_impl->m_handler = std::move(handler);
     Impl* const impl = m_impl.get();
-    const bool started =
-        m_impl->m_thread.start({core::ThreadPriority::Normal, "thl.osc.receive"},
-                               [impl](const core::Thread& self) { impl->run(self); });
+    const bool started = m_impl->m_thread.start(
+        {.m_priority = core::ThreadPriority::Normal, .m_name = "thl.osc.receive"},
+        [impl](const core::Thread& self) { impl->run(self); });
     if (!started) {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again),
                                 "UdpReceiver: cannot start the receiver thread");
@@ -436,6 +437,7 @@ UdpSender::UdpSender() : m_impl(std::make_unique<Impl>()) {
     m_impl->m_ipv4 = open_socket(AF_INET);
     const int ipv4_error = m_impl->m_ipv4 == k_invalid_socket ? last_error() : 0;
     if (m_impl->m_ipv4 != k_invalid_socket) {
+        // NOLINTNEXTLINE(misc-include-cleaner) glibc defines these behind <sys/socket.h>
         set_option(m_impl->m_ipv4, SOL_SOCKET, SO_BROADCAST, 1);
     }
     m_impl->m_ipv6 = open_socket(AF_INET6);
