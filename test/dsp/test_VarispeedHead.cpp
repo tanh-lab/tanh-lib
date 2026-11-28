@@ -110,6 +110,45 @@ double correlation(std::span<const float> a, std::span<const double> b) {
     return ab / std::sqrt(aa * bb);
 }
 
+/// Largest |out[n] - 0.5 sin(2 pi cycles_per_frame p_n)| along p_n = start + speed n: the
+/// error against the sine a head at a constant speed reads.
+double max_sine_error(std::span<const float> out,
+                      double start,
+                      double speed,
+                      double cycles_per_frame) {
+    double worst = 0.0;
+    for (size_t n = 0; n < out.size(); ++n) {
+        double const position = start + speed * static_cast<double>(n);
+        double const expected = 0.5 * std::sin(2.0 * k_pi * cycles_per_frame * position);
+        worst = std::max(worst, std::abs(static_cast<double>(out[n]) - expected));
+    }
+    return worst;
+}
+
+/// Level of a sine at `frequency` (whole periods in one second) played at a constant `speed`
+/// from `start`, against a linear interpolator on the same path and against the sine itself.
+struct AliasLevel {
+    double m_vs_linear_db{0.0};
+    double m_vs_source_db{0.0};
+};
+
+AliasLevel alias_level(double frequency, double speed, double start, size_t zero_crossings = 8) {
+    const auto source = sine(frequency, 48000);
+    VarispeedHead head;
+    head.prepare(k_sr, {.m_zero_crossings = zero_crossings});
+    start_at_speed(head, start, speed);
+    const auto out = render_one(head, view_of(source), 8192);
+    std::vector<float> linear(out.size());
+    for (size_t n = 0; n < linear.size(); ++n) {
+        linear[n] = thl::dsp::sampler::interpolate_wrapped(
+            source.data(),
+            source.size(),
+            static_cast<float>(start + speed * static_cast<double>(n)));
+    }
+    return {.m_vs_linear_db = 20.0 * std::log10(rms(out) / rms(linear)),
+            .m_vs_source_db = 20.0 * std::log10(rms(out) / (0.5 / std::numbers::sqrt2))};
+}
+
 /// Per-frame position and speed of a head driven by `drive(frame)` before each frame.
 struct Trajectory {
     std::vector<double> m_position;
@@ -268,24 +307,10 @@ TEST(VarispeedHead, SweepThroughZeroHasNoStep) {
 TEST(VarispeedHead, FastPlaybackDoesNotAlias) {
     // A 9 kHz sine at speed 4 lands at 36 kHz: all of it folds (to 12 kHz). Compared with a
     // linear interpolator on the same path, the band-limited head is at least 60 dB quieter.
-    const auto source = sine(9000.0, 48000);  // whole periods: circular without a seam
-    const SampleView view = view_of(source);
     for (const double start : {0.0, 0.3}) {
-        VarispeedHead head;
-        head.prepare(k_sr);
-        start_at_speed(head, start, 4.0);
-        const auto out = render_one(head, view, 8192);
-
-        std::vector<float> linear(out.size());
-        for (size_t n = 0; n < linear.size(); ++n) {
-            linear[n] = thl::dsp::sampler::interpolate_wrapped(
-                source.data(),
-                source.size(),
-                static_cast<float>(start + 4.0 * static_cast<double>(n)));
-        }
-        double const rejection_db = 20.0 * std::log10(rms(out) / rms(linear));
-        RecordProperty("rejection_db_start_" + text(start), text(rejection_db));
-        EXPECT_LT(rejection_db, -60.0) << "start " << start;
+        auto const level = alias_level(9000.0, 4.0, start);
+        RecordProperty("rejection_db_start_" + text(start), text(level.m_vs_linear_db));
+        EXPECT_LT(level.m_vs_linear_db, -60.0) << "start " << start;
     }
 }
 
@@ -295,25 +320,25 @@ TEST(VarispeedHead, FastPlaybackDoesNotAliasFromTheTransitionBand) {
     // kernel's transition band would pass it at about -42 dB; the cutoff margin puts it in
     // the stopband.
     for (const double speed : {1.5, 2.0, 4.0}) {
-        const auto source = sine(30000.0 / speed, 48000);  // whole periods
-        VarispeedHead head;
-        head.prepare(k_sr);
-        start_at_speed(head, 0.3, speed);
-        const auto out = render_one(head, view_of(source), 8192);
-        std::vector<float> linear(out.size());
-        for (size_t n = 0; n < linear.size(); ++n) {
-            linear[n] = thl::dsp::sampler::interpolate_wrapped(
-                source.data(),
-                source.size(),
-                static_cast<float>(0.3 + speed * static_cast<double>(n)));
-        }
-        double const rejection_db = 20.0 * std::log10(rms(out) / rms(linear));
-        double const level_db = 20.0 * std::log10(rms(out) / (0.5 / std::numbers::sqrt2));
-        RecordProperty("transition_rejection_db_speed_" + text(speed), text(rejection_db));
-        RecordProperty("transition_level_db_speed_" + text(speed), text(level_db));
-        EXPECT_LT(rejection_db, -60.0) << "speed " << speed;
-        EXPECT_LT(level_db, -60.0) << "speed " << speed;
+        auto const level = alias_level(30000.0 / speed, speed, 0.3);
+        RecordProperty("transition_rejection_db_speed_" + text(speed), text(level.m_vs_linear_db));
+        RecordProperty("transition_level_db_speed_" + text(speed), text(level.m_vs_source_db));
+        EXPECT_LT(level.m_vs_linear_db, -60.0) << "speed " << speed;
+        EXPECT_LT(level.m_vs_source_db, -60.0) << "speed " << speed;
     }
+}
+
+TEST(VarispeedHead, FewerZeroCrossingsWidenTheTransitionBand) {
+    // The margin is sized for the default 8 zero crossings. With 4 the transition band is
+    // twice as wide: 1.5 x the folding frequency (9 kHz at speed 4) is still in the stopband,
+    // 1.25 x (7.5 kHz at speed 4, landing at 18 kHz) is only partly attenuated. Bounded at the
+    // measured levels, so a change shows.
+    auto const far = alias_level(9000.0, 4.0, 0.3, 4);
+    auto const near = alias_level(7500.0, 4.0, 0.3, 4);
+    RecordProperty("z4_level_db_1_5x", text(far.m_vs_source_db));
+    RecordProperty("z4_level_db_1_25x", text(near.m_vs_source_db));
+    EXPECT_LT(far.m_vs_source_db, -60.0);
+    EXPECT_LT(near.m_vs_source_db, -35.0);
 }
 
 TEST(VarispeedHead, FastPlaybackKeepsThePassband) {
@@ -370,18 +395,15 @@ TEST(VarispeedHead, PositionStepHasNoOvershootAndSettles) {
 
 TEST(VarispeedHead, StopTailIsShort) {
     // The crank's position arrives every 4 ms; once it stops, the head is at rest
-    // (|speed| < 0.05) within 0.12 s at 8 Hz.
-    for (const double speed : {0.5, 1.0, -1.0}) {
+    // (|speed| < 0.05) within 0.12 s at 8 Hz from |speed| <= 2 (0.113 s from 2). From speed 4
+    // it has further to come down: 0.129 s, bounded at 0.135 s.
+    constexpr std::array<std::pair<double, double>, 5> k_cases{
+        {{0.5, 0.12}, {1.0, 0.12}, {-1.0, 0.12}, {2.0, 0.12}, {4.0, 0.135}}};
+    for (const auto& [speed, limit] : k_cases) {
         auto const tail = stop_tail(speed, 8.0);
         RecordProperty("stop_tail_s_speed_" + text(speed), text(tail.m_seconds));
         EXPECT_NEAR(tail.m_speed_before, speed, 0.01 * std::abs(speed)) << "it was moving";
-        EXPECT_LT(tail.m_seconds, 0.12) << "speed " << speed;
-    }
-    // Faster cranking takes longer to come down to 0.05; recorded, not bounded by the spec.
-    for (const double speed : {2.0, 4.0}) {
-        auto const tail = stop_tail(speed, 8.0);
-        RecordProperty("stop_tail_s_speed_" + text(speed), text(tail.m_seconds));
-        EXPECT_NEAR(tail.m_speed_before, speed, 0.01 * speed) << "it was moving";
+        EXPECT_LT(tail.m_seconds, limit) << "speed " << speed;
     }
 }
 
@@ -412,12 +434,7 @@ TEST(VarispeedHead, WrapsAcrossTheEndWithoutASeam) {
         double const start = speed > 0.0 ? 4700.37 : 100.37;
         start_at_speed(head, start, speed);
         const auto out = render_one(head, view, 400);
-        double worst = 0.0;
-        for (size_t n = 0; n < out.size(); ++n) {
-            double const position = start + speed * static_cast<double>(n);
-            double const expected = 0.5 * std::sin(2.0 * k_pi * 480.0 * position / k_sr);
-            worst = std::max(worst, std::abs(static_cast<double>(out[n]) - expected));
-        }
+        double const worst = max_sine_error(out, start, speed, 480.0 / k_sr);
         RecordProperty("wrap_error_speed_" + text(speed), text(worst));
         EXPECT_LT(worst, 1e-4) << "speed " << speed;
     }
@@ -443,13 +460,7 @@ TEST(VarispeedHead, SourcesOfDifferentLengthsStayInStep) {
     EXPECT_EQ(together[1], sine_alone[0]);
     EXPECT_GT(rms(together[0]), 0.1);  // noise, band-limited to 0.5 of the band
     EXPECT_GT(rms(together[1]), 0.3);
-    double worst = 0.0;
-    for (size_t n = 0; n < together[1].size(); ++n) {
-        double const position = 0.25 + 1.7 * static_cast<double>(n);
-        double const expected = 0.5 * std::sin(2.0 * k_pi * 480.0 * position / k_sr);
-        worst = std::max(worst, std::abs(static_cast<double>(together[1][n]) - expected));
-    }
-    EXPECT_LT(worst, 1e-4);
+    EXPECT_LT(max_sine_error(together[1], 0.25, 1.7, 480.0 / k_sr), 1e-4);
 }
 
 TEST(VarispeedHead, ShortSourceWrapsInsideTheKernel) {
@@ -465,13 +476,7 @@ TEST(VarispeedHead, ShortSourceWrapsInsideTheKernel) {
         head.prepare(k_sr);
         start_at_speed(head, -3.5, speed);
         const auto out = render_one(head, view_of(source), 256);
-        double worst = 0.0;
-        for (size_t n = 0; n < out.size(); ++n) {
-            double const position = -3.5 + speed * static_cast<double>(n);
-            double const expected = 0.5 * std::sin(2.0 * k_pi * position / period);
-            worst = std::max(worst, std::abs(static_cast<double>(out[n]) - expected));
-        }
-        EXPECT_LT(worst, 1e-3) << "period " << period;
+        EXPECT_LT(max_sine_error(out, -3.5, speed, 1.0 / period), 1e-3) << "period " << period;
     }
 }
 
@@ -700,6 +705,61 @@ TEST(VarispeedFollower, FollowHzSetsTheTimeScale) {
     };
     EXPECT_NEAR(time_to_half(4.0) / time_to_half(8.0), 2.0, 0.01);
     EXPECT_NEAR(time_to_half(8.0) / time_to_half(16.0), 2.0, 0.01);
+}
+
+TEST(VarispeedFollower, FollowHzIsClampedToTheStableRange) {
+    // follow_hz is kept within [0.01 Hz, sample_rate / 32], where the per-frame integration
+    // stays overdamped: beyond either end the follower moves exactly as at that end, finite
+    // and without overshoot.
+    auto const run = [](double hz) {
+        VarispeedFollower follower;
+        follower.prepare(k_sr, 8.0);
+        follower.set_follow_hz(hz);
+        follower.set_target_position(100.0);
+        std::vector<double> positions(48000);
+        for (double& x : positions) { x = follower.step(); }
+        return positions;
+    };
+    auto const monotonic_below_target = [](const std::vector<double>& positions) {
+        double previous = 0.0;
+        for (const double x : positions) {
+            if (!std::isfinite(x) || x < previous || x > 100.0) { return false; }
+            previous = x;
+        }
+        return true;
+    };
+
+    const auto fastest = run(k_sr / 32.0);
+    EXPECT_EQ(run(1e6), fastest);
+    EXPECT_EQ(run(k_sr), fastest);
+    EXPECT_TRUE(monotonic_below_target(fastest));
+    EXPECT_EQ(fastest.back(), 100.0);  // at rest on the target
+
+    const auto slowest = run(0.01);
+    EXPECT_EQ(run(0.0), slowest);
+    EXPECT_EQ(run(-5.0), slowest);
+    EXPECT_TRUE(monotonic_below_target(slowest));
+    EXPECT_GT(slowest.back(), 0.0);  // it moves, slowly: 0.19 frames in the first second
+    EXPECT_LT(slowest.back(), 1.0);
+}
+
+TEST(VarispeedFollower, PrepareRejectsBadSettings) {
+    // The same limits as VarispeedHead::prepare(); a rejected prepare() changes nothing.
+    VarispeedFollower follower;
+    follower.prepare(k_sr, 2.0);
+    EXPECT_THROW(follower.prepare(0.0, 8.0), std::invalid_argument);
+    EXPECT_THROW(follower.prepare(500.0, 8.0), std::invalid_argument);
+    EXPECT_THROW(follower.prepare(std::nan(""), 8.0), std::invalid_argument);
+    EXPECT_THROW(follower.prepare(k_sr, 0.0), std::invalid_argument);
+    EXPECT_THROW(follower.prepare(k_sr, -1.0), std::invalid_argument);
+    EXPECT_THROW(follower.prepare(k_sr, 65.0), std::invalid_argument);
+    EXPECT_THROW(follower.prepare(k_sr, std::nan("")), std::invalid_argument);
+    follower.set_mode(VarispeedMode::Speed);
+    follower.set_speed_smoothing_ms(0.0);
+    follower.set_target_speed(10.0);
+    follower.step();
+    EXPECT_EQ(follower.speed(), 2.0);  // still the limit of the last good prepare()
+    EXPECT_NO_THROW(follower.prepare(k_sr, 64.0));
 }
 
 TEST(VarispeedFollower, SpeedSmoothingIsAOnePole) {

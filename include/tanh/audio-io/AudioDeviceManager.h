@@ -9,8 +9,11 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <span>
 #include <vector>
 
+#include "AudioBackend.h"
 #include "AudioDeviceInfo.h"
 #include "AudioIODeviceCallback.h"
 
@@ -166,9 +169,27 @@ public:
      * enumeration. Check isContextInitialised() to verify successful
      * initialisation.
      *
+     * The context tries miniaudio's default backend order (on Linux PulseAudio, then ALSA,
+     * then JACK) and keeps the first that initialises; backend() says which one it is.
+     *
      * @warning NOT real-time safe - performs system calls and allocations.
      */
     AudioDeviceManager();
+
+    /**
+     * @brief Constructs an AudioDeviceManager whose context tries the given backends.
+     *
+     * Tries @p backends in this order and keeps the first whose context initialises, e.g.
+     * `{AudioBackend::Alsa}` for raw ALSA with no sound server in between. A backend this
+     * platform does not build is skipped; if none initialises, is_context_initialised() is
+     * false and backend() is std::nullopt. An empty span behaves like the default
+     * constructor.
+     *
+     * @param backends The backends to try, first choice first. Only read during the call.
+     *
+     * @warning NOT real-time safe - performs system calls and allocations.
+     */
+    explicit AudioDeviceManager(std::span<const AudioBackend> backends);
 
 #if defined(THL_PLATFORM_ANDROID)
     /**
@@ -207,6 +228,13 @@ public:
      * fail.
      */
     bool is_context_initialised() const;
+
+    /**
+     * @brief The backend the audio context uses.
+     *
+     * @return The backend, or std::nullopt when the context did not initialise.
+     */
+    [[nodiscard]] std::optional<AudioBackend> backend() const;
 
     /**
      * @brief Enumerates all available audio input (capture) devices.

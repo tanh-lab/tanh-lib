@@ -25,11 +25,13 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::sampler::detail {
  * passes at unity at any cutoff and any fraction. At stretch 1 and fraction
  * 0 the weights are exactly one tap of 1 (a read on a frame returns it).
  *
- * The transition band spans about +-0.32 of the cutoff around its -6 dB
- * point (1.3 x the cutoff is 63 dB down, 1.35 x is 80 dB down).
+ * The transition band's width scales with 1 / Z. With the default 8 zero
+ * crossings it spans about +-0.32 of the cutoff around its -6 dB point
+ * (1.3 x the cutoff is 63 dB down, 1.35 x is 80 dB down); with 4 it is
+ * twice as wide (1.6 x is 63 dB down, 1.7 x is 80 dB down); with 16 half.
  * stretch_for_speed() therefore puts the cutoff of a decimating read below
- * the folding frequency, so what folds into the audible band is in the
- * stopband.
+ * the folding frequency, so that with 8 or more zero crossings what folds
+ * into the audible band is in the stopband.
  *
  * Shared by VarispeedHead and VarispeedWriter; not API.
  *
@@ -58,9 +60,11 @@ public:
      * 1 up to ratio 1 (the full band, exact at ratio 1). Above, the cutoff is
      * `k_cutoff_margin / ratio` of the Nyquist frequency, the margin ramping
      * in linearly between ratio 1 and k_margin_ramp_end so the stretch is
-     * continuous: from ratio 1.25 on, anything that would fold to below
-     * 0.83 x the output's Nyquist frequency (20 kHz at 48 kHz) is at least
-     * 80 dB down.
+     * continuous. From ratio 1.25 on, with 8 zero crossings, anything that
+     * would fold to below 0.83 x the output's Nyquist frequency (20 kHz at
+     * 48 kHz) is at least 80 dB down; with 4 zero crossings that holds only
+     * below about 0.55 x (13 kHz), and 60 dB below about 0.64 x (15 kHz).
+     * The margin does not depend on Z.
      */
     [[nodiscard]] static double stretch_for_speed(double ratio) noexcept TANH_NONBLOCKING_FUNCTION {
         double const r = std::abs(ratio);
@@ -101,7 +105,9 @@ public:
         m_table[0] = 1.0f;
     }
 
-    [[nodiscard]] bool prepared() const noexcept { return !m_table.empty(); }
+    [[nodiscard]] bool prepared() const noexcept TANH_NONBLOCKING_FUNCTION {
+        return !m_table.empty();
+    }
 
     /// Zero crossings per side at stretch 1.
     [[nodiscard]] size_t zero_crossings() const noexcept { return m_zero_crossings; }
