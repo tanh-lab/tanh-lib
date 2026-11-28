@@ -51,6 +51,8 @@ option(TANH_BUILD_MODULATION "Build Modulation component" ON)
 option(TANH_BUILD_AUDIO_IO "Build AudioIO component" ON)
 option(TANH_BUILD_GRAPH "Build Graph component" OFF)
 option(TANH_BUILD_MIDI "Build Midi component (MIDI 1.0 / MIDI 2.0 input as Universal MIDI Packets)" ON)
+# Off by default: Osc opens UDP sockets, which a consumer embedding tanh::Core must not inherit.
+option(TANH_BUILD_OSC "Build Osc component (OSC 1.0 codec, UDP transport, State bridge)" OFF)
 # Off by default: this is the only component that links a network stack, and
 # consumers embedding tanh::Core (anira) must not inherit it implicitly.
 option(TANH_BUILD_NET "Build Net component (HTTP asset delivery)" OFF)
@@ -908,6 +910,52 @@ if(TANH_BUILD_MIDI)
     list(APPEND TANH_BUILT_COMPONENTS ${PROJECT_NAME}_midi)
 endif()
 
+# Osc component (depends on Core; State optional). OSC 1.0 is implemented here, not through
+# liblo: parsing allocates nothing, no thread but the receiver's runs, and no system library
+# other than the socket API is linked. The UDP transport is POSIX sockets, Winsock on Windows,
+# and is left out under Emscripten. With State (and the transport), StateOscBridge is compiled
+# in and Osc links State, as Modulation does.
+if(TANH_BUILD_OSC)
+    if(NOT TARGET ${PROJECT_NAME}_core)
+        message(FATAL_ERROR "Osc component requires Core component")
+    endif()
+
+    add_library(${PROJECT_NAME}_osc
+        src/osc/Message.cpp
+        src/osc/Pattern.cpp
+        src/osc/Dispatcher.cpp
+    )
+
+    if(NOT TANH_OPERATING_SYSTEM STREQUAL "Emscripten")
+        target_sources(${PROJECT_NAME}_osc PRIVATE src/osc/Udp.cpp)
+        if(TANH_OPERATING_SYSTEM STREQUAL "Windows")
+            target_link_libraries(${PROJECT_NAME}_osc PRIVATE ws2_32)
+        endif()
+        if(TARGET ${PROJECT_NAME}_state)
+            target_sources(${PROJECT_NAME}_osc PRIVATE src/osc/StateOscBridge.cpp)
+            target_link_libraries(${PROJECT_NAME}_osc PUBLIC ${PROJECT_NAME}_state)
+        endif()
+    endif()
+
+    set_target_properties(${PROJECT_NAME}_osc PROPERTIES
+        VERSION ${PROJECT_VERSION}
+        SOVERSION ${PROJECT_VERSION_MAJOR})
+
+    add_library(${PROJECT_NAME}::Osc ALIAS ${PROJECT_NAME}_osc)
+
+    target_include_directories(${PROJECT_NAME}_osc
+        PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    )
+
+    target_link_libraries(${PROJECT_NAME}_osc PUBLIC ${PROJECT_NAME}_core)
+
+    target_compile_definitions(${PROJECT_NAME}_osc PUBLIC -DTANH_OSC_ENABLED)
+
+    list(APPEND TANH_BUILT_COMPONENTS ${PROJECT_NAME}_osc)
+endif()
+
 # ==============================================================================
 # Symbol policy and common settings of every component (cmake/tanh/symbol-policy.cmake)
 # ==============================================================================
@@ -981,7 +1029,8 @@ foreach(_pair
         "${PROJECT_NAME}_graph=Graph"
         "${PROJECT_NAME}_net=Net"
         "${PROJECT_NAME}_link=Link"
-        "${PROJECT_NAME}_midi=Midi")
+        "${PROJECT_NAME}_midi=Midi"
+        "${PROJECT_NAME}_osc=Osc")
     string(REPLACE "=" ";" _pair "${_pair}")
     list(GET _pair 0 _target)
     list(GET _pair 1 _export_name)
