@@ -206,25 +206,32 @@ TEST_F(StateOscBridgeTest, RefusesAValueOutsideTheRange) {
 
 TEST_F(StateOscBridgeTest, TakesADoubleAtABoundThatAFloatCannotHold) {
     // A Range stores float bounds: 0.025f is 0.0250000004 (above the double 0.025, which a
-    // minimum of 0.025 must still take) and 0.02f is 0.0199999996 (below the double 0.02,
-    // which a maximum of 0.02 must still take). Compared in float, the bounds' precision.
+    // minimum of 0.025 must still take), 0.02f is 0.0199999996 and 0.06f is 0.0599999987
+    // (below the doubles 0.02 and 0.06, which a maximum of 0.02 or 0.06 must still take).
+    // Compared in float, the bounds' own precision.
     m_state.create("noise.grain_s", double_parameter(Range::linear(0.025f, 40.0f), 1.0f));
     m_state.create("crank.window_s", double_parameter(Range::linear(0.02f, 0.5f), 0.06f));
     m_state.create("crank.jitter_s", double_parameter(Range::linear(0.001f, 0.02f), 0.01f));
+    m_state.create("crank.motion_window_s", double_parameter(Range::linear(0.01f, 0.06f), 0.03f));
 
     set("/param/noise/grain_s", [](MessageBuilder& b) { b.add(0.025); });
     EXPECT_EQ(m_state.get<double>("noise.grain_s"), 0.025);  // the double, not the float
-    set("/param/crank/jitter_s", [](MessageBuilder& b) { b.add(0.02); });
-    EXPECT_EQ(m_state.get<double>("crank.jitter_s"), 0.02);
     set("/param/crank/window_s", [](MessageBuilder& b) { b.add(0.02); });
     EXPECT_EQ(m_state.get<double>("crank.window_s"), 0.02);
+    set("/param/crank/jitter_s", [](MessageBuilder& b) { b.add(0.02); });
+    EXPECT_EQ(m_state.get<double>("crank.jitter_s"), 0.02);
+    set("/param/crank/motion_window_s", [](MessageBuilder& b) { b.add(0.06); });
+    EXPECT_EQ(m_state.get<double>("crank.motion_window_s"), 0.06);
     set("/param/crank/window_s", [](MessageBuilder& b) { b.add(0.5); });
     EXPECT_EQ(m_state.get<double>("crank.window_s"), 0.5);
     EXPECT_TRUE(m_inbox.stays_empty());
 
-    // Below the bound in float precision too, and beyond the range of a float.
+    // Just outside a bound, below and above, and beyond the range of a float.
     set("/param/noise/grain_s", [](MessageBuilder& b) { b.add(0.0249); });
     expect_error("noise.grain_s", "out of range");
+    set("/param/crank/motion_window_s", [](MessageBuilder& b) { b.add(0.0601); });
+    expect_error("crank.motion_window_s", "out of range");
+    EXPECT_EQ(m_state.get<double>("crank.motion_window_s"), 0.06);
     set("/param/crank/window_s", [](MessageBuilder& b) { b.add(1e300); });
     expect_error("crank.window_s", "out of range");
     set("/param/crank/window_s", [](MessageBuilder& b) { b.add(-1e300); });
