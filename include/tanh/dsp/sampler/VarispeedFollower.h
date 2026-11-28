@@ -61,15 +61,18 @@ public:
 
     /// Sets the time base and the speed limit, and resets to position 0.
     void prepare(double sample_rate, double max_speed) {
-        m_sample_rate = sample_rate > 0.0 ? sample_rate : k_default_sample_rate;
-        m_max_speed = std::max(0.0, max_speed);
+        m_sample_rate =
+            sample_rate > 0.0 && std::isfinite(sample_rate) ? sample_rate : k_default_sample_rate;
+        m_max_speed = std::isfinite(max_speed) ? std::max(0.0, max_speed) : 0.0;
         update_follow_coefficients();
         update_speed_coefficient();
         reset(0.0);
     }
 
-    /// Still, at `position`; target position = `position`, target speed 0.
+    /// Still, at `position` (a non-finite one counts as 0); target position =
+    /// `position`, target speed 0.
     void reset(double position = 0.0) {
+        if (!std::isfinite(position)) { position = 0.0; }
         m_position = position;
         m_speed = 0.0;
         m_target_position = position;
@@ -87,24 +90,32 @@ public:
         }
     }
 
-    /// Target position in frames (unwrapped). Position mode.
-    void set_target_position(double frames) { m_target_position = frames; }
+    /// Target position in frames (unwrapped). Position mode. A non-finite
+    /// value is ignored.
+    void set_target_position(double frames) {
+        if (std::isfinite(frames)) { m_target_position = frames; }
+    }
 
-    /// Target speed in frames per frame (1 = original, < 0 backwards). Speed mode.
+    /// Target speed in frames per frame (1 = original, < 0 backwards). Speed
+    /// mode. A non-finite value is ignored.
     void set_target_speed(double frames_per_frame) {
+        if (!std::isfinite(frames_per_frame)) { return; }
         m_target_speed = std::clamp(frames_per_frame, -m_max_speed, m_max_speed);
     }
 
     /// Natural frequency of the position follower in Hz (default 8). Kept
     /// within [0.01 Hz, sample_rate / 32], where the per-frame integration
-    /// stays overdamped.
+    /// stays overdamped. A non-finite value is ignored.
     void set_follow_hz(double hz) {
+        if (!std::isfinite(hz)) { return; }
         m_follow_hz = hz;
         update_follow_coefficients();
     }
 
-    /// Time constant of the speed smoother in ms (default 20; <= 0 = none).
+    /// Time constant of the speed smoother in ms (default 20; <= 0 = none). A
+    /// non-finite value is ignored.
     void set_speed_smoothing_ms(double ms) {
+        if (!std::isfinite(ms)) { return; }
         m_speed_smoothing_ms = ms;
         update_speed_coefficient();
     }

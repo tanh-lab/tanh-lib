@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <numbers>
 #include <random>
 #include <span>
@@ -465,6 +466,24 @@ TEST(VarispeedHead, SpeedNeverExceedsTheLimit) {
     t = trace(head, 48000, [](size_t) {});
     EXPECT_TRUE(std::ranges::all_of(t.m_speed, [](double v) { return std::abs(v) <= 4.0; }));
     EXPECT_DOUBLE_EQ(t.m_speed.back(), -4.0);
+}
+
+TEST(VarispeedHead, NonFiniteControlsAreIgnored) {
+    // A NaN from the control side must not reach the read position.
+    const auto source = sine(440.0, 4800);
+    VarispeedHead head;
+    head.prepare(k_sr);
+    head.set_target_position(2400.0);
+    head.set_target_position(std::nan(""));
+    head.set_follow_hz(std::numeric_limits<double>::infinity());
+    head.set_speed_smoothing_ms(std::nan(""));
+    head.set_target_speed(std::nan(""));
+    const auto out = render_one(head, view_of(source), 48000);
+    EXPECT_TRUE(std::ranges::all_of(out, [](float v) { return std::isfinite(v); }));
+    EXPECT_NEAR(head.position(), 2400.0, 1e-3);
+
+    head.reset(std::nan(""));
+    EXPECT_EQ(head.position(), 0.0);
 }
 
 TEST(VarispeedHead, ModeSwitchKeepsPositionAndSpeed) {
