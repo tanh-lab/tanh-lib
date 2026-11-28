@@ -31,7 +31,9 @@ protected:
     }
 };
 
-Saturator saturator;  // 4x; saturator(thl::dsp::utils::Oversampler::Factor::Two) for 2x
+// 4x, linear-phase filters. Saturator saturator(Factor::Four, Filter::LowLatency) for 5 frames
+// of latency instead of 48; Factor::Two for 2x.
+Saturator saturator;
 saturator.prepare(48000.0, max_block, 1);  // allocates
 saturator.process(thl::core::BufferView(mix, num_frames));  // in place, audio thread
 ```
@@ -69,17 +71,45 @@ the phase of `process()` is the input itself.
 
 ## Oversampling
 
-The curve runs at 2× or 4× the sample rate (the constructor's argument, default 4×), through
-`thl::dsp::utils::Oversampler` (`include/tanh/dsp/utils/Oversampler.h`). Each 2× step is a
-linear-phase halfband FIR (Kaiser window, 100 dB):
+The curve runs at 2× or 4× the sample rate through `thl::dsp::utils::Oversampler`
+(`include/tanh/dsp/utils/Oversampler.h`); the constructor's arguments choose the factor
+(default 4×) and the filters (default `Filter::LinearPhase`). Each 2× step is a halfband:
 
-- **outer step** (79 taps): passes up to 20 kHz and stops from 28 kHz at 48 kHz;
-- **inner step at 4×** (35 taps): only removes what would otherwise fold below 28 kHz.
+- **outer step**: passes up to 20 kHz and stops from 28 kHz at 48 kHz;
+- **inner step at 4×**: passes up to 28 kHz and stops from 68 kHz at 192 kHz, which is all it
+  must do to keep anything from folding below 28 kHz.
 
-One phase of a halfband is a pure delay and every other tap of the other phase is zero, so a
-2× step costs one 40-tap (outer) or 18-tap (inner) symmetric FIR per sample. The round trip
-is a whole number of frames: 39 at 2×, 48 at 4×. The 4× path holds back one sample at twice
-the base rate, so its inner step's 8.5 frames become 9.
+Two kinds of halfband:
+
+- **`Filter::LinearPhase`**: FIRs with a Kaiser window (100 dB), 79 taps outside and 35 inside.
+  One phase of a halfband is a pure delay and every other tap of the other phase is zero, so a
+  step costs one 40-tap (outer) or 18-tap (inner) symmetric FIR per lower-rate sample. The
+  round trip is the input delayed by a whole number of frames: 39 at 2×, 48 at 4×. The 4× path
+  holds back one sample at twice the base rate, so its inner step's 8.5 frames become 9.
+- **`Filter::LowLatency`**: polyphase-allpass IIRs (Valenzuela and Constantinides, "Digital
+  signal processing schemes for efficient interpolation and decimation", IEE Proceedings G
+  130(6), 1983). H(z) = (A0(z²) + z⁻¹ A1(z²)) / 2, each branch a cascade of first-order
+  allpass sections (a + z⁻²) / (1 + a z⁻²) that runs at the lower rate. `prepare()` designs
+  the coefficients of an elliptic halfband from the passband edge:
+  - the selectivity k = tan²(π fp);
+  - the nome q of the complementary modulus √(1 − k²);
+  - for i = 1 … n (order 2n + 1), wᵢ from q's theta series;
+  - aᵢ = (1 − xᵢ) / (1 + xᵢ) with xᵢ = √((1 − wᵢ² k)(1 − wᵢ²/k)) / (1 + wᵢ²), sorted and
+    alternating between the branches.
+
+  The outer step has 7 coefficients (112 dB stopband), the inner one 4 (103 dB). The passband
+  ripple is far below 0.01 dB. It is not linear-phase: the round trip's group delay is
+  3.7 frames at 1 kHz and 9.1 at 19 kHz at 2×, and 5.0 and 10.6 at 4×. `latency()` is the
+  group delay at 1 kHz of a 48 kHz base, rounded: 4 at 2× and 5 at 4×.
+  `group_delay(frequency)` gives the delay at any frequency.
+
+The bypass crossfade mixes the undelayed dry input with the curve's output, so for its 10 ms
+it combs: notches every 1 kHz from 500 Hz up at 4× with `LinearPhase`, every 9.6 kHz from
+4.8 kHz up with `LowLatency`. Running the dry signal through the same filters would match the
+phases, but the output would then step from the bypass's undelayed input to that delayed copy
+at the crossfade's first sample. `process_with_dry()` likewise gives the input undelayed: the
+dry with the phase of `process()` for `LinearPhase`, and only at low frequencies for
+`LowLatency`, whose phase is not a pure delay.
 
 The oversampler serves any other nonlinearity the same way, channel by channel:
 
@@ -176,3 +206,21 @@ between the M1's two kinds of core):
 | 4×, mono | 9.9 µs | 39 µs |
 | 4×, mono, ADAA | 16.6 µs (0.31 % of the block) | 65 µs (1.2 %) |
 | 4×, stereo, ADAA | 33 µs | 131 µs |
+| `LowLatency` 2×, mono | 6.8 µs | 14.5 µs |
+| `LowLatency` 2×, mono, ADAA | 10.2 µs | 27.8 µs |
+| `LowLatency` 4×, mono | 15.7 µs | 31.8 µs |
+| `LowLatency` 4×, mono, ADAA | 22.5 µs (0.42 %) | 58 µs (1.1 %) |
+| `LowLatency` 4×, stereo, ADAA | 45.6 µs | 117 µs |
+
+The allpass sections are recursive and do not vectorise like the FIRs. On the performance
+core `LowLatency` costs more than `LinearPhase`; on the efficiency core it costs less.
+
+With `LowLatency` at 4× the worst aliases are those of `LinearPhase` to within 1.3 dB wherever
+they lie above the filters' own stopband. For a 0 dBFS sine at drive 6 / 12 / 20 / 24 dB:
+
+| `LowLatency`, 4× | 6 dB | 12 dB | 20 dB | 24 dB |
+|---|---|---|---|---|
+| 9 kHz, ADAA | −131 dB | −100 dB | −63 dB | −56 dB |
+| 9 kHz | −137 dB | −73 dB | −39 dB | −32 dB |
+| 15 kHz, ADAA | −102 dB | −72 dB | −57 dB | −55 dB |
+| 15 kHz | −79 dB | −46 dB | −28 dB | −25 dB |

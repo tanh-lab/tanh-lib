@@ -43,6 +43,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   runs no filter (latency 0), entered and left through a 10 ms crossfade. The parameters are
   smoothed per block and ramped across it.
 
+  The oversampler and the saturator take a filter choice, `Oversampler::Filter`:
+  - `LinearPhase`, the default: the FIRs.
+  - `LowLatency`: polyphase-allpass IIR halfbands after Valenzuela and Constantinides (1983).
+    `prepare()` designs their elliptic coefficients (7 outer, 112 dB; 4 inner, 103 dB).
+    `latency()` is the round trip's group delay at 1 kHz of 48 kHz, rounded: 4 frames at 2x and
+    5 at 4x, rising to 9.1 and 10.6 at 19 kHz. `group_delay()` gives it at any frequency.
+
   For the worst alias below 20 kHz of a 0 dBFS sine at 24 dB, 4x gives -55 dB with ADAA and
   -33 dB without (9 kHz), and -55 dB and -25 dB (15 kHz). At 4x mono with ADAA, a 256-frame block
   costs 16.6 us on an M1 performance core. Tests: `Saturator.*`, `Oversampler.*`, and
