@@ -11,8 +11,11 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifndef _WIN32
@@ -20,6 +23,7 @@
 #include <sys/resource.h>
 #endif
 
+#include "tanh/audio-io/AudioBackend.h"
 #include "tanh/audio-io/AudioDeviceInfo.h"
 #include "tanh/audio-io/AudioDeviceManager.h"
 #include "tanh/audio-io/AudioFileLoader.h"
@@ -97,6 +101,54 @@ TEST(AudioDeviceManager, StopWithoutStart) {
     AudioDeviceManager manager;
     // Calling stop without start should be safe
     manager.stop_playback();
+}
+
+// =============================================================================
+// AudioBackend Tests
+// =============================================================================
+
+TEST(AudioBackend, NamesAreTheLowerCaseBackendNames) {
+    const std::array<std::pair<AudioBackend, std::string_view>, 14> expected{{
+        {AudioBackend::Wasapi, "wasapi"},
+        {AudioBackend::DirectSound, "directsound"},
+        {AudioBackend::WinMM, "winmm"},
+        {AudioBackend::CoreAudio, "coreaudio"},
+        {AudioBackend::Sndio, "sndio"},
+        {AudioBackend::Audio4, "audio4"},
+        {AudioBackend::Oss, "oss"},
+        {AudioBackend::PulseAudio, "pulseaudio"},
+        {AudioBackend::Alsa, "alsa"},
+        {AudioBackend::Jack, "jack"},
+        {AudioBackend::AAudio, "aaudio"},
+        {AudioBackend::OpenSL, "opensl"},
+        {AudioBackend::WebAudio, "webaudio"},
+        {AudioBackend::Null, "null"},
+    }};
+    for (const auto& [backend, name] : expected) {
+        EXPECT_EQ(audio_backend_to_string(backend), name);
+    }
+}
+
+TEST(AudioBackend, EveryNameParsesBack) {
+    for (int i = 0; i <= static_cast<int>(AudioBackend::Null); ++i) {
+        const auto backend = static_cast<AudioBackend>(i);
+        EXPECT_EQ(audio_backend_from_string(audio_backend_to_string(backend)), backend)
+            << audio_backend_to_string(backend);
+    }
+}
+
+TEST(AudioBackend, ParsingIgnoresCase) {
+    EXPECT_EQ(audio_backend_from_string("ALSA"), AudioBackend::Alsa);
+    EXPECT_EQ(audio_backend_from_string("PulseAudio"), AudioBackend::PulseAudio);
+    EXPECT_EQ(audio_backend_from_string("CoreAudio"), AudioBackend::CoreAudio);
+}
+
+TEST(AudioBackend, UnknownNamesGiveNullopt) {
+    EXPECT_EQ(audio_backend_from_string(""), std::nullopt);
+    EXPECT_EQ(audio_backend_from_string("pipewire"), std::nullopt);
+    EXPECT_EQ(audio_backend_from_string("custom"), std::nullopt);
+    EXPECT_EQ(audio_backend_from_string("als"), std::nullopt);
+    EXPECT_EQ(audio_backend_from_string("alsa "), std::nullopt);
 }
 
 // =============================================================================
