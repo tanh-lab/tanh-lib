@@ -54,10 +54,10 @@ option(TANH_BUILD_MIDI "Build Midi component (MIDI 1.0 / MIDI 2.0 input as Unive
 # Off by default: this is the only component that links a network stack, and
 # consumers embedding tanh::Core (anira) must not inherit it implicitly.
 option(TANH_BUILD_NET "Build Net component (UDP, OSC 1.0, HTTPS asset delivery)" OFF)
-# The parts of Net; both on, so a build with Net has all of it. The UDP transport needs
-# neither and is always built (not for Emscripten). TANH_NET_HTTP alone finds libcurl
-# (Linux) or links the platform HTTP library.
-option(TANH_NET_HTTP "Net: HTTPS asset delivery (HttpClient, AssetStore, Sha256)" ON)
+# The parts of Net; both on, so a build with Net has all of it. The UDP transport and Sha256
+# need neither and are always built (UDP not for Emscripten). TANH_NET_HTTP alone finds
+# libcurl (Linux) or links the platform HTTP library.
+option(TANH_NET_HTTP "Net: HTTPS asset delivery (HttpClient, AssetStore)" ON)
 option(TANH_NET_OSC "Net: OSC 1.0 codec, Router and StateOscBridge (with State)" ON)
 # Ableton Link (tanh::Link): the C++ Link SDK on macOS/Linux/Windows, LinkKit on
 # iOS, both fetched at configure time. Off by default because of the licence:
@@ -657,7 +657,10 @@ if(TANH_BUILD_NET)
         message(FATAL_ERROR "Net component requires Core component")
     endif()
 
-    add_library(${PROJECT_NAME}_net)
+    # Sha256 depends on nothing but Core: always part of Net.
+    add_library(${PROJECT_NAME}_net
+        src/net/Sha256.cpp
+    )
 
     # The UDP transport: POSIX sockets, Winsock on Windows. Not for Emscripten, where a
     # page has no sockets (the OSC codec and Router still build there).
@@ -670,7 +673,6 @@ if(TANH_BUILD_NET)
 
     if(TANH_NET_HTTP)
         target_sources(${PROJECT_NAME}_net PRIVATE
-            src/net/Sha256.cpp
             src/net/AssetStore.cpp
             src/net/HttpClient.cpp
         )
@@ -741,12 +743,6 @@ if(TANH_BUILD_NET)
             target_link_libraries(${PROJECT_NAME}_net PUBLIC ${PROJECT_NAME}_state)
         endif()
         target_compile_definitions(${PROJECT_NAME}_net PUBLIC -DTANH_NET_OSC_ENABLED)
-    endif()
-
-    get_target_property(_tanh_net_sources ${PROJECT_NAME}_net SOURCES)
-    if(NOT _tanh_net_sources)
-        message(FATAL_ERROR "TANH_BUILD_NET under Emscripten needs TANH_NET_HTTP or TANH_NET_OSC: "
-            "the UDP transport is not built there, so Net would be empty")
     endif()
 
     set_target_properties(${PROJECT_NAME}_net PROPERTIES

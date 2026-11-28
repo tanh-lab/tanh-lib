@@ -1,20 +1,22 @@
 # Net
 
 `tanh::Net` (`include/tanh/net/`, namespace `thl::net`) is the networking component: a UDP
-transport, Open Sound Control 1.0 on top of it with a bridge that makes the parameters of a
-`thl::State` settable and readable from any OSC controller (TouchOSC, Open Stage Control, a
-script), and verified HTTPS asset delivery. It is off by default, so nothing that embeds
+transport, SHA-256, Open Sound Control 1.0 on top of UDP with a bridge that makes the
+parameters of a `thl::State` settable and readable from any OSC controller (TouchOSC, Open
+Stage Control, a script), and verified HTTPS asset delivery. It is off by default, so nothing that embeds
 `tanh::Core` inherits a network stack, and depends on Core; with OSC and State built, it links
 State.
 
 | Option | Default | Builds |
 |---|---|---|
-| `TANH_BUILD_NET` | OFF | the component, with the UDP transport (`thl::net`) |
-| `TANH_NET_HTTP` | ON | HTTPS asset delivery (`HttpClient`, `AssetStore`, `Sha256`); finds libcurl on Linux, links the platform HTTP library elsewhere |
+| `TANH_BUILD_NET` | OFF | the component, with the UDP transport and `Sha256` (`thl::net`) |
+| `TANH_NET_HTTP` | ON | HTTPS asset delivery (`HttpClient`, `AssetStore`); finds libcurl on Linux, links the platform HTTP library elsewhere |
 | `TANH_NET_OSC` | ON | the OSC codec, `Router` and, with State, `StateOscBridge` (`thl::net::osc`); links no library |
 
 Each part defines its macro next to `TANH_NET_ENABLED`: `TANH_NET_HTTP_ENABLED`,
-`TANH_NET_OSC_ENABLED`. `tanh/net.h` includes what the build has. The UDP transport is POSIX
+`TANH_NET_OSC_ENABLED`. `TANH_NET_ENABLED` alone no longer means that HTTP is there: code that
+uses `HttpClient` or `AssetStore` checks `TANH_NET_HTTP_ENABLED`. `tanh/net.h` includes what the
+build has. The UDP transport is POSIX
 sockets on Linux, macOS, iOS and Android and Winsock on Windows; under Emscripten it is not
 built, and neither is the bridge, which sends through it.
 
@@ -150,7 +152,8 @@ State: removing a State listener does not wait for a notification running on ano
 
 ## HTTPS asset delivery
 
-`HttpClient` downloads over the platform's HTTP stack (NSURLSession on Apple, libcurl on
+`Sha256` (always built with Net) hashes a buffer, a stream or a file. `HttpClient`
+(`TANH_NET_HTTP`) downloads over the platform's HTTP stack (NSURLSession on Apple, libcurl on
 Linux, WinHTTP on Windows, `java.net.HttpURLConnection` on Android; elsewhere every request
 reports `HttpStatus::Unsupported`), with `Range` resume, progress and cancellation; validation
 uses the system trust store. `Sha256` verifies what arrives, and `AssetStore` installs a

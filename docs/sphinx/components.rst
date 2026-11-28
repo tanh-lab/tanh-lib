@@ -179,7 +179,8 @@ always part of it; OSC and HTTP are on by default and can be left out one by one
 
 - UDP, always built with Net (not under Emscripten):
   :cpp:class:`thl::net::UdpReceiver` and :cpp:class:`thl::net::UdpSender` over POSIX
-  sockets, Winsock on Windows, with :cpp:struct:`thl::net::Endpoint`.
+  sockets, Winsock on Windows, with :cpp:struct:`thl::net::Endpoint`; and
+  :cpp:class:`thl::net::Sha256`, always built too.
 - OSC 1.0 (``TANH_NET_OSC``), implemented here rather than through liblo:
   :cpp:class:`thl::net::osc::MessageView` parses a message without allocating,
   :cpp:func:`thl::net::osc::for_each_message` walks bundles,
@@ -190,9 +191,9 @@ always part of it; OSC and HTTP are on by default and can be left out one by one
   changes to subscribers.
 - HTTPS asset delivery (``TANH_NET_HTTP``): :cpp:class:`thl::net::HttpClient` (GET to a
   file or string, ``Range`` resume, progress with cancellation) over the platform HTTP
-  stack, :cpp:class:`thl::net::Sha256` for verification and
-  :cpp:class:`thl::net::AssetStore` for the verified, atomic install into
-  ``<root>/<id>/<version>/``.
+  stack and :cpp:class:`thl::net::AssetStore` for the install, verified with ``Sha256``
+  and atomic, into ``<root>/<id>/<version>/``. ``TANH_NET_ENABLED`` alone no longer implies
+  it: ``TANH_NET_HTTP_ENABLED`` does.
 
 See :doc:`net`. Depends on Core; on State when OSC and State are built.
 

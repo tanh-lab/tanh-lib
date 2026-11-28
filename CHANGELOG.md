@@ -11,8 +11,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 - `tanh::Net` is the networking component: UDP and OSC 1.0 join HTTPS asset delivery, chosen
   by `TANH_NET_HTTP` and `TANH_NET_OSC` (both ON, so a build with Net has everything;
-  `TANH_NET_HTTP_ENABLED` / `TANH_NET_OSC_ENABLED`), with `tanh/net.h` for what is built. With
-  OSC and State built, Net links State. Net's headers are now installed. UDP (`thl::net`, not
+  `TANH_NET_HTTP_ENABLED` / `TANH_NET_OSC_ENABLED`; `TANH_NET_ENABLED` alone no longer implies
+  HTTP), with `tanh/net.h` for what is built. `Sha256` is always built with Net. With OSC and
+  State built, Net links State. Net's headers are now installed. UDP (`thl::net`, not
   under Emscripten): `UdpReceiver` (own thread, fixed 64 KiB buffer) and `UdpSender` over POSIX
   sockets or Winsock, `Endpoint`, `resolve_endpoint()`. OSC (`thl::net::osc`) without liblo:
   `MessageView::parse()` checks a message once and reads it without allocating (every
