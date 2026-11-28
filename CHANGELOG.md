@@ -96,6 +96,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   latency in frames, for `LinkTransportClock::set_output_latency_samples()`. On iOS it is the
   route's `outputLatency` plus `IOBufferDuration`, queried live (call it again after a route
   change); elsewhere the buffered frames ahead of the callback.
+- `AudioDeviceManager(std::span<const AudioBackend>)`: the backends the context tries, in
+  order, keeping the first that initialises, e.g. `{AudioBackend::Alsa}` for raw ALSA with no
+  sound server; an empty span, like the default constructor, keeps miniaudio's order (on Linux
+  PulseAudio, then ALSA, then JACK). `AudioDeviceManager::backend()` says which backend the
+  context uses (`std::nullopt` when none initialised), and `audio_backend_to_string()` /
+  `audio_backend_from_string()` give and parse the lower-case names. Tests: `AudioBackend.*`,
+  `AudioDeviceManager.*Backend*`. Docs: `audio_io.md`.
 - MIDI as notes, controllers and modulation sources, on top of the packets. `midi::EventStream`
   turns a block's packets into `midi::Event`s once per block: `EventDecoder` gives MIDI 1.0 and
   MIDI 2.0 one float form (7 to 32 bits scaled to 0 to 1, pitch bend to -1 to 1, an RPN / NRPN
