@@ -1,4 +1,4 @@
-# AudioIO: backends, device roles and Android notes
+# AudioIO: backends, device roles, share mode and Android notes
 
 ## Choosing the backends
 
@@ -31,7 +31,7 @@ registers only one kind leaves the other devices open and idle on the same card:
 PipeWire that is two extra nodes and threads; on plain ALSA miniaudio opens each of them
 through `dmix:` / `dsnoop:`, so the period comes from the dmix configuration, and on a `hw:`
 device without dmix the first two hold the card and the duplex device does not open at all.
-The last parameter of `initialise()` says which devices to open:
+The `roles` parameter of `initialise()`, after the channel counts, says which devices to open:
 
 ```cpp
 using Roles = thl::AudioDeviceManager::DeviceRoles;
@@ -50,6 +50,41 @@ without an input, say) it returns false with every device closed and no callback
 `open_device_roles()` says which roles the last `initialise()` opened (`None` after
 `shutdown()`), and the log names the requested and the opened roles, with miniaudio's reason
 for a device that did not open.
+
+## Choosing the share mode
+
+The devices `initialise()` opens share the hardware with other clients by default
+(`ShareMode::Shared`, miniaudio's `ma_share_mode_shared`). On ALSA that means a device
+enumerated as `:card,dev` (miniaudio's default enumeration) opens through `dmix:` (playback)
+and `dsnoop:` (capture), and through `hw:` only when those fail. The period then follows
+the dmix configuration, not the request: asked for 256 frames, a built-in card can give
+1024. An installation that owns its card (no sound server, nothing else playing) asks
+for the device to itself, and gets `hw:card,dev` with the requested period:
+
+```cpp
+using Roles = thl::AudioDeviceManager::DeviceRoles;
+using Share = thl::AudioDeviceManager::ShareMode;
+if (!manager.initialise(&input, &output, 48000, 128, 2, 2, Roles::Duplex, Share::Exclusive)) {
+    /* not on this backend, or another client holds the card */
+}
+```
+
+The share mode applies to every device the call opens and is logged with the roles. What
+each backend does with `Exclusive` (miniaudio 0.11.24):
+
+| Backend | `ShareMode::Exclusive` |
+|---|---|
+| ALSA | `hw:card,dev` for a `:card,dev` id. Another id (`default`, ...) opens as given in either mode. Fails with "Device or resource busy" while another client holds the card. |
+| WASAPI | An exclusive-mode stream in the device's own format (desktop Windows; not UWP). |
+| DirectSound | Playback with the exclusive cooperative level; capture does not open. |
+| OSS | The device opened with `O_EXCL`. |
+| AAudio | `AAUDIO_SHARING_MODE_EXCLUSIVE`, which AAudio may turn into shared without saying so. |
+| PulseAudio (PipeWire through it), JACK, Core Audio (macOS, iOS), WinMM, audio4, OpenSL ES, Web Audio | No exclusive mode: the device does not open ("Share mode not supported"). |
+| sndio, null | Ignored: the device opens as in shared mode. |
+
+A device that does not open logs miniaudio's reason, and `initialise()` returns false as for
+any role that did not open. miniaudio leaves the fallback to the caller: to accept shared
+mode where exclusive is refused, call `initialise()` again with `ShareMode::Shared`.
 
 ## Android Bluetooth SCO (HFP) Notes
 

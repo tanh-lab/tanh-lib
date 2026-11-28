@@ -243,6 +243,25 @@ std::string roles_to_string(DeviceRoles roles) {
     return text.empty() ? std::string("none") : text;
 }
 
+using ShareMode = AudioDeviceManager::ShareMode;
+
+ma_share_mode to_ma_share_mode(ShareMode mode) {
+    switch (mode) {
+        case ShareMode::Shared: return ma_share_mode_shared;
+        case ShareMode::Exclusive: return ma_share_mode_exclusive;
+    }
+    return ma_share_mode_shared;
+}
+
+/// The share mode for a log line: "shared" or "exclusive".
+const char* share_mode_to_string(ShareMode mode) {
+    switch (mode) {
+        case ShareMode::Shared: return "shared";
+        case ShareMode::Exclusive: return "exclusive";
+    }
+    return "shared";
+}
+
 }  // namespace
 
 uint32_t AudioDeviceManager::clamp_buffer_size_for_bluetooth_route(uint32_t buffer_size_in_frames,
@@ -503,7 +522,8 @@ bool AudioDeviceManager::try_initialise_device(DeviceRole role,
                                                uint32_t sample_rate,
                                                uint32_t buffer_size_in_frames,
                                                uint32_t num_input_channels,
-                                               uint32_t num_output_channels) {
+                                               uint32_t num_output_channels,
+                                               ShareMode share_mode) {
     ma_device* device = nullptr;
     DeviceUserData const* user_data = nullptr;
     ma_device_type device_type = ma_device_type_playback;
@@ -555,12 +575,14 @@ bool AudioDeviceManager::try_initialise_device(DeviceRole role,
         dev_config.playback.pDeviceID = &output_device_id;
         dev_config.playback.format = ma_format_f32;
         dev_config.playback.channels = num_output_channels;
+        dev_config.playback.shareMode = to_ma_share_mode(share_mode);
     }
     if (role == DeviceRole::Capture || role == DeviceRole::Duplex) {
         std::memcpy(&input_device_id, input_device->device_id_ptr(), sizeof(input_device_id));
         dev_config.capture.pDeviceID = &input_device_id;
         dev_config.capture.format = ma_format_f32;
         dev_config.capture.channels = num_input_channels;
+        dev_config.capture.shareMode = to_ma_share_mode(share_mode);
     }
 
     // --- Platform-specific buffer configuration ---
@@ -731,19 +753,21 @@ bool AudioDeviceManager::initialise(const AudioDeviceInfo* input_device,
                                     uint32_t buffer_size_in_frames,
                                     uint32_t num_input_channels,
                                     uint32_t num_output_channels,
-                                    DeviceRoles roles) {
+                                    DeviceRoles roles,
+                                    ShareMode share_mode) {
     if (!m_impl->m_context_initialised) { return false; }
 
     const std::string requested_roles = roles_to_string(roles);
     thl::Logger::logf(thl::Logger::LogLevel::Info,
                       "thl.audio_io.audio_device_manager",
                       "Initialising AudioDeviceManager with sampleRate=%u, bufferSizeInFrames=%u, "
-                      "numInputChannels=%u, numOutputChannels=%u, roles=%s",
+                      "numInputChannels=%u, numOutputChannels=%u, roles=%s, shareMode=%s",
                       sample_rate,
                       buffer_size_in_frames,
                       num_input_channels,
                       num_output_channels,
-                      requested_roles.c_str());
+                      requested_roles.c_str(),
+                      share_mode_to_string(share_mode));
 
     shutdown();
 
@@ -770,7 +794,8 @@ bool AudioDeviceManager::initialise(const AudioDeviceInfo* input_device,
                               sample_rate,
                               buffer_size_in_frames,
                               num_input_channels,
-                              num_output_channels);
+                              num_output_channels,
+                              share_mode);
     }
     if (includes(roles, DeviceRoles::Capture)) {
         try_initialise_device(DeviceRole::Capture,
@@ -779,7 +804,8 @@ bool AudioDeviceManager::initialise(const AudioDeviceInfo* input_device,
                               sample_rate,
                               buffer_size_in_frames,
                               num_input_channels,
-                              num_output_channels);
+                              num_output_channels,
+                              share_mode);
     }
     if (includes(roles, DeviceRoles::Duplex)) {
         try_initialise_device(DeviceRole::Duplex,
@@ -788,16 +814,18 @@ bool AudioDeviceManager::initialise(const AudioDeviceInfo* input_device,
                               sample_rate,
                               buffer_size_in_frames,
                               num_input_channels,
-                              num_output_channels);
+                              num_output_channels,
+                              share_mode);
     }
 
     const DeviceRoles opened_roles = open_device_roles();
     thl::Logger::logf(opened_roles == DeviceRoles::None ? thl::Logger::LogLevel::Warning
                                                         : thl::Logger::LogLevel::Info,
                       "thl.audio_io.audio_device_manager",
-                      "Device roles requested: %s, opened: %s",
+                      "Device roles requested: %s, opened: %s, shareMode=%s",
                       requested_roles.c_str(),
-                      roles_to_string(opened_roles).c_str());
+                      roles_to_string(opened_roles).c_str(),
+                      share_mode_to_string(share_mode));
 
     if (opened_roles == DeviceRoles::None) { return false; }
 

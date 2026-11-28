@@ -560,6 +560,72 @@ TEST_F(AudioDeviceManagerRoles, OpenRolesFollowShutdownAndInitialise) {
 }
 
 // =============================================================================
+// Share Mode Tests
+// =============================================================================
+
+using ShareMode = AudioDeviceManager::ShareMode;
+
+/// The null backend's devices again: it ignores the share mode, so both modes open.
+class AudioDeviceManagerShareMode : public AudioDeviceManagerRoles {};
+
+TEST_F(AudioDeviceManagerShareMode, BothModesOpenTheDuplexDeviceOnTheNullBackend) {
+    for (const ShareMode mode : {ShareMode::Shared, ShareMode::Exclusive}) {
+        CountingCallback duplex;
+        m_manager.add_duplex_callback(&duplex);
+
+        ASSERT_TRUE(m_manager.initialise(&m_input,
+                                         &m_output,
+                                         k_sample_rate,
+                                         k_buffer_size,
+                                         k_channels,
+                                         k_channels,
+                                         DeviceRoles::Duplex,
+                                         mode));
+        EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::Duplex);
+        ASSERT_TRUE(m_manager.start_duplex());
+        EXPECT_TRUE(wait_for_process(duplex));
+        m_manager.stop_duplex();
+
+        m_manager.remove_duplex_callback(&duplex);
+        m_manager.shutdown();
+    }
+}
+
+// The backends whose miniaudio device has no exclusive mode refuse it with
+// MA_SHARE_MODE_NOT_SUPPORTED (miniaudio 0.11.24), so the setting is seen to reach the device
+// there: in the iOS simulator and macOS (Core Audio) and on a desktop with a sound server
+// (PulseAudio, JACK). Nothing opens, so nothing plays.
+TEST(AudioDeviceManager, ExclusiveFailsWhereTheBackendHasNoExclusiveMode) {
+    AudioDeviceManager manager;
+    const std::optional<AudioBackend> backend = manager.backend();
+    const std::array without_exclusive_mode{AudioBackend::PulseAudio,
+                                            AudioBackend::Jack,
+                                            AudioBackend::CoreAudio,
+                                            AudioBackend::WinMM,
+                                            AudioBackend::Audio4,
+                                            AudioBackend::OpenSL,
+                                            AudioBackend::WebAudio};
+    if (!backend.has_value() ||
+        std::find(without_exclusive_mode.begin(), without_exclusive_mode.end(), *backend) ==
+            without_exclusive_mode.end()) {
+        GTEST_SKIP() << "needs a default backend without exclusive mode, have "
+                     << (backend.has_value() ? audio_backend_to_string(*backend) : "none");
+    }
+    const auto outputs = manager.enumerate_output_devices();
+    if (outputs.empty()) { GTEST_SKIP() << "no output device"; }
+
+    EXPECT_FALSE(manager.initialise(nullptr,
+                                    &outputs.front(),
+                                    48000,
+                                    256,
+                                    0,
+                                    2,
+                                    AudioDeviceManager::DeviceRoles::Playback,
+                                    ShareMode::Exclusive));
+    EXPECT_EQ(manager.open_device_roles(), AudioDeviceManager::DeviceRoles::None);
+}
+
+// =============================================================================
 // Bluetooth Buffer Size Clamping Tests
 // =============================================================================
 

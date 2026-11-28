@@ -183,6 +183,34 @@ public:
     }
 
     /**
+     * @brief How the devices initialise() opens share the hardware: miniaudio's share mode.
+     *
+     * Exclusive gives the device to this process alone. Which backends honour it
+     * (miniaudio 0.11.24):
+     * - ALSA: a device enumerated as `:card,dev` (miniaudio's default enumeration) opens
+     *   as `hw:card,dev` with the requested period; Shared tries `dmix:` (playback) and
+     *   `dsnoop:` (capture) first, whose period follows the dmix configuration. Another id
+     *   (`default`, ...) opens as given in either mode. Exclusive fails ("Device or resource
+     *   busy") while another client, such as a sound server, holds the card.
+     * - WASAPI (desktop Windows, not UWP): an exclusive-mode stream in the device's own format.
+     * - DirectSound: playback only, with the exclusive cooperative level; capture fails.
+     * - OSS: the device opened with `O_EXCL`.
+     * - AAudio: AAUDIO_SHARING_MODE_EXCLUSIVE, which AAudio may turn into shared.
+     * - PulseAudio (and PipeWire through it), JACK, Core Audio (macOS, iOS), WinMM, audio4,
+     *   OpenSL ES and Web Audio have no exclusive mode: the device does not open.
+     * - sndio and the null backend ignore it.
+     *
+     * A device that does not open logs miniaudio's reason; falling back to Shared is up to
+     * the caller.
+     *
+     * @see initialise()
+     */
+    enum class ShareMode {
+        Shared,     ///< Shared with other clients; miniaudio's default.
+        Exclusive,  ///< The device to this process alone, where the backend can.
+    };
+
+    /**
      * @brief Callback type for device notification events.
      *
      * This callback is invoked when device events occur, such as the device
@@ -322,6 +350,8 @@ public:
      * @param num_output_channels Number of output audio channels (default: 1).
      * @param roles The device roles to open (default: DeviceRoles::All). A requested role
      *              the given devices do not allow is skipped.
+     * @param share_mode The share mode of every device this call opens (default:
+     *                   ShareMode::Shared); see ShareMode for what each backend does with it.
      *
      * @return true if at least one of the requested roles opened, false otherwise; then no
      *         device is open and no callback was prepared. open_device_roles() says which
@@ -341,7 +371,8 @@ public:
                     uint32_t buffer_size_in_frames = 512,
                     uint32_t num_input_channels = 1,
                     uint32_t num_output_channels = 1,
-                    DeviceRoles roles = DeviceRoles::All);
+                    DeviceRoles roles = DeviceRoles::All,
+                    ShareMode share_mode = ShareMode::Shared);
 
     /**
      * @brief The device roles the last initialise() opened.
@@ -820,7 +851,8 @@ private:
                                uint32_t sample_rate,
                                uint32_t buffer_size_in_frames,
                                uint32_t num_input_channels,
-                               uint32_t num_output_channels);
+                               uint32_t num_output_channels,
+                               ShareMode share_mode);
 
     void process_callbacks(DeviceRole role,
                            void* device,
