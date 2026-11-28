@@ -150,33 +150,41 @@ public:
     }
 
     /// @p conf with SF (bits 9:8), FTH (12:10) and HYST (3:2) set from @p filters and every
-    /// other bit as it was.
+    /// other bit as it was. Each field takes only as many low bits of its value as it has, so
+    /// a value cast from outside its enum's codes cannot reach another field.
     [[nodiscard]] static constexpr uint16_t conf_with_filters(
         uint16_t conf,
         const FilterSettings& filters) noexcept {
         const auto kept = static_cast<uint32_t>(conf) & ~k_filter_bits;
-        const uint32_t sf = static_cast<uint32_t>(filters.m_slow_filter) << k_sf_shift;
-        const uint32_t fth = static_cast<uint32_t>(filters.m_fast_filter_threshold) << k_fth_shift;
-        const uint32_t hyst = static_cast<uint32_t>(filters.m_hysteresis) << k_hyst_shift;
+        const uint32_t sf = (static_cast<uint32_t>(filters.m_slow_filter) & k_sf_mask)
+                            << k_sf_shift;
+        const uint32_t fth = (static_cast<uint32_t>(filters.m_fast_filter_threshold) & k_fth_mask)
+                             << k_fth_shift;
+        const uint32_t hyst = (static_cast<uint32_t>(filters.m_hysteresis) & k_hyst_mask)
+                              << k_hyst_shift;
         return static_cast<uint16_t>(kept | sf | fth | hyst);
     }
 
     /// The filter fields of a CONF value.
     [[nodiscard]] static constexpr FilterSettings filters_from_conf(uint16_t conf) noexcept {
         return FilterSettings{
-            .m_slow_filter = static_cast<SlowFilter>((conf >> k_sf_shift) & 0b11u),
+            .m_slow_filter = static_cast<SlowFilter>((conf >> k_sf_shift) & k_sf_mask),
             .m_fast_filter_threshold =
-                static_cast<FastFilterThreshold>((conf >> k_fth_shift) & 0b111u),
-            .m_hysteresis = static_cast<Hysteresis>((conf >> k_hyst_shift) & 0b11u),
+                static_cast<FastFilterThreshold>((conf >> k_fth_shift) & k_fth_mask),
+            .m_hysteresis = static_cast<Hysteresis>((conf >> k_hyst_shift) & k_hyst_mask),
         };
     }
 
 private:
+    // Each filter field's width (as a mask of its low bits) and position in CONF.
+    static constexpr uint32_t k_sf_mask = 0b11u;
+    static constexpr uint32_t k_fth_mask = 0b111u;
+    static constexpr uint32_t k_hyst_mask = 0b11u;
     static constexpr uint32_t k_sf_shift = 8;
     static constexpr uint32_t k_fth_shift = 10;
     static constexpr uint32_t k_hyst_shift = 2;
     static constexpr uint32_t k_filter_bits =
-        (0b11u << k_sf_shift) | (0b111u << k_fth_shift) | (0b11u << k_hyst_shift);
+        (k_sf_mask << k_sf_shift) | (k_fth_mask << k_fth_shift) | (k_hyst_mask << k_hyst_shift);
 
     std::unique_ptr<I2cRegisters> m_registers;  // null only after a move
 };

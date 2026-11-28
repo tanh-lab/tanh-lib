@@ -268,6 +268,42 @@ TEST(As5600Registers, ConfWithFiltersAndFiltersFromConfAgree) {
     }
 }
 
+TEST(As5600Registers, AnOutOfRangeFilterValueStaysInItsField) {
+    // A value cast from outside an enum's codes sets its field from its low bits and no other
+    // bit: 4 and 8 are one past SF's / HYST's two bits and FTH's three, 0xFF sets all of them.
+    const FilterSettings valid{.m_slow_filter = SlowFilter::X8,
+                               .m_fast_filter_threshold = FastFilterThreshold::Lsb18,
+                               .m_hysteresis = Hysteresis::Lsb2};
+    for (const uint16_t start : {uint16_t{0x0000}, uint16_t{0xFFFF}, uint16_t{0xA5A5}}) {
+        for (const uint8_t value : {uint8_t{4}, uint8_t{0xFF}}) {
+            FilterSettings slow = valid;
+            slow.m_slow_filter = static_cast<SlowFilter>(value);
+            FilterSettings expected = valid;
+            expected.m_slow_filter = static_cast<SlowFilter>(value & 0b11u);
+            uint16_t conf = As5600::conf_with_filters(start, slow);
+            EXPECT_EQ(As5600::filters_from_conf(conf), expected) << "SF " << int{value};
+            EXPECT_EQ(conf & k_kept_bits, start & k_kept_bits) << "SF " << int{value};
+
+            FilterSettings hysteresis = valid;
+            hysteresis.m_hysteresis = static_cast<Hysteresis>(value);
+            expected = valid;
+            expected.m_hysteresis = static_cast<Hysteresis>(value & 0b11u);
+            conf = As5600::conf_with_filters(start, hysteresis);
+            EXPECT_EQ(As5600::filters_from_conf(conf), expected) << "HYST " << int{value};
+            EXPECT_EQ(conf & k_kept_bits, start & k_kept_bits) << "HYST " << int{value};
+        }
+        for (const uint8_t value : {uint8_t{8}, uint8_t{0xFF}}) {
+            FilterSettings threshold = valid;
+            threshold.m_fast_filter_threshold = static_cast<FastFilterThreshold>(value);
+            FilterSettings expected = valid;
+            expected.m_fast_filter_threshold = static_cast<FastFilterThreshold>(value & 0b111u);
+            const uint16_t conf = As5600::conf_with_filters(start, threshold);
+            EXPECT_EQ(As5600::filters_from_conf(conf), expected) << "FTH " << int{value};
+            EXPECT_EQ(conf & k_kept_bits, start & k_kept_bits) << "FTH " << int{value};
+        }
+    }
+}
+
 TEST(As5600Registers, ReportsAReadBackMismatch) {
     {
         // The low byte ignores writes: the hysteresis does not take.
