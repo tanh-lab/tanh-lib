@@ -44,6 +44,7 @@ void* allocate(std::size_t size, std::align_val_t alignment) noexcept {
     void* block = nullptr;
     const std::size_t at_least_a_pointer =
         std::max(static_cast<std::size_t>(alignment), sizeof(void*));
+    // NOLINTNEXTLINE(misc-include-cleaner) POSIX declares it in <stdlib.h>, behind <cstdlib>
     if (posix_memalign(&block, at_least_a_pointer, std::max<std::size_t>(size, 1)) != 0) {
         return nullptr;
     }
@@ -174,7 +175,7 @@ std::vector<std::byte> a_message() {
 TEST(OscAllocation, CountsAnAllocation) {
     // The probe itself works.
     EXPECT_EQ(allocations_of([] {
-                  int* volatile block = new int(1);  // volatile: not elided
+                  const int* volatile block = new int(1);  // volatile: not elided
                   delete block;
               }),
               1u);

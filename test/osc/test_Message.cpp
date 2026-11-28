@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <string>
@@ -134,7 +135,7 @@ TEST(OscMessage, RoundTripsEveryType) {
             .add(int32_t{-123456})
             .add(int64_t{std::numeric_limits<int64_t>::min() + 7})
             .add(-0.25f)
-            .add(3.141592653589793)
+            .add(std::numbers::pi)
             .add(std::string_view("text"))
             .add(true)
             .add(false)
@@ -159,7 +160,7 @@ TEST(OscMessage, RoundTripsEveryType) {
     EXPECT_EQ(view->int32(0), -123456);
     EXPECT_EQ(view->int64(1), std::numeric_limits<int64_t>::min() + 7);
     EXPECT_EQ(view->float32(2), -0.25f);
-    EXPECT_EQ(view->float64(3), 3.141592653589793);
+    EXPECT_EQ(view->float64(3), std::numbers::pi);
     EXPECT_EQ(view->string(4), "text");
     EXPECT_EQ(view->boolean(5), true);
     EXPECT_EQ(view->boolean(6), false);
@@ -168,7 +169,7 @@ TEST(OscMessage, RoundTripsEveryType) {
 
     EXPECT_EQ(view->number(0), -123456.0);
     EXPECT_EQ(view->number(2), -0.25);
-    EXPECT_EQ(view->number(3), 3.141592653589793);
+    EXPECT_EQ(view->number(3), std::numbers::pi);
     EXPECT_EQ(view->number(5), 1.0);
     EXPECT_EQ(view->number(6), 0.0);
     EXPECT_FALSE(view->number(4).has_value());
@@ -260,8 +261,8 @@ TEST(OscMessage, ParsesAnAddressWithoutTypeTagsAsNoArguments) {
 }
 
 TEST(OscMessage, ReadsTheOtherTypesOfTheSpecification) {
-    // ",tcrmSI[]" with a time tag, a char, a colour, a MIDI message and a symbol.
-    Bytes bytes = bytes_of(std::string_view("/more\0\0\0,tcrmS[I]\0\0", 20));
+    // ",tcrmS[I]" with a time tag, a char, a colour, a MIDI message and a symbol.
+    Bytes bytes = bytes_of(std::string_view("/more\0\0\0,tcrmS[I]\0\0\0", 20));
     append(bytes, bytes_of({0, 0, 0, 1, 0, 0, 0, 2}));      // t
     append(bytes, bytes_of({0, 0, 0, 'A'}));                // c
     append(bytes, bytes_of({1, 2, 3, 4}));                  // r
@@ -489,7 +490,8 @@ TEST(OscBundle, CallsNothingForAMalformedBundle) {
 
     for (size_t i = 0; i < malformed.size(); ++i) {
         bool well_formed = true;
-        const Bytes exact = malformed[i];  // an exact-size copy for AddressSanitizer
+        // NOLINTNEXTLINE(performance-unnecessary-copy-initialization) exact size for ASan
+        const Bytes exact = malformed[i];
         EXPECT_TRUE(addresses_in(exact, &well_formed).empty()) << "case " << i;
         EXPECT_FALSE(well_formed) << "case " << i;
     }

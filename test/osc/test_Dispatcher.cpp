@@ -50,9 +50,11 @@ struct Call {
 TEST(OscDispatcher, CallsEveryMatchingHandlerInOrder) {
     Dispatcher dispatcher;
     std::vector<Call> calls;
-    const auto recorder = [&](std::string name) {
+    const auto recorder = [&](const std::string& name) {
         return [&calls, name](const MessageView& message, const Endpoint& /*from*/) {
-            calls.push_back({name, std::string(message.address()), message.int32(0).value_or(-1)});
+            calls.push_back({.m_handler = name,
+                             .m_address = std::string(message.address()),
+                             .m_value = message.int32(0).value_or(-1)});
         };
     };
     dispatcher.add("/crank/*", recorder("crank"));
