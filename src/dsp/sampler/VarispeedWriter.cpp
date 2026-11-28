@@ -1,5 +1,5 @@
 #include <tanh/core/AbiNamespace.h>
-#include <tanh/dsp/sampler/VarispeedHead.h>
+#include <tanh/dsp/sampler/VarispeedSettings.h>
 #include <tanh/dsp/sampler/VarispeedWriter.h>
 #include <tanh/utils/RealtimeSanitizer.h>
 
@@ -8,19 +8,12 @@
 #include <cmath>
 #include <cstddef>
 #include <span>
-#include <stdexcept>
 
 namespace thl::inline THL_ABI_NAMESPACE::dsp::sampler {
 
 void VarispeedWriter::prepare(double sample_rate, const VarispeedSettings& settings) {
-    if (!(sample_rate > 0.0) || !std::isfinite(sample_rate)) {
-        throw std::invalid_argument("VarispeedWriter: sample rate must be positive");
-    }
-    if (!(settings.m_max_speed > 0.0) || !std::isfinite(settings.m_max_speed)) {
-        throw std::invalid_argument("VarispeedWriter: max speed must be positive");
-    }
+    validate_varispeed_settings(sample_rate, settings);
     m_settings = settings;
-    m_settings.m_zero_crossings = std::max<size_t>(1, settings.m_zero_crossings);
 
     // The cutoff min(1, |speed|) is a stretch of 1 / |speed|, held from |speed| = 1 / max_speed
     // down: the kernel at its widest spans max_taps() input frames around the crossing.

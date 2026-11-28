@@ -3,7 +3,7 @@
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/core/Exports.h>
 #include <tanh/dsp/sampler/VarispeedFollower.h>
-#include <tanh/dsp/sampler/VarispeedHead.h>
+#include <tanh/dsp/sampler/VarispeedSettings.h>
 #include <tanh/dsp/sampler/detail/SincKernel.h>
 #include <tanh/utils/RealtimeSanitizer.h>
 
@@ -72,8 +72,9 @@ class TANH_API VarispeedWriter {
 public:
     /// Builds the kernel table and the input history and resets the writer to
     /// position 0, still. Allocates; not real-time safe. Throws
-    /// std::invalid_argument for a sample rate or max speed that is not
-    /// positive and finite.
+    /// std::invalid_argument for settings validate_varispeed_settings()
+    /// rejects (sample rate below 1 kHz, max speed not in (0, 64], zero
+    /// crossings not in [1, 64]).
     void prepare(double sample_rate, const VarispeedSettings& settings = {});
 
     /// Still, at `position` (tape frames); the target position is `position`.

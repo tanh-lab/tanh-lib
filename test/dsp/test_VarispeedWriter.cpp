@@ -5,6 +5,7 @@
 #include <tanh/dsp/sampler/SampleView.h>
 #include <tanh/dsp/sampler/VarispeedFollower.h>
 #include <tanh/dsp/sampler/VarispeedHead.h>
+#include <tanh/dsp/sampler/VarispeedSettings.h>
 #include <tanh/dsp/sampler/VarispeedWriter.h>
 
 #include <algorithm>
@@ -21,6 +22,9 @@
 
 namespace {
 
+using thl::dsp::sampler::k_varispeed_max_speed;
+using thl::dsp::sampler::k_varispeed_max_zero_crossings;
+using thl::dsp::sampler::k_varispeed_min_sample_rate;
 using thl::dsp::sampler::SampleView;
 using thl::dsp::sampler::VarispeedFollower;
 using thl::dsp::sampler::VarispeedHead;
@@ -370,15 +374,28 @@ TEST(VarispeedWriter, DoesNothingBeforePrepare) {
     EXPECT_DOUBLE_EQ(writer.position(), 0.0);
 }
 
-TEST(VarispeedWriter, RejectsSettingsThatAreNotPositive) {
+TEST(VarispeedWriter, RejectsSettingsOutsideTheLimits) {
     VarispeedWriter writer;
     double const nan = std::numeric_limits<double>::quiet_NaN();
     double const inf = std::numeric_limits<double>::infinity();
     EXPECT_THROW(writer.prepare(0.0), std::invalid_argument);
     EXPECT_THROW(writer.prepare(nan), std::invalid_argument);
+    EXPECT_THROW(writer.prepare(inf), std::invalid_argument);
+    EXPECT_THROW(writer.prepare(k_varispeed_min_sample_rate - 1.0), std::invalid_argument);
     EXPECT_THROW(writer.prepare(k_sample_rate, {.m_max_speed = 0.0}), std::invalid_argument);
+    EXPECT_THROW(writer.prepare(k_sample_rate, {.m_max_speed = nan}), std::invalid_argument);
     EXPECT_THROW(writer.prepare(k_sample_rate, {.m_max_speed = inf}), std::invalid_argument);
+    EXPECT_THROW(writer.prepare(k_sample_rate, {.m_max_speed = k_varispeed_max_speed + 1.0}),
+                 std::invalid_argument);
+    EXPECT_THROW(writer.prepare(k_sample_rate, {.m_zero_crossings = 0}), std::invalid_argument);
+    EXPECT_THROW(
+        writer.prepare(k_sample_rate, {.m_zero_crossings = k_varispeed_max_zero_crossings + 1}),
+        std::invalid_argument);
     EXPECT_NO_THROW(writer.prepare(k_sample_rate, {}));
+    // The limits themselves are accepted.
+    EXPECT_NO_THROW(writer.prepare(k_varispeed_min_sample_rate,
+                                   {.m_max_speed = k_varispeed_max_speed,
+                                    .m_zero_crossings = k_varispeed_max_zero_crossings}));
 }
 
 }  // namespace
