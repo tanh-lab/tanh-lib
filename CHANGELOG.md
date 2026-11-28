@@ -19,6 +19,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   `sampler::detail::SincKernel`; `VarispeedSettings.h` holds the settings and the limits
   `prepare()` checks. Tests: `VarispeedHead.*`, `VarispeedFollower.*`, `SincKernel.*`. Docs:
   `sampler.md`.
+- `thl::dsp::sampler::VarispeedWriter`: the counterpart of `VarispeedHead`, records an
+  input stream onto a tape at a position that follows a `VarispeedFollower` (Position or
+  Speed mode), like a cylinder that turns at the crank's speed while it is cut. Every
+  crossed tape frame stores the input at the moment of crossing through the head's
+  windowed sinc, below speed 1 with its cutoff under the folding frequency `|speed|` (the
+  head's margin, `0.85 |speed|` from speed 0.8 down), so slow writing does not alias.
+  Speed 0 writes nothing, a negative speed writes backwards over the tape, the returned end
+  never shrinks; the input reaches the tape `latency()` frames late (the kernel's widest
+  half length, 76 frames at the defaults). The settings are checked like the head's. Read
+  back through `VarispeedHead` with the same speed curve, the input comes back. Tests:
+  `VarispeedWriter.*`. Docs: `sampler.md`.
 - `tanh::Net` is the networking component: UDP and OSC 1.0 join HTTPS asset delivery, chosen
   by `TANH_NET_HTTP` and `TANH_NET_OSC` (both ON, so a build with Net has everything;
   `TANH_NET_HTTP_ENABLED` / `TANH_NET_OSC_ENABLED`; `TANH_NET_ENABLED` alone no longer implies
