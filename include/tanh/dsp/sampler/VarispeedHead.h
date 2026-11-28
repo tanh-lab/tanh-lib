@@ -8,6 +8,7 @@
 #include <tanh/dsp/sampler/detail/SincKernel.h>
 #include <tanh/utils/RealtimeSanitizer.h>
 
+#include <cmath>
 #include <cstddef>
 #include <span>
 #include <vector>
@@ -96,10 +97,11 @@ public:
     /// Time constant of the speed smoother in ms (default 20; <= 0 = none).
     void set_speed_smoothing_ms(double ms) { m_follower.set_speed_smoothing_ms(ms); }
     /// Output gain = min(|speed|, max_gain) (a slower stylus moves the diaphragm less; a still
-    /// head is silent instead of holding a DC value). Off by default.
+    /// head is silent instead of holding a DC value). Off by default. A negative or non-finite
+    /// `max_gain` keeps the previous one.
     void set_level_follows_speed(bool on, float max_gain = 1.0f) {
         m_level_follows_speed = on;
-        m_max_level_gain = max_gain;
+        if (std::isfinite(max_gain) && max_gain >= 0.0f) { m_max_level_gain = max_gain; }
     }
 
     /// Position of the next frame to read, in frames (unwrapped, signed).
