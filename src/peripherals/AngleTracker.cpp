@@ -83,7 +83,7 @@ void AngleTracker::update(uint32_t raw, double time_s) {
 
     if (!m_has_data) {
         m_counts = raw;
-        m_held = static_cast<double>(m_counts);
+        m_band_centre = static_cast<double>(m_counts);
         m_has_data = true;
     } else {
         // The shorter way round: a step in (-per_turn / 2, per_turn / 2].
@@ -95,24 +95,26 @@ void AngleTracker::update(uint32_t raw, double time_s) {
         }
         m_counts += step;
 
-        // A dead band of +-motion_counts / 2 around the counts: it moves only when pushed, so
-        // jitter at rest moves it by less than its excess over the band.
+        // A dead band of +-motion_counts / 2 around the counts: its centre moves only when the
+        // counts push the band's edge, so jitter at rest moves it by no more than the jitter's
+        // excess over the band.
         const double half_band = 0.5 * static_cast<double>(m_settings.m_motion_counts);
         const auto counts = static_cast<double>(m_counts);
-        if (counts > m_held + half_band) {
-            m_held = counts - half_band;
-        } else if (counts < m_held - half_band) {
-            m_held = counts + half_band;
+        if (counts > m_band_centre + half_band) {
+            m_band_centre = counts - half_band;
+        } else if (counts < m_band_centre - half_band) {
+            m_band_centre = counts + half_band;
         }
     }
     m_raw = raw;
 
     m_history[m_history_next] =
-        HistoryEntry{.m_time_s = time_s, .m_counts = m_counts, .m_held = m_held};
+        HistoryEntry{.m_time_s = time_s, .m_counts = m_counts, .m_band_centre = m_band_centre};
     m_history_next = (m_history_next + 1) % m_history.size();
     m_history_size = std::min(m_history_size + 1, m_history.size());
 
-    const double moved = std::abs(m_held - held_at(time_s - m_settings.m_motion_window_s));
+    const double moved =
+        std::abs(m_band_centre - band_centre_at(time_s - m_settings.m_motion_window_s));
     m_moving = moved >= static_cast<double>(m_settings.m_motion_counts);
     if (!m_moving) { m_rest_time_s = time_s; }
 
@@ -131,7 +133,7 @@ void AngleTracker::reset() {
     m_has_data = false;
     m_raw = 0;
     m_counts = 0;
-    m_held = 0.0;
+    m_band_centre = 0.0;
     m_moving = false;
     m_rest_time_s = 0.0;
 }
@@ -269,19 +271,19 @@ const AngleTracker::HistoryEntry& AngleTracker::history_from_newest(size_t age) 
     return m_history[(m_history_next + capacity - 1 - age) % capacity];
 }
 
-double AngleTracker::held_at(double time_s) const {
+double AngleTracker::band_centre_at(double time_s) const {
     for (size_t age = 1; age < m_history_size; ++age) {
         const HistoryEntry& older = history_from_newest(age);
         if (older.m_time_s <= time_s) {
             const HistoryEntry& newer = history_from_newest(age - 1);
             const double span_s = newer.m_time_s - older.m_time_s;
-            if (span_s <= 0.0) { return older.m_held; }
+            if (span_s <= 0.0) { return older.m_band_centre; }
             const double fraction = (time_s - older.m_time_s) / span_s;
-            return older.m_held + fraction * (newer.m_held - older.m_held);
+            return older.m_band_centre + fraction * (newer.m_band_centre - older.m_band_centre);
         }
     }
     // The window reaches back before the first update: measure from there.
-    return history_from_newest(m_history_size - 1).m_held;
+    return history_from_newest(m_history_size - 1).m_band_centre;
 }
 
 double AngleTracker::corrected_turns(double measured_turns,

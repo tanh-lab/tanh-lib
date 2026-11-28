@@ -91,9 +91,10 @@ or recorded angles. All memory is allocated in the constructor.
 - `turns()` is `counts()` in turns with the magnet correction (below) removed: the position
   a play head follows.
 - `is_moving()` is true when the position moved by at least `motion_counts` (8) within the
-  last `motion_window_s` (60 ms). The position it measures first goes through a dead band of
-  ±`motion_counts` / 2 that moves only when pushed, so sensor jitter of less than
-  ±`motion_counts` at rest never counts as movement, in either direction.
+  last `motion_window_s` (60 ms). What it measures is the centre of a dead band of
+  ±`motion_counts` / 2 around the counts, which moves only when the counts push the band's
+  edge, so sensor jitter of less than ±`motion_counts` at rest never counts as movement, in
+  either direction.
 - `rpm()` is the signed speed averaged over the last full turn (at most `rpm_window_s`,
   3 s, back), which cancels the once- and twice-per-turn error of an off-centre magnet
   exactly. It never averages across a stop: after a start it averages over the motion since

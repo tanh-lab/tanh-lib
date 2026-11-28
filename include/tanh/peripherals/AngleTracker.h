@@ -19,8 +19,8 @@ struct AngleTrackerSettings {
     double m_rpm_window_s{3.0};
     /// is_moving(): within this window ...
     double m_motion_window_s{0.06};
-    /// ... at least this many counts of movement. Jitter of up to ± this many counts at rest
-    /// is not movement (see AngleTracker::is_moving()).
+    /// ... at least this many counts of movement. Jitter of less than ± this many counts at
+    /// rest is not movement (see AngleTracker::is_moving()).
     uint32_t m_motion_counts{8};
     size_t m_history_capacity{4096};  ///< fixed ring of updates, allocated in the constructor
     /// Updates kept by one calibration (20000: 80 s at 4 ms), allocated in the constructor.
@@ -110,10 +110,11 @@ public:
     /// the motion since then, at least one motion window). 0 while is_moving() is false.
     [[nodiscard]] double rpm() const;
 
-    /// True while the crank moves: over the last motion_window_s, the position moved by at
-    /// least motion_counts. The position is first held within ±motion_counts / 2 of the raw
-    /// counts (a dead band that moves only when pushed), so jitter of less than ±motion_counts
-    /// at rest is not movement. Either direction counts. A stop is seen within one window.
+    /// True while the crank moves: over the last motion_window_s, the centre of a dead band
+    /// around the raw counts moved by at least motion_counts. The band is ±motion_counts / 2
+    /// wide and moves only when the counts push its edge, so jitter of less than
+    /// ±motion_counts at rest is not movement. Either direction counts. A stop is seen within
+    /// one window.
     [[nodiscard]] bool is_moving() const { return m_moving; }
 
     /// Starts recording (time, measured turns) on every update(), discarding an earlier
@@ -135,7 +136,7 @@ private:
     struct HistoryEntry {
         double m_time_s;
         int64_t m_counts;
-        double m_held;  ///< the dead-band position is_moving() measures
+        double m_band_centre;  ///< the dead band's centre, what is_moving() measures
     };
     struct CalibrationEntry {
         double m_time_s;
@@ -143,7 +144,7 @@ private:
     };
 
     [[nodiscard]] const HistoryEntry& history_from_newest(size_t age) const;
-    [[nodiscard]] double held_at(double time_s) const;
+    [[nodiscard]] double band_centre_at(double time_s) const;
     [[nodiscard]] static double corrected_turns(double measured_turns,
                                                 const EccentricityCorrection& correction);
 
@@ -161,7 +162,7 @@ private:
     bool m_has_data{false};
     uint32_t m_raw{0};
     int64_t m_counts{0};
-    double m_held{0.0};
+    double m_band_centre{0.0};
     bool m_moving{false};
     double m_rest_time_s{0.0};  ///< the last update at which is_moving() was false
 };
