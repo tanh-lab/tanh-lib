@@ -9,6 +9,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Added
 
+- `thl::dsp::sampler::VarispeedHead`: a band-limited play head whose speed is any real number,
+  through zero and backwards, for a hand-cranked phonograph. It reads several mono sources
+  (each circular at its own length) at one position with a windowed sinc whose cutoff drops to
+  `1 / |speed|` above speed 1, optionally with the level following the speed. Its motion is a
+  `VarispeedFollower` (new, header-only): a critically damped follower of a target position
+  (default 8 Hz) or a one-pole follower of a target speed, clamped to `m_max_speed`. The kernel
+  table is `sampler::detail::SincKernel`. Tests: `VarispeedHead.*`, `VarispeedFollower.*`,
+  `SincKernel.*`. Docs: `sampler.md`.
 - `thl::dsp::utils::Resampler`: streaming sample-rate conversion, any ratio (windowed sinc
   from a polyphase table), real-time safe after `prepare()`. Tests: `Resampler.*`.
 - DSP is licensed per file: `BaseProcessor` and `utils/Resampler` are Apache-2.0 (their SPDX
