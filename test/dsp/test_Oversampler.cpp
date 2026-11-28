@@ -298,6 +298,23 @@ TEST(Oversampler, LowLatencyStatesNeverTurnSubnormal) {
     }
 }
 
+TEST(Oversampler, GroupDelayIsTheLatencyForLinearPhaseAndZeroBeforePrepare) {
+    Oversampler unprepared;
+    EXPECT_EQ(unprepared.latency(), 0u);
+    EXPECT_EQ(unprepared.group_delay(1000.0 / k_rate), 0.0);
+    for (const Factor factor : {Factor::Two, Factor::Four}) {
+        Oversampler oversampler;
+        oversampler.prepare(factor, 1, 64);
+        for (const double frequency : {100.0, 1000.0, 19000.0}) {
+            EXPECT_EQ(oversampler.group_delay(frequency / k_rate),
+                      static_cast<double>(oversampler.latency()));
+        }
+    }
+}
+
+// Not tested: the release-only fallback of up() and down() for spans of the wrong size (they
+// process only what fits); a debug build, which runs these tests, asserts the sizes instead.
+
 TEST(Oversampler, PrepareRejectsAnEmptyBlock) {
     Oversampler oversampler;
     EXPECT_THROW(oversampler.prepare(Factor::Two, 1, 0), std::invalid_argument);

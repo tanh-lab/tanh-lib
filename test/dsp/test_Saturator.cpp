@@ -672,7 +672,7 @@ TEST(Saturator, ShapeIsTheCompensatedCurve) {
         EXPECT_GT(value, previous);
         previous = value;
     }
-    // compensation() is 1 over the slope at rest: the curve's slope at 0 is 1.
+    // The curve's slope at 0 is 1, which is what compensation() makes it.
     for (const float drive_db : {0.5f, 12.0f, 24.0f}) {
         for (const float asymmetry : {0.0f, 0.3f, 1.0f}) {
             constexpr float k_step = 1e-4f;
@@ -680,6 +680,72 @@ TEST(Saturator, ShapeIsTheCompensatedCurve) {
                                  SaturatorImpl::shape(-k_step, drive_db, asymmetry)) /
                                 (2.0f * k_step);
             EXPECT_NEAR(slope, 1.0f, 1e-3f) << drive_db << " dB, asymmetry " << asymmetry;
+        }
+    }
+}
+
+TEST(Saturator, CompensationIsOneOverTheSlopeAtRest) {
+    for (const float drive_db : {0.0f, 0.5f, 6.0f, 12.0f, 24.0f}) {
+        for (const float asymmetry : {0.0f, 0.3f, 1.0f}) {
+            const double g = std::pow(10.0, drive_db / 20.0);
+            const double tb = std::tanh(asymmetry * SaturatorImpl::k_max_bias * (1.0 - (1.0 / g)));
+            const double expected = 1.0 / (g * (1.0 - (tb * tb)));
+            EXPECT_NEAR(SaturatorImpl::compensation(drive_db, asymmetry), expected, 1e-6 * expected)
+                << drive_db << " dB, asymmetry " << asymmetry;
+        }
+    }
+}
+
+// reset() clears what the processed audio left: afterwards the output is a fresh saturator's.
+TEST(Saturator, ResetIsAFreshStart) {
+    for (const Filter filter : {Filter::LinearPhase, Filter::LowLatency}) {
+        const std::vector<float> input = noise(4096, 0.7f, 3);
+        TestSaturator used = settled(18.0f, 0.4f, Factor::Four, true, filter);
+        (void)render(used, noise(8192, 0.9f, 4));
+        used.reset();
+        TestSaturator fresh = settled(18.0f, 0.4f, Factor::Four, true, filter);
+        EXPECT_EQ(render(used, input), render(fresh, input)) << static_cast<int>(filter);
+    }
+}
+
+// The parameters are read at the start of every process() call, at its modulation_offset, so
+// process_modulated() reads them at each change point.
+TEST(Saturator, ParametersAreReadAtTheModulationOffset) {
+    TestSaturator saturator = settled(12.0f, 0.0f);
+    saturator.m_read_offsets.clear();
+    saturator.m_read_offsets.reserve(8);
+    std::vector<float> block = noise(256, 0.5f);
+    const std::array<uint32_t, 2> change_points{64, 192};
+    saturator.process_modulated(BufferView(block.data(), block.size()), change_points);
+    EXPECT_EQ(saturator.m_read_offsets, (std::vector<uint32_t>{0, 64, 192}));
+}
+
+TEST(Saturator, ProcessBeforePrepareLeavesTheSamples) {
+    TestSaturator saturator;
+    saturator.set_drive_db(12.0f);
+    const std::vector<float> input = noise(512, 0.5f);
+    std::vector<float> samples = input;
+    saturator.process(BufferView(samples.data(), samples.size()));
+    EXPECT_EQ(samples, input);
+    std::vector<float> dry(samples.size(), 0.0f);
+    saturator.process_with_dry(BufferView(samples.data(), samples.size()),
+                               0,
+                               BufferView(dry.data(), dry.size()));
+    EXPECT_EQ(samples, input);
+    EXPECT_EQ(dry, input);
+}
+
+// A constant input reaches the curve as a constant: consecutive arguments are equal and ADAA's
+// quotient would be 0/0. The midpoint branch takes the curve there instead, so the output is
+// the curve's value, finite and steady.
+TEST(Saturator, AntialiasingTakesTheMidpointForEqualSamples) {
+    for (const Filter filter : {Filter::LinearPhase, Filter::LowLatency}) {
+        TestSaturator saturator = settled(12.0f, 0.3f, Factor::Four, true, filter);
+        const std::vector<float> output = render(saturator, std::vector<float>(48000, 0.3f));
+        const float expected = SaturatorImpl::shape(0.3f, 12.0f, 0.3f);
+        for (size_t n = 24000; n < output.size(); ++n) {
+            ASSERT_TRUE(std::isfinite(output[n])) << n;
+            ASSERT_NEAR(output[n], expected, 1e-5f) << n << ", filter " << static_cast<int>(filter);
         }
     }
 }
@@ -699,6 +765,12 @@ TEST(Saturator, ParametersAreClamped) {
     TestSaturator below = settled(12.0f, -0.5f);
     TestSaturator symmetric = settled(12.0f, 0.0f);
     EXPECT_EQ(render(below, input), render(symmetric, input));
+    // A NaN asymmetry is 0.
+    TestSaturator nan_asymmetry = settled(12.0f, std::nanf(""));
+    TestSaturator zero_asymmetry = settled(12.0f, 0.0f);
+    EXPECT_EQ(render(nan_asymmetry, input), render(zero_asymmetry, input));
+    EXPECT_EQ(SaturatorImpl::shape(0.4f, 12.0f, std::nanf("")),
+              SaturatorImpl::shape(0.4f, 12.0f, 0.0f));
 }
 
 TEST(Saturator, LatencyIsReportedWhileTheCurveRuns) {
