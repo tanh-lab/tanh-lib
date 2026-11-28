@@ -301,6 +301,51 @@ TEST(VarispeedWriter, StillWritesNothing) {
     EXPECT_DOUBLE_EQ(moving.position(), 1000.0);
 }
 
+TEST(VarispeedWriter, ComesToRestExactlyInPositionMode) {
+    // The crank stops half a frame past frame 1000: the follower lands on the target with speed
+    // exactly 0, and from then on the writer writes nothing at all (no creeping crossings).
+    VarispeedWriter writer;
+    writer.prepare(k_sample_rate);
+    writer.set_target_position(1000.5);
+    const auto input = noise(48000);
+    std::vector<float> tape(4096, 7.0f);
+    EXPECT_EQ(write(writer, input, tape), 1001u);
+    EXPECT_EQ(writer.speed(), 0.0);
+    EXPECT_EQ(writer.position(), 1000.5);
+    EXPECT_EQ(tape[1001], 7.0f);
+
+    const auto written = tape;
+    EXPECT_EQ(write(writer, input, tape), 1001u);
+    EXPECT_EQ(tape, written);
+    EXPECT_EQ(writer.position(), 1000.5);
+}
+
+TEST(VarispeedWriter, HugePositionsWriteNothingAndStaySafe) {
+    const auto input = noise(1000);
+    std::vector<float> tape(1024, 7.0f);
+    const auto untouched = tape;
+
+    // reset() clamps to +-2^52 frames, far past any tape, forwards and backwards at full speed.
+    auto writer = constant_speed_writer(1.0);
+    writer.reset(1e300);
+    EXPECT_EQ(writer.position(), VarispeedFollower::k_max_position);
+    writer.set_target_speed(8.0);
+    EXPECT_EQ(write(writer, input, tape), 0u);
+    writer.reset(-1e300);
+    EXPECT_EQ(writer.position(), -VarispeedFollower::k_max_position);
+    writer.set_target_speed(-8.0);
+    EXPECT_EQ(write(writer, input, tape), 0u);
+    EXPECT_EQ(tape, untouched);
+
+    // A non-finite reset position counts as 0 and a non-finite target is ignored, so the
+    // writer carries on writing from frame 0 at speed 1.
+    writer.reset(std::numeric_limits<double>::quiet_NaN());
+    writer.set_target_speed(1.0);
+    writer.set_target_speed(std::numeric_limits<double>::infinity());
+    EXPECT_EQ(write(writer, input, tape), 1000u);
+    EXPECT_EQ(writer.position(), 1000.0);
+}
+
 TEST(VarispeedWriter, BackwardsOverwritesAndTheEndStays) {
     auto writer = constant_speed_writer(1.0);
     const size_t latency = writer.latency();
