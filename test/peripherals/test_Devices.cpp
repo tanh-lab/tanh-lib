@@ -14,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -198,26 +199,31 @@ TEST(PeripheralsDevice, As5600ConfiguresItsFiltersAndPutsThemBack) {
     ASSERT_TRUE(before.has_value());
     std::printf("CONF reads 0x%04x\n", static_cast<unsigned>(*before));
 
+    // Every transfer first, CONF put back last, and only then the checks: a failed ASSERT
+    // returns, and must not leave the chip with other filters than it had.
     const As5600::FilterSettings fast{
         .m_slow_filter = As5600::SlowFilter::X2,
         .m_fast_filter_threshold = As5600::FastFilterThreshold::Lsb6,
     };
-    EXPECT_EQ(sensor.configure_filters(fast), As5600::ConfigureResult::Ok);
+    const As5600::ConfigureResult configured = sensor.configure_filters(fast);
     const std::optional<uint16_t> after = sensor.read_configuration();
-    ASSERT_TRUE(after.has_value());
-    EXPECT_EQ(*after, As5600::conf_with_filters(*before, fast));
     // The datasheet gives a new configuration at least 1 ms to reach the output.
     std::this_thread::sleep_for(2ms);
-    for (int i = 0; i < 20; ++i) {
-        const std::optional<uint32_t> raw = sensor.read_raw_angle();
-        ASSERT_TRUE(raw.has_value()) << "read " << i;
-        EXPECT_LT(*raw, As5600::k_counts_per_turn);
-    }
-
+    std::array<std::optional<uint32_t>, 20> raws{};
+    for (std::optional<uint32_t>& raw : raws) { raw = sensor.read_raw_angle(); }
     // What it held (only until power-off anyway: CONF is not burnt).
-    EXPECT_EQ(sensor.configure_filters(As5600::filters_from_conf(*before)),
-              As5600::ConfigureResult::Ok);
-    EXPECT_EQ(sensor.read_configuration(), before);
+    const As5600::ConfigureResult restored =
+        sensor.configure_filters(As5600::filters_from_conf(*before));
+    const std::optional<uint16_t> restored_conf = sensor.read_configuration();
+
+    EXPECT_EQ(configured, As5600::ConfigureResult::Ok);
+    EXPECT_EQ(after, std::optional<uint16_t>(As5600::conf_with_filters(*before, fast)));
+    for (size_t i = 0; i < raws.size(); ++i) {
+        ASSERT_TRUE(raws[i].has_value()) << "read " << i;
+        EXPECT_LT(*raws[i], As5600::k_counts_per_turn);
+    }
+    EXPECT_EQ(restored, As5600::ConfigureResult::Ok);
+    EXPECT_EQ(restored_conf, before);
 }
 
 TEST(PeripheralsDevice, I2cDeviceReadsAndWritesRegisters) {
