@@ -27,9 +27,24 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::fx {
  *   signal keeps its level at any drive and asymmetry, and the drive changes the character of
  *   louder ones, compressing their peaks.
  *
- * The curve runs at 2x or 4x the sample rate (utils::Oversampler, chosen at construction), so
- * harmonics up to the oversampled Nyquist frequency are filtered out instead of folding back.
- * While it runs, the output lags the input by latency() frames, and latency_samples() says so.
+ * Two kinds of anti-aliasing:
+ * - Oversampling: the curve runs at 2x or 4x the sample rate (utils::Oversampler, chosen at
+ *   construction), so harmonics up to the oversampled Nyquist frequency are filtered out
+ *   instead of folding back.
+ * - First-order antiderivative anti-aliasing (ADAA), at the oversampled rate, switched by the
+ *   Antialiasing parameter: y[n] = (F(u[n]) - F(u[n-1])) / (u[n] - u[n-1]) c with
+ *   F(u) = log cosh(u + b) - u tanh(b), the antiderivative of the curve in u = g x. It removes
+ *   most of what the harmonics above the oversampled Nyquist frequency still fold back at high
+ *   drive. log cosh is evaluated without overflow, |v| + log1p(e^(-2|v|)) - ln 2; the difference
+ *   is taken in double, since in float it loses its digits; a step |u[n] - u[n-1]| below
+ *   k_adaa_min_step takes the curve at the midpoint instead. Its two-point average delays by
+ *   half an oversampled sample and lowers 20 kHz by 0.5 dB at 4x (2 dB at 2x). Switching it
+ *   crossfades between the two over k_crossfade_ms, and while it is off its state follows the
+ *   signal, so it comes back without a transient.
+ *
+ * While the curve runs, the output lags the input by latency() frames, and latency_samples()
+ * says so. Both are whole frames: the oversampler's round trip. With ADAA on the output lags
+ * half an oversampled sample more (1/8 frame at 4x, 1/4 at 2x), which they leave out.
  *
  * Drive 0 is a bypass: process() leaves the samples bit for bit as they were and runs no
  * filter, and latency_samples() is 0 (max_latency_samples() is latency()). Leaving or entering
@@ -37,8 +52,9 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::fx {
  * dry input is not delayed, so the crossfade combs briefly where it mixes the two.
  *
  * A derived class gives the parameters through get_parameter_float(): Drive (dB, clamped to
- * [0, k_max_drive_db]) and Asymmetry (clamped to [0, 1]); NaN is 0. They are read at the start
- * of every process() call at @p modulation_offset, so process_modulated() applies them at its
+ * [0, k_max_drive_db]), Asymmetry (clamped to [0, 1]) and Antialiasing (ADAA on above 0.5;
+ * 1 is the default to give); a NaN Drive or Asymmetry is 0. They are read at the start of
+ * every process() call at @p modulation_offset, so process_modulated() applies them at its
  * change points, and once in prepare(), so the first block starts at them. Between reads they
  * are smoothed towards what was read (time constant k_smoothing_ms) and the curve ramps
  * linearly across the block, so a step does not click.
@@ -56,7 +72,10 @@ public:
     /// The bias at Asymmetry 1, approached as the drive grows.
     static constexpr float k_max_bias = 1.0f;
     static constexpr double k_smoothing_ms = 20.0;
+    /// Into and out of the bypass, and between the curve with and without ADAA.
     static constexpr double k_crossfade_ms = 10.0;
+    /// ADAA's step |u[n] - u[n-1]| below which the curve is taken at the midpoint instead.
+    static constexpr double k_adaa_min_step = 1e-6;
 
     explicit SaturatorImpl(utils::Oversampler::Factor factor = utils::Oversampler::Factor::Four);
 
@@ -84,8 +103,8 @@ public:
     /// True while process() passes the samples through: Drive 0 and no crossfade under way.
     [[nodiscard]] bool is_bypassed() const { return !m_active; }
 
-    /// The curve settled at @p drive_db and @p asymmetry, without oversampling: what a slow
-    /// signal goes through (for a plot, or a test). Drive 0 is the identity.
+    /// The curve settled at @p drive_db and @p asymmetry, without oversampling or ADAA: what a
+    /// slow signal goes through (for a plot, or a test). Drive 0 is the identity.
     [[nodiscard]] static float shape(float x, float drive_db, float asymmetry);
     /// The output gain c of the curve at @p drive_db and @p asymmetry: 1 over its slope at rest,
     /// so a quiet signal keeps its level.
@@ -95,8 +114,9 @@ protected:
     enum Parameter {
         Drive = 0,
         Asymmetry = 1,
+        Antialiasing = 2,
 
-        NumParameters = 2
+        NumParameters = 3
     };
 
     virtual float get_parameter_float(Parameter parameter, uint32_t modulation_offset = 0) = 0;
@@ -112,17 +132,30 @@ private:
         friend bool operator==(const Curve&, const Curve&) = default;
     };
 
+    /// ADAA's state for one channel: the curve's last argument v = u + b and log cosh of it.
+    struct AntiderivativeState {
+        double m_last_v = 0.0;
+        double m_last_log_cosh = 0.0;
+    };
+
     [[nodiscard]] static Curve curve_at(float drive_db, float asymmetry) TANH_NONBLOCKING_FUNCTION;
+    /// Starts every channel's ADAA state at rest at @p bias.
+    void prime_antiderivative(float bias) TANH_NONBLOCKING_FUNCTION;
     void read_parameters(uint32_t modulation_offset) TANH_NONBLOCKING_FUNCTION;
     /// Frames [offset, offset + num_samples) of @p buffer, num_samples <= m_max_block.
     void process_block(thl::core::BufferView& buffer,
                        size_t num_channels,
                        size_t offset,
                        size_t num_samples) TANH_NONBLOCKING_FUNCTION;
-    void shape_block(float* samples,
-                     size_t num_samples,
-                     const Curve& from,
-                     const Curve& to) const TANH_NONBLOCKING_FUNCTION;
+    /// The curve over one channel's oversampled block, ramping from @p from to @p to, ADAA's
+    /// share of the output ramping from @p adaa_from to @p adaa_to.
+    static void shape_block(float* samples,
+                            size_t num_samples,
+                            const Curve& from,
+                            const Curve& to,
+                            AntiderivativeState& state,
+                            float adaa_from,
+                            float adaa_to) TANH_NONBLOCKING_FUNCTION;
 
     utils::Oversampler::Factor m_factor;
     double m_sample_rate = 48000.0;
@@ -135,6 +168,10 @@ private:
     bool m_active = false;     // the curve runs (Drive > 0, or the crossfade out of it)
     float m_mix = 0.0f;        // the curve's share of the output, 1 outside a crossfade
     float m_mix_step = 0.0f;   // per frame
+    bool m_target_antialiasing = true;
+    float m_adaa_mix = 1.0f;   // ADAA's share of the curve's output, 0 or 1 outside a crossfade
+    float m_adaa_step = 0.0f;  // per oversampled sample
+    std::vector<AntiderivativeState> m_antiderivative;  // per channel
     utils::Oversampler m_oversampler;
     std::vector<float> m_oversampled;  // max_block * factor
     std::vector<float> m_dry;          // max_block: one channel's input during a crossfade

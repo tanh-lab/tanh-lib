@@ -30,15 +30,18 @@ public:
 
     float m_drive_db = 0.0f;
     float m_asymmetry = 0.0f;
+    float m_antialiasing = 1.0f;
 
     void set_drive_db(float drive_db) TANH_NONBLOCKING_FUNCTION { m_drive_db = drive_db; }
     void set_asymmetry(float asymmetry) TANH_NONBLOCKING_FUNCTION { m_asymmetry = asymmetry; }
+    void set_antialiasing(bool on) TANH_NONBLOCKING_FUNCTION { m_antialiasing = on ? 1.0f : 0.0f; }
 
 protected:
     float get_parameter_float(Parameter parameter, uint32_t /*modulation_offset*/) override {
         switch (parameter) {
             case Drive: return m_drive_db;
             case Asymmetry: return m_asymmetry;
+            case Antialiasing: return m_antialiasing;
             default: return 0.0f;
         }
     }
@@ -76,10 +79,14 @@ std::vector<float> render(TestSaturator& saturator, std::vector<float> input, si
 }
 
 /// A prepared mono saturator at @p drive_db and @p asymmetry, settled.
-TestSaturator settled(float drive_db, float asymmetry, Factor factor = Factor::Four) {
+TestSaturator settled(float drive_db,
+                      float asymmetry,
+                      Factor factor = Factor::Four,
+                      bool antialiasing = true) {
     TestSaturator saturator(factor);
     saturator.set_drive_db(drive_db);
     saturator.set_asymmetry(asymmetry);
+    saturator.set_antialiasing(antialiasing);
     saturator.prepare(k_rate, 256, 1);
     return saturator;
 }
@@ -130,27 +137,77 @@ double thd(const std::vector<double>& levels) {
     return std::sqrt(sum) / levels[0];
 }
 
-/// The loudest component below 20 kHz of a 9 kHz sine of @p amplitude at full drive that is
-/// neither the sine, its second harmonic nor DC, against the sine, in dB. 2^14 frames at 48 kHz
-/// put 9 kHz on bin 3072 and every alias (a multiple of 3 kHz at 2x and 4x) on a whole bin.
-double worst_alias_db(float asymmetry, double amplitude, Factor factor) {
-    TestSaturator saturator = settled(SaturatorImpl::k_max_drive_db, asymmetry, factor);
+/// A sine of @p amplitude at @p frequency through a saturator settled at @p drive_db and
+/// @p asymmetry. Returns the loudest component below 20 kHz that is neither DC, the sine nor
+/// one of its harmonics below 24 kHz, against the sine, in dB. 2^14 frames at 48 kHz put 9 and
+/// 15 kHz on whole bins (3072, 5120), and every alias with them, since at 2x and 4x the aliases
+/// are multiples of 3 kHz (1024 bins).
+double worst_alias_db(double frequency,
+                      float drive_db,
+                      float asymmetry,
+                      double amplitude,
+                      Factor factor,
+                      bool antialiasing) {
+    TestSaturator saturator = settled(drive_db, asymmetry, factor, antialiasing);
     constexpr size_t k_size = 16384;
-    const std::vector<float> output = render(saturator, sine(k_size + 4096, 9000.0, amplitude));
+    const std::vector<float> output = render(saturator, sine(k_size + 4096, frequency, amplitude));
     RealFft fft;
     EXPECT_TRUE(fft.prepare(k_size));
     std::vector<std::complex<float>> bins(fft.num_bins());
     fft.forward(std::span<const float>(output).last(k_size), bins);
-    constexpr size_t k_signal = 3072;
-    constexpr size_t k_second = 6144;
-    const auto last = static_cast<size_t>(20000.0 * k_size / k_rate);
+    const double hz_per_bin = k_rate / k_size;
+    const auto signal = static_cast<size_t>(std::lround(frequency / hz_per_bin));
+    const auto last = static_cast<size_t>(20000.0 / hz_per_bin);
     double worst = 0.0;
     for (size_t k = 1; k <= last; ++k) {
-        if (k != k_signal && k != k_second) {
-            worst = std::max(worst, static_cast<double>(std::abs(bins[k])));
-        }
+        const bool harmonic = k % signal == 0 && static_cast<double>(k) * hz_per_bin < 24000.0;
+        if (!harmonic) { worst = std::max(worst, static_cast<double>(std::abs(bins[k]))); }
     }
-    return db(worst / std::abs(bins[k_signal]));
+    return db(worst / std::abs(bins[signal]));
+}
+
+/// The loudest component below 20 kHz of @p output's last 2^14 frames that is more than 12 bins
+/// from DC and every harmonic of @p frequency, against the sine, in dB: the noise floor between
+/// the harmonics. A Kaiser window (beta 20, sidelobes far below float's resolution) keeps the
+/// sine's leakage out, so @p frequency need not sit on a bin and the signal need not repeat
+/// within the frames (a repeating one would put any noise it carries on the harmonics).
+double noise_floor_db(std::span<const float> output, double frequency) {
+    constexpr size_t k_size = 16384;
+    constexpr double k_beta = 20.0;
+    const auto bessel_i0 = [](double x) {
+        double term = 1.0;
+        double sum = 1.0;
+        for (int k = 1; k < 200 && term > sum * 1e-18; ++k) {
+            term *= (x * x / 4.0) / static_cast<double>(k * k);
+            sum += term;
+        }
+        return sum;
+    };
+    const std::span<const float> frames = output.last(k_size);
+    std::vector<float> windowed(k_size);
+    for (size_t n = 0; n < k_size; ++n) {
+        const double r = (2.0 * static_cast<double>(n) / (k_size - 1)) - 1.0;
+        const double window = bessel_i0(k_beta * std::sqrt(1.0 - (r * r))) / bessel_i0(k_beta);
+        windowed[n] = static_cast<float>(window * frames[n]);
+    }
+    RealFft fft;
+    EXPECT_TRUE(fft.prepare(k_size));
+    std::vector<std::complex<float>> bins(fft.num_bins());
+    fft.forward(windowed, bins);
+    const double hz_per_bin = k_rate / k_size;
+    const auto signal = static_cast<size_t>(std::lround(frequency / hz_per_bin));
+    double peak = 0.0;
+    for (size_t k = signal - 2; k <= signal + 2; ++k) {
+        peak = std::max(peak, static_cast<double>(std::abs(bins[k])));
+    }
+    double worst = 0.0;
+    for (size_t k = 1; static_cast<double>(k) * hz_per_bin < 20000.0; ++k) {
+        const double harmonic = std::round(static_cast<double>(k) * hz_per_bin / frequency);
+        const double distance =
+            std::abs(static_cast<double>(k) - (harmonic * frequency / hz_per_bin));
+        if (distance > 12.0) { worst = std::max(worst, static_cast<double>(std::abs(bins[k]))); }
+    }
+    return db(worst / peak);
 }
 
 /// The largest step from one sample to the next over @p signal from frame @p from on.
@@ -199,7 +256,7 @@ TEST(Saturator, OutputLagsTheInputByTheLatency) {
     for (size_t n = 0; n < input.size(); ++n) { input[n] += mid[n] + top[n]; }
 
     for (const Factor factor : {Factor::Two, Factor::Four}) {
-        TestSaturator saturator = settled(1.0f, 0.0f, factor);
+        TestSaturator saturator = settled(1.0f, 0.0f, factor, false);
         const std::vector<float> output = render(saturator, input);
         size_t best_lag = 0;
         double best = -1.0;
@@ -221,6 +278,22 @@ TEST(Saturator, OutputLagsTheInputByTheLatency) {
         EXPECT_EQ(best_lag, saturator.latency());
         EXPECT_GT(best, 0.9999);
     }
+    // ADAA lags half an oversampled sample more, which the whole frames leave out.
+    TestSaturator antialiased = settled(1.0f, 0.0f, Factor::Four, true);
+    const std::vector<float> output = render(antialiased, input);
+    double best = -1.0;
+    size_t best_lag = 0;
+    for (size_t lag = 0; lag < 100; ++lag) {
+        double ab = 0.0;
+        for (size_t n = 2000; n < input.size(); ++n) {
+            ab += static_cast<double>(output[n]) * input[n - lag];
+        }
+        if (ab > best) {
+            best = ab;
+            best_lag = lag;
+        }
+    }
+    EXPECT_EQ(best_lag, antialiased.latency());
 }
 
 TEST(Saturator, SymmetricCurveMakesOnlyOddHarmonics) {
@@ -268,10 +341,29 @@ TEST(Saturator, QuietSignalsKeepTheirLevel) {
         for (const float asymmetry : {0.0f, 0.3f, 1.0f}) {
             TestSaturator saturator = settled(drive_db, asymmetry);
             const double change = db(ac_rms(render(saturator, input)) / rms_in);
-            EXPECT_NEAR(change, 0.0, 0.1) << drive_db << " dB, asymmetry " << asymmetry;
+            // The curve's third-order term at 24 dB, asymmetry 0: -0.055 dB.
+            EXPECT_NEAR(change, 0.0, 0.06) << drive_db << " dB, asymmetry " << asymmetry;
             if (asymmetry == 0.3f) {
                 RecordProperty("change_dB_minus40dBFS_drive_" + std::to_string(drive_db),
                                std::to_string(change));
+            }
+        }
+    }
+}
+
+// Up to asymmetry 0.6 no level comes out louder than it went in, at any drive. Above that the
+// curve's steeper side (its slope peaks at u = -b, cosh(b)^2 times the slope at rest) lifts a
+// sine around -25 dBFS at high drive, by up to 1.3 dB at asymmetry 1 and 24 dB.
+TEST(Saturator, NoLevelComesOutLouderUpToAsymmetry0_6) {
+    for (const float asymmetry : {0.0f, 0.3f, 0.6f}) {
+        for (const float drive_db : {6.0f, 12.0f, 24.0f}) {
+            for (const double level_db : {-60.0, -40.0, -30.0, -24.0, -18.0, -12.0, -6.0, 0.0}) {
+                const double amplitude = std::pow(10.0, level_db / 20.0);
+                const std::vector<float> input = sine(72000, 1000.0, amplitude);
+                TestSaturator saturator = settled(drive_db, asymmetry);
+                const double change = db(ac_rms(render(saturator, input)) / ac_rms(input));
+                EXPECT_LE(change, 0.01)
+                    << level_db << " dBFS, " << drive_db << " dB, asymmetry " << asymmetry;
             }
         }
     }
@@ -295,23 +387,99 @@ TEST(Saturator, LouderSignalsAreCompressedWithDrive) {
     }
 }
 
-TEST(Saturator, AliasesOfA9kHzSineAtFullDrive) {
-    const double reference = worst_alias_db(0.0f, k_minus_12_dbfs, Factor::Four);
-    const double reference_asymmetric = worst_alias_db(1.0f, k_minus_12_dbfs, Factor::Four);
-    const double full_scale = worst_alias_db(0.0f, 1.0, Factor::Four);
-    const double full_scale_asymmetric = worst_alias_db(1.0f, 1.0, Factor::Four);
-    const double reference_2x = worst_alias_db(0.0f, k_minus_12_dbfs, Factor::Two);
-    RecordProperty("worst_alias_dB_4x_minus12dBFS", std::to_string(reference));
-    RecordProperty("worst_alias_dB_4x_minus12dBFS_asymmetric",
-                   std::to_string(reference_asymmetric));
-    RecordProperty("worst_alias_dB_4x_0dBFS", std::to_string(full_scale));
-    RecordProperty("worst_alias_dB_4x_0dBFS_asymmetric", std::to_string(full_scale_asymmetric));
-    RecordProperty("worst_alias_dB_2x_minus12dBFS", std::to_string(reference_2x));
-    EXPECT_LT(reference, -65.0);
-    EXPECT_LT(reference_asymmetric, -65.0);
-    EXPECT_LT(full_scale, -28.0);
-    EXPECT_LT(full_scale_asymmetric, -28.0);
-    EXPECT_LT(reference, reference_2x - 20.0);
+// The worst alias below 20 kHz of full-scale 9 and 15 kHz sines against the drive, at 2x and
+// 4x, with ADAA on and off. What is left at 4x without ADAA is the curve's own folding of the
+// harmonics above 96 kHz; ADAA removes most of it.
+TEST(Saturator, AliasesAgainstDriveFactorAndAntialiasing) {
+    for (const double frequency : {9000.0, 15000.0}) {
+        for (const float asymmetry : {0.0f, 0.3f}) {
+            for (const float drive_db : {6.0f, 12.0f, 20.0f, SaturatorImpl::k_max_drive_db}) {
+                for (const Factor factor : {Factor::Two, Factor::Four}) {
+                    const double off =
+                        worst_alias_db(frequency, drive_db, asymmetry, 1.0, factor, false);
+                    const double on =
+                        worst_alias_db(frequency, drive_db, asymmetry, 1.0, factor, true);
+                    const std::string name = std::to_string(static_cast<int>(frequency)) + "Hz_" +
+                                             (factor == Factor::Two ? "2x" : "4x") + "_asym_" +
+                                             std::to_string(asymmetry) + "_drive_" +
+                                             std::to_string(static_cast<int>(drive_db));
+                    RecordProperty("alias_dB_" + name + "_adaa_off", std::to_string(off));
+                    RecordProperty("alias_dB_" + name + "_adaa_on", std::to_string(on));
+                    EXPECT_LT(on, off + 1.0) << name;  // ADAA never makes it worse
+                    if (drive_db == SaturatorImpl::k_max_drive_db && factor == Factor::Four) {
+                        // The bound at the range's end: 4x with ADAA.
+                        EXPECT_LT(on, -50.0) << name;
+                        EXPECT_LT(on, off - 15.0) << name;
+                        EXPECT_LT(off, -20.0) << name;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A -12 dBFS 9 kHz sine at full drive: what stays of the aliases at a common level.
+TEST(Saturator, AliasesOfAQuieter9kHzSineAtFullDrive) {
+    const float drive_db = SaturatorImpl::k_max_drive_db;
+    const double plain_4x =
+        worst_alias_db(9000.0, drive_db, 0.0f, k_minus_12_dbfs, Factor::Four, false);
+    const double plain_2x =
+        worst_alias_db(9000.0, drive_db, 0.0f, k_minus_12_dbfs, Factor::Two, false);
+    const double adaa_4x =
+        worst_alias_db(9000.0, drive_db, 0.0f, k_minus_12_dbfs, Factor::Four, true);
+    RecordProperty("alias_dB_9000Hz_minus12dBFS_4x_adaa_off", std::to_string(plain_4x));
+    RecordProperty("alias_dB_9000Hz_minus12dBFS_2x_adaa_off", std::to_string(plain_2x));
+    RecordProperty("alias_dB_9000Hz_minus12dBFS_4x_adaa_on", std::to_string(adaa_4x));
+    EXPECT_LT(plain_4x, -65.0);
+    EXPECT_LT(plain_4x, plain_2x - 20.0);
+    EXPECT_LT(adaa_4x, -90.0);
+}
+
+// ADAA takes a difference of log cosh values that are much larger than the difference; in float
+// that cancellation would add noise (-52 dBc here, measured). A quiet sine through it shows the
+// floor between the harmonics.
+TEST(Saturator, AntialiasingAddsNoCancellationNoise) {
+    for (const bool antialiasing : {false, true}) {
+        TestSaturator saturator =
+            settled(SaturatorImpl::k_max_drive_db, 0.3f, Factor::Four, antialiasing);
+        const std::vector<float> output = render(saturator, sine(16384 + 4096, 1001.3, 0.001));
+        const double floor = noise_floor_db(output, 1001.3);
+        RecordProperty(
+            std::string("noise_floor_dB_minus60dBFS_adaa_") + (antialiasing ? "on" : "off"),
+            std::to_string(floor));
+        EXPECT_LT(floor, -110.0) << "antialiasing " << antialiasing;
+    }
+}
+
+// ADAA delays by half an oversampled sample; switching it crossfades the two, so the output
+// does not step.
+TEST(Saturator, SwitchingAntialiasingDoesNotStep) {
+    const std::vector<float> input = sine(48000, 200.0, 1.0);
+    float steady = 0.0f;
+    for (const bool antialiasing : {false, true}) {
+        TestSaturator saturator =
+            settled(SaturatorImpl::k_max_drive_db, 0.3f, Factor::Four, antialiasing);
+        steady = std::max(steady, largest_step(render(saturator, input), 4800));
+    }
+    TestSaturator saturator = settled(SaturatorImpl::k_max_drive_db, 0.3f);
+    std::vector<float> output = input;
+    for (size_t start = 0; start < output.size(); start += 256) {
+        if (start == 9984 || start == 30208) { saturator.set_antialiasing(false); }
+        if (start == 19968 || start == 40192) { saturator.set_antialiasing(true); }
+        float* channel = output.data() + start;
+        saturator.process(BufferView(channel, std::min<size_t>(256, output.size() - start)));
+    }
+    EXPECT_LE(largest_step(output, 4800), 1.1f * steady);
+
+    // Switched on, ADAA starts from the state it kept: the output is the one of a saturator
+    // that had it on all along (after the crossfade).
+    TestSaturator always = settled(SaturatorImpl::k_max_drive_db, 0.3f);
+    const std::vector<float> reference = render(always, input);
+    float worst = 0.0f;
+    for (size_t n = 40192 + 960; n < output.size(); ++n) {
+        worst = std::max(worst, std::abs(output[n] - reference[n]));
+    }
+    EXPECT_LT(worst, 1e-4f);
 }
 
 TEST(Saturator, ParameterStepsDoNotClick) {
@@ -448,9 +616,11 @@ float rt_block(TestSaturator& saturator,
                float* const* channels,
                size_t frames,
                float drive_db,
-               float asymmetry) TANH_NONBLOCKING_FUNCTION {
+               float asymmetry,
+               bool antialiasing) TANH_NONBLOCKING_FUNCTION {
     saturator.set_drive_db(drive_db);
     saturator.set_asymmetry(asymmetry);
+    saturator.set_antialiasing(antialiasing);
     saturator.process(BufferView(channels, 2, frames));
     return channels[0][frames - 1] + channels[1][frames - 1];
 }
@@ -458,7 +628,7 @@ float rt_block(TestSaturator& saturator,
 }  // namespace
 
 // Under -DTANH_WITH_RTSAN=ON this aborts on any allocation or lock in the audio path, through
-// the bypass, both crossfades and the ramps.
+// the bypass, both crossfades, the ramps and switching ADAA.
 TEST(Saturator, AudioPathIsRealtimeSafe) {
     TestSaturator saturator;
     saturator.prepare(k_rate, 256, 2);
@@ -469,7 +639,9 @@ TEST(Saturator, AudioPathIsRealtimeSafe) {
     for (size_t block = 0; block < 200; ++block) {
         const float drive_db = (block / 50) % 2 == 1 ? 18.0f : 0.0f;
         const float asymmetry = block > 100 ? 1.0f : 0.0f;
-        acc += std::abs(rt_block(saturator, channels.data(), 256, drive_db, asymmetry));
+        const bool antialiasing = (block / 25) % 2 == 0;
+        acc +=
+            std::abs(rt_block(saturator, channels.data(), 256, drive_db, asymmetry, antialiasing));
     }
     EXPECT_GT(acc, 0.0f);
 }

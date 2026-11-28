@@ -38,10 +38,16 @@ public:
 
     float m_drive_db = 0.0f;
     float m_asymmetry = 0.0f;
+    float m_antialiasing = 1.0f;
 
 protected:
     float get_parameter_float(Parameter parameter, uint32_t /*modulation_offset*/) override {
-        return parameter == Drive ? m_drive_db : m_asymmetry;
+        switch (parameter) {
+            case Drive: return m_drive_db;
+            case Asymmetry: return m_asymmetry;
+            case Antialiasing: return m_antialiasing;
+            default: return 0.0f;
+        }
     }
 };
 
@@ -200,11 +206,12 @@ TEST(DspAllocation, SaturatorAllocatesNothingOncePrepared) {
         std::vector<float> left = sine(4096, 440.0);
         std::vector<float> right = sine(4096, 3000.0);
         const uint64_t count = allocations_of([&] {
-            // The bypass, the crossfade into the curve, the ramps, a block longer than
-            // max_block, the crossfade out and reset().
+            // The bypass, the crossfade into the curve, the ramps, switching ADAA, a block
+            // longer than max_block, the crossfade out and reset().
             for (size_t start = 0; start + 512 <= left.size(); start += 512) {
                 saturator.m_drive_db = start >= 1024 && start < 3072 ? 18.0f : 0.0f;
                 saturator.m_asymmetry = start >= 2048 ? 1.0f : 0.0f;
+                saturator.m_antialiasing = (start / 512) % 2 == 0 ? 1.0f : 0.0f;
                 std::array<float*, 2> channels{left.data() + start, right.data() + start};
                 saturator.process(BufferView(channels.data(), 2, 512));
             }
