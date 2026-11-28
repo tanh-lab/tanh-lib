@@ -8,17 +8,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <numbers>
 #include <span>
 #include <stdexcept>
 
 namespace thl::inline THL_ABI_NAMESPACE::dsp::fx {
 
 namespace {
-
-// Points over one period of the reference sine for compensation(): the curve's output is
-// periodic and smooth, so the midpoint rule converges fast.
-constexpr int k_compensation_points = 64;
 
 // Within this of its target a smoothed value takes the target, and the ramps end.
 constexpr float k_drive_snap_db = 1e-4f;
@@ -27,24 +22,6 @@ constexpr float k_asymmetry_snap = 1e-5f;
 float sanitise(float value, float max) TANH_NONBLOCKING_FUNCTION {
     if (std::isnan(value)) { return 0.0f; }
     return std::clamp(value, 0.0f, max);
-}
-
-/// The AC RMS of the curve (without its output gain) for a sine of peak k_reference_level.
-double reference_rms(double gain, double bias) TANH_NONBLOCKING_FUNCTION {
-    const double tanh_bias = std::tanh(bias);
-    double sum = 0.0;
-    double sum_of_squares = 0.0;
-    for (int i = 0; i < k_compensation_points; ++i) {
-        const double phase = 2.0 * std::numbers::pi * (static_cast<double>(i) + 0.5) /
-                             static_cast<double>(k_compensation_points);
-        const double y =
-            std::tanh((gain * SaturatorImpl::k_reference_level * std::sin(phase)) + bias) -
-            tanh_bias;
-        sum += y;
-        sum_of_squares += y * y;
-    }
-    const double mean = sum / k_compensation_points;
-    return std::sqrt(std::max((sum_of_squares / k_compensation_points) - (mean * mean), 0.0));
 }
 
 float approach(float value, float target, float alpha, float snap) TANH_NONBLOCKING_FUNCTION {
@@ -60,11 +37,11 @@ SaturatorImpl::Curve SaturatorImpl::curve_at(float drive_db,
                                              float asymmetry) TANH_NONBLOCKING_FUNCTION {
     Curve curve;
     curve.m_gain = std::pow(10.0f, drive_db / 20.0f);
-    curve.m_bias = asymmetry * k_max_bias;
+    // The bias grows with the drive from 0, so near 0 dB the curve is all but the bypass.
+    curve.m_bias = asymmetry * k_max_bias * (1.0f - (1.0f / curve.m_gain));
     curve.m_tanh_bias = std::tanh(curve.m_bias);
-    const double rms = reference_rms(curve.m_gain, curve.m_bias);
-    const double reference_rms_in = k_reference_level / std::numbers::sqrt2;
-    curve.m_output = rms > 0.0 ? static_cast<float>(reference_rms_in / rms) : 1.0f;
+    // 1 over the slope at rest, g (1 - tanh(b)^2): what stays in the linear part keeps its level.
+    curve.m_output = 1.0f / (curve.m_gain * (1.0f - (curve.m_tanh_bias * curve.m_tanh_bias)));
     return curve;
 }
 

@@ -47,6 +47,7 @@ protected:
 namespace {
 
 constexpr double k_rate = 48000.0;
+constexpr double k_minus_12_dbfs = 0.25;
 
 std::vector<float> sine(size_t frames, double frequency, double amplitude) {
     std::vector<float> signal(frames);
@@ -223,7 +224,7 @@ TEST(Saturator, OutputLagsTheInputByTheLatency) {
 }
 
 TEST(Saturator, SymmetricCurveMakesOnlyOddHarmonics) {
-    const std::vector<double> levels = harmonics(12.0f, 0.0f, SaturatorImpl::k_reference_level, 5);
+    const std::vector<double> levels = harmonics(12.0f, 0.0f, k_minus_12_dbfs, 5);
     const double h1 = levels[0];
     EXPECT_LT(db(levels[1] / h1), -100.0);  // H2
     EXPECT_LT(db(levels[3] / h1), -100.0);  // H4
@@ -234,8 +235,7 @@ TEST(Saturator, SymmetricCurveMakesOnlyOddHarmonics) {
 TEST(Saturator, AsymmetryAddsEvenHarmonics) {
     double previous_h2 = -1000.0;
     for (const float asymmetry : {0.25f, 0.5f, 1.0f}) {
-        const std::vector<double> levels =
-            harmonics(12.0f, asymmetry, SaturatorImpl::k_reference_level, 4);
+        const std::vector<double> levels = harmonics(12.0f, asymmetry, k_minus_12_dbfs, 4);
         const double h2 = db(levels[1] / levels[0]);
         const double h3 = db(levels[2] / levels[0]);
         EXPECT_GT(h2, previous_h2) << "asymmetry " << asymmetry;
@@ -250,59 +250,57 @@ TEST(Saturator, AsymmetryAddsEvenHarmonics) {
 TEST(Saturator, DistortionGrowsWithDrive) {
     double previous = 0.0;
     for (const float drive_db : {3.0f, 6.0f, 12.0f, 18.0f, 24.0f}) {
-        const double distortion =
-            thd(harmonics(drive_db, 0.0f, SaturatorImpl::k_reference_level, 19));
+        const double distortion = thd(harmonics(drive_db, 0.0f, k_minus_12_dbfs, 19));
         EXPECT_GT(distortion, previous) << drive_db << " dB";
         previous = distortion;
         RecordProperty("THD_percent_at_" + std::to_string(drive_db) + "dB",
                        std::to_string(100.0 * distortion));
     }
-    EXPECT_LT(thd(harmonics(3.0f, 0.0f, SaturatorImpl::k_reference_level, 19)), 0.02);
+    EXPECT_LT(thd(harmonics(3.0f, 0.0f, k_minus_12_dbfs, 19)), 0.02);
 }
 
-TEST(Saturator, LevelStaysWithDriveAtTheReferenceLevel) {
-    const std::vector<float> input = sine(72000, 1000.0, SaturatorImpl::k_reference_level);
+// The output gain is 1 over the curve's slope at rest, so what stays in its linear part keeps
+// its level whatever the drive and asymmetry.
+TEST(Saturator, QuietSignalsKeepTheirLevel) {
+    const std::vector<float> input = sine(72000, 1000.0, 0.01);  // -40 dBFS
     const double rms_in = ac_rms(input);
     for (const float drive_db : {1.0f, 6.0f, 12.0f, 18.0f, 24.0f}) {
-        for (const float asymmetry : {0.0f, 0.5f, 1.0f}) {
+        for (const float asymmetry : {0.0f, 0.3f, 1.0f}) {
             TestSaturator saturator = settled(drive_db, asymmetry);
             const double change = db(ac_rms(render(saturator, input)) / rms_in);
-            EXPECT_NEAR(change, 0.0, 0.2) << drive_db << " dB, asymmetry " << asymmetry;
+            EXPECT_NEAR(change, 0.0, 0.1) << drive_db << " dB, asymmetry " << asymmetry;
+            if (asymmetry == 0.3f) {
+                RecordProperty("change_dB_minus40dBFS_drive_" + std::to_string(drive_db),
+                               std::to_string(change));
+            }
         }
     }
 }
 
-// Away from the reference level the curve compresses: quieter sines come out louder, louder
-// ones quieter, the more so the higher the drive. Bounded here at 12 dB of drive.
-TEST(Saturator, LevelAwayFromTheReferenceFollowsTheCompression) {
-    for (const double amplitude : {0.0625, 0.5}) {  // -24 and -6 dBFS
+// Louder signals reach the curve's knee: the more drive, the more their peaks are compressed.
+TEST(Saturator, LouderSignalsAreCompressedWithDrive) {
+    for (const double amplitude : {k_minus_12_dbfs, 1.0}) {
         const std::vector<float> input = sine(72000, 1000.0, amplitude);
         const double rms_in = ac_rms(input);
         double previous = 0.0;
-        for (const float drive_db : {6.0f, 12.0f, 24.0f}) {
-            TestSaturator saturator = settled(drive_db, 0.0f);
+        for (const float drive_db : {6.0f, 12.0f, 18.0f, 24.0f}) {
+            TestSaturator saturator = settled(drive_db, 0.3f);
             const double change = db(ac_rms(render(saturator, input)) / rms_in);
+            EXPECT_LT(change, previous) << db(amplitude) << " dBFS, " << drive_db << " dB";
+            previous = change;
             RecordProperty("change_dB_at_" + std::to_string(db(amplitude)) + "dBFS_drive_" +
                                std::to_string(drive_db),
                            std::to_string(change));
-            if (amplitude < SaturatorImpl::k_reference_level) {
-                EXPECT_GT(change, previous);
-            } else {
-                EXPECT_LT(change, previous);
-            }
-            if (drive_db == 12.0f) { EXPECT_LT(std::abs(change), 6.0); }
-            previous = change;
         }
     }
 }
 
 TEST(Saturator, AliasesOfA9kHzSineAtFullDrive) {
-    const double reference = worst_alias_db(0.0f, SaturatorImpl::k_reference_level, Factor::Four);
-    const double reference_asymmetric =
-        worst_alias_db(1.0f, SaturatorImpl::k_reference_level, Factor::Four);
+    const double reference = worst_alias_db(0.0f, k_minus_12_dbfs, Factor::Four);
+    const double reference_asymmetric = worst_alias_db(1.0f, k_minus_12_dbfs, Factor::Four);
     const double full_scale = worst_alias_db(0.0f, 1.0, Factor::Four);
     const double full_scale_asymmetric = worst_alias_db(1.0f, 1.0, Factor::Four);
-    const double reference_2x = worst_alias_db(0.0f, SaturatorImpl::k_reference_level, Factor::Two);
+    const double reference_2x = worst_alias_db(0.0f, k_minus_12_dbfs, Factor::Two);
     RecordProperty("worst_alias_dB_4x_minus12dBFS", std::to_string(reference));
     RecordProperty("worst_alias_dB_4x_minus12dBFS_asymmetric",
                    std::to_string(reference_asymmetric));
@@ -317,7 +315,7 @@ TEST(Saturator, AliasesOfA9kHzSineAtFullDrive) {
 }
 
 TEST(Saturator, ParameterStepsDoNotClick) {
-    const std::vector<float> input = sine(48000 * 3 / 2, 200.0, SaturatorImpl::k_reference_level);
+    const std::vector<float> input = sine(48000 * 3 / 2, 200.0, k_minus_12_dbfs);
 
     // The largest sample-to-sample step of the output, settled, at each setting the run passes.
     float steady = 0.0f;
@@ -391,27 +389,14 @@ TEST(Saturator, ShapeIsTheCompensatedCurve) {
         EXPECT_GT(value, previous);
         previous = value;
     }
-    // compensation() keeps the reference sine's AC RMS, measured here on 4096 points.
+    // compensation() is 1 over the slope at rest: the curve's slope at 0 is 1.
     for (const float drive_db : {0.5f, 12.0f, 24.0f}) {
-        for (const float asymmetry : {0.0f, 1.0f}) {
-            double sum = 0.0;
-            double squares = 0.0;
-            constexpr int k_points = 4096;
-            for (int i = 0; i < k_points; ++i) {
-                const double phase = 2.0 * std::numbers::pi * (i + 0.5) / k_points;
-                const double y = SaturatorImpl::shape(
-                    static_cast<float>(SaturatorImpl::k_reference_level * std::sin(phase)),
-                    drive_db,
-                    asymmetry);
-                sum += y;
-                squares += y * y;
-            }
-            const double mean = sum / k_points;
-            const double rms = std::sqrt((squares / k_points) - (mean * mean));
-            EXPECT_NEAR(db(rms / (SaturatorImpl::k_reference_level / std::numbers::sqrt2)),
-                        0.0,
-                        0.01)
-                << drive_db << " dB, asymmetry " << asymmetry;
+        for (const float asymmetry : {0.0f, 0.3f, 1.0f}) {
+            constexpr float k_step = 1e-4f;
+            const float slope = (SaturatorImpl::shape(k_step, drive_db, asymmetry) -
+                                 SaturatorImpl::shape(-k_step, drive_db, asymmetry)) /
+                                (2.0f * k_step);
+            EXPECT_NEAR(slope, 1.0f, 1e-3f) << drive_db << " dB, asymmetry " << asymmetry;
         }
     }
 }

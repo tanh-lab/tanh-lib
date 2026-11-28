@@ -19,12 +19,13 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::fx {
  *
  * The curve is y = (tanh(g x + b) - tanh(b)) c:
  * - g = 10^(Drive / 20), Drive in dB (0 to k_max_drive_db);
- * - b = Asymmetry k_max_bias, a bias (Asymmetry 0 to 1) that clips one half-wave earlier than
- *   the other and so adds even harmonics. Subtracting tanh(b) keeps silence silent. The DC that
+ * - b = Asymmetry k_max_bias (1 - 1/g), a bias (Asymmetry 0 to 1) that clips one half-wave
+ *   earlier than the other and so adds even harmonics. It grows with the drive from 0, so near
+ *   0 dB the curve is all but the bypass. Subtracting tanh(b) keeps silence silent. The DC that
  *   the asymmetric clipping rectifies out of a signal is left in, for a DC blocker downstream;
- * - c = compensation(), the gain that keeps a sine of peak k_reference_level (-12 dBFS) at its
- *   RMS. Drive then changes the character of a signal at that level, not its loudness.
- *   Quieter signals come out louder, and louder ones quieter, as the curve compresses them.
+ * - c = compensation() = 1 / (g (1 - tanh(b)^2)), 1 over the curve's slope at rest: a quiet
+ *   signal keeps its level at any drive and asymmetry, and the drive changes the character of
+ *   louder ones, compressing their peaks.
  *
  * The curve runs at 2x or 4x the sample rate (utils::Oversampler, chosen at construction), so
  * harmonics up to the oversampled Nyquist frequency are filtered out instead of folding back.
@@ -52,10 +53,8 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::fx {
 class TANH_API SaturatorImpl : public BaseProcessor {
 public:
     static constexpr float k_max_drive_db = 24.0f;
-    /// The bias at Asymmetry 1.
+    /// The bias at Asymmetry 1, approached as the drive grows.
     static constexpr float k_max_bias = 1.0f;
-    /// The peak of the sine compensation() keeps at its RMS: -12 dBFS.
-    static constexpr float k_reference_level = 0.25f;
     static constexpr double k_smoothing_ms = 20.0;
     static constexpr double k_crossfade_ms = 10.0;
 
@@ -88,8 +87,8 @@ public:
     /// The curve settled at @p drive_db and @p asymmetry, without oversampling: what a slow
     /// signal goes through (for a plot, or a test). Drive 0 is the identity.
     [[nodiscard]] static float shape(float x, float drive_db, float asymmetry);
-    /// The output gain c of the curve at @p drive_db and @p asymmetry: a sine of peak
-    /// k_reference_level comes out at the RMS it went in with, its DC not counted.
+    /// The output gain c of the curve at @p drive_db and @p asymmetry: 1 over its slope at rest,
+    /// so a quiet signal keeps its level.
     [[nodiscard]] static float compensation(float drive_db, float asymmetry);
 
 protected:
