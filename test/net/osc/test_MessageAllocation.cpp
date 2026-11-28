@@ -1,13 +1,13 @@
 // Parsing, building, pattern matching and dispatching allocate nothing. This file replaces
 // the global operator new and operator delete to count the calling thread's allocations,
-// which is why it is an executable of its own (test_osc_allocation), as test_core_allocation
+// which is why it is an executable of its own (test_net_osc_allocation), as test_core_allocation
 // is. Not built with ThreadSanitizer, LeakSanitizer or MemorySanitizer, whose runtimes define
 // these operators themselves (see CMakeLists.txt).
 
 #include <gtest/gtest.h>
-#include <tanh/osc/Endpoint.h>
-#include <tanh/osc/Message.h>
-#include <tanh/osc/Router.h>
+#include <tanh/net/Endpoint.h>
+#include <tanh/net/osc/Message.h>
+#include <tanh/net/osc/Router.h>
 
 #include <algorithm>
 #include <array>
@@ -23,7 +23,8 @@
 #include <malloc.h>
 #endif
 
-using namespace thl::osc;
+using namespace thl::net::osc;
+using thl::net::Endpoint;
 
 namespace {
 

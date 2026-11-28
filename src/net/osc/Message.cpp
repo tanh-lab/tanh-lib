@@ -1,5 +1,5 @@
 #include <tanh/core/AbiNamespace.h>
-#include <tanh/osc/Message.h>
+#include <tanh/net/osc/Message.h>
 #include <tanh/utils/RealtimeSanitizer.h>
 
 #include <cstddef>
@@ -12,7 +12,7 @@
 // OSC 1.0: https://opensoundcontrol.stanford.edu/spec-1_0.html. Everything is aligned to four
 // bytes; numbers are big-endian; a string is its bytes, a zero byte and zero padding.
 
-namespace thl::inline THL_ABI_NAMESPACE::osc {
+namespace thl::inline THL_ABI_NAMESPACE::net::osc {
 
 namespace {
 
@@ -419,4 +419,4 @@ std::optional<std::span<const std::byte>> MessageBuilder::finish() const noexcep
     return std::span<const std::byte>(m_buffer.data(), m_size);
 }
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::osc
+}  // namespace thl::inline THL_ABI_NAMESPACE::net::osc

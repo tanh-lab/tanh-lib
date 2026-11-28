@@ -51,11 +51,14 @@ option(TANH_BUILD_MODULATION "Build Modulation component" ON)
 option(TANH_BUILD_AUDIO_IO "Build AudioIO component" ON)
 option(TANH_BUILD_GRAPH "Build Graph component" OFF)
 option(TANH_BUILD_MIDI "Build Midi component (MIDI 1.0 / MIDI 2.0 input as Universal MIDI Packets)" ON)
-# Off by default: Osc opens UDP sockets, which a consumer embedding tanh::Core must not inherit.
-option(TANH_BUILD_OSC "Build Osc component (OSC 1.0 codec, UDP transport, State bridge)" OFF)
 # Off by default: this is the only component that links a network stack, and
 # consumers embedding tanh::Core (anira) must not inherit it implicitly.
-option(TANH_BUILD_NET "Build Net component (HTTP asset delivery)" OFF)
+option(TANH_BUILD_NET "Build Net component (UDP, OSC 1.0, HTTPS asset delivery)" OFF)
+# The parts of Net; both on, so a build with Net has all of it. The UDP transport needs
+# neither and is always built (not for Emscripten). TANH_NET_HTTP alone finds libcurl
+# (Linux) or links the platform HTTP library.
+option(TANH_NET_HTTP "Net: HTTPS asset delivery (HttpClient, AssetStore, Sha256)" ON)
+option(TANH_NET_OSC "Net: OSC 1.0 codec, Router and StateOscBridge (with State)" ON)
 # Ableton Link (tanh::Link): the C++ Link SDK on macOS/Linux/Windows, LinkKit on
 # iOS, both fetched at configure time. Off by default because of the licence:
 # Link is GPLv2+ or proprietary (LinkKit proprietary only), so a product built
@@ -654,59 +657,96 @@ if(TANH_BUILD_NET)
         message(FATAL_ERROR "Net component requires Core component")
     endif()
 
-    add_library(${PROJECT_NAME}_net
-        src/net/Sha256.cpp
-        src/net/AssetStore.cpp
-        src/net/HttpClient.cpp
-    )
+    add_library(${PROJECT_NAME}_net)
 
-    # HTTPS comes from the platform, never from a vendored TLS stack: validation
-    # uses the OS trust store, so there is no CA bundle to ship or rotate inside
-    # a released plugin. Each platform is named explicitly — a catch-all would
-    # quietly link whatever libcurl happened to be installed on a platform that
-    # has its own API, which is the opposite of the intent.
-    if(NOT TANH_NET_FORCE_CURL AND (TANH_OPERATING_SYSTEM STREQUAL "macOS"
-                                    OR TANH_OPERATING_SYSTEM STREQUAL "iOS"))
-        target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_apple.mm)
-        # ARC for this file only. Without it the backend is manual reference
-        # counting and leaks the delegate, the operation queue and the semaphore
-        # on every request — seven of each for one pack install. The rest of the
-        # library has no Objective-C that allocates, so this stays local.
-        set_source_files_properties(src/net/HttpClient_apple.mm
-            PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-        target_link_libraries(${PROJECT_NAME}_net PRIVATE "-framework Foundation" "-lobjc")
+    # The UDP transport: POSIX sockets, Winsock on Windows. Not for Emscripten, where a
+    # page has no sockets (the OSC codec and Router still build there).
+    if(NOT TANH_OPERATING_SYSTEM STREQUAL "Emscripten")
+        target_sources(${PROJECT_NAME}_net PRIVATE src/net/Udp.cpp)
+        if(TANH_OPERATING_SYSTEM STREQUAL "Windows")
+            target_link_libraries(${PROJECT_NAME}_net PRIVATE ws2_32)
+        endif()
+    endif()
 
-    elseif(TANH_OPERATING_SYSTEM STREQUAL "Linux" OR TANH_NET_FORCE_CURL)
-        # libcurl is the system HTTP library on Linux and validates against the
-        # system trust store, so it is the platform-native answer there in the
-        # same sense NSURLSession is on Apple — Linux has no other OS-level HTTP
-        # API. This is also what gives CI teeth: the sanitizer and Linux test
-        # legs run here, and without a real backend every transport and store
-        # test skips, so ASan/TSan/LSan/RTSan never see this component.
-        find_package(CURL REQUIRED)
-        target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_curl.cpp)
-        target_link_libraries(${PROJECT_NAME}_net PRIVATE CURL::libcurl)
+    if(TANH_NET_HTTP)
+        target_sources(${PROJECT_NAME}_net PRIVATE
+            src/net/Sha256.cpp
+            src/net/AssetStore.cpp
+            src/net/HttpClient.cpp
+        )
 
-    elseif(TANH_OPERATING_SYSTEM STREQUAL "Windows")
-        # WinHTTP is the OS API: system proxy configuration and the system
-        # certificate store, no vendored TLS. Deliberately not libcurl — on
-        # Windows curl is not a system library, so it would arrive with its own
-        # TLS stack and a CA bundle to maintain.
-        target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_windows.cpp)
-        target_link_libraries(${PROJECT_NAME}_net PRIVATE winhttp)
+        # HTTPS comes from the platform, never from a vendored TLS stack: validation
+        # uses the OS trust store, so there is no CA bundle to ship or rotate inside
+        # a released plugin. Each platform is named explicitly — a catch-all would
+        # quietly link whatever libcurl happened to be installed on a platform that
+        # has its own API, which is the opposite of the intent.
+        if(NOT TANH_NET_FORCE_CURL AND (TANH_OPERATING_SYSTEM STREQUAL "macOS"
+                                        OR TANH_OPERATING_SYSTEM STREQUAL "iOS"))
+            target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_apple.mm)
+            # ARC for this file only. Without it the backend is manual reference
+            # counting and leaks the delegate, the operation queue and the semaphore
+            # on every request — seven of each for one pack install. The rest of the
+            # library has no Objective-C that allocates, so this stays local.
+            set_source_files_properties(src/net/HttpClient_apple.mm
+                PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+            target_link_libraries(${PROJECT_NAME}_net PRIVATE "-framework Foundation" "-lobjc")
 
-    elseif(TANH_OPERATING_SYSTEM STREQUAL "Android")
-        # The NDK ships no HTTP client and no libcurl, so the backend goes
-        # through java.net.HttpURLConnection over JNI. That needs the process's
-        # JavaVM: thl::net::set_android_java_vm() must be called during startup,
-        # and until it is, supported() is false and requests report Unsupported.
-        target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_android.cpp)
+        elseif(TANH_OPERATING_SYSTEM STREQUAL "Linux" OR TANH_NET_FORCE_CURL)
+            # libcurl is the system HTTP library on Linux and validates against the
+            # system trust store, so it is the platform-native answer there in the
+            # same sense NSURLSession is on Apple — Linux has no other OS-level HTTP
+            # API. This is also what gives CI teeth: the sanitizer and Linux test
+            # legs run here, and without a real backend every transport and store
+            # test skips, so ASan/TSan/LSan/RTSan never see this component.
+            find_package(CURL REQUIRED)
+            target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_curl.cpp)
+            target_link_libraries(${PROJECT_NAME}_net PRIVATE CURL::libcurl)
 
-    else()
-        # Anything else (wasm, unknown): the component still builds and every
-        # request reports HttpStatus::Unsupported, which HttpClient::supported()
-        # lets a caller check once rather than discover per transfer.
-        target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_unsupported.cpp)
+        elseif(TANH_OPERATING_SYSTEM STREQUAL "Windows")
+            # WinHTTP is the OS API: system proxy configuration and the system
+            # certificate store, no vendored TLS. Deliberately not libcurl — on
+            # Windows curl is not a system library, so it would arrive with its own
+            # TLS stack and a CA bundle to maintain.
+            target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_windows.cpp)
+            target_link_libraries(${PROJECT_NAME}_net PRIVATE winhttp)
+
+        elseif(TANH_OPERATING_SYSTEM STREQUAL "Android")
+            # The NDK ships no HTTP client and no libcurl, so the backend goes
+            # through java.net.HttpURLConnection over JNI. That needs the process's
+            # JavaVM: thl::net::set_android_java_vm() must be called during startup,
+            # and until it is, supported() is false and requests report Unsupported.
+            target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_android.cpp)
+
+        else()
+            # Anything else (wasm, unknown): the component still builds and every
+            # request reports HttpStatus::Unsupported, which HttpClient::supported()
+            # lets a caller check once rather than discover per transfer.
+            target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_unsupported.cpp)
+        endif()
+
+        target_compile_definitions(${PROJECT_NAME}_net PUBLIC -DTANH_NET_HTTP_ENABLED)
+    endif()
+
+    # OSC 1.0, implemented here rather than through liblo: parsing allocates nothing, no
+    # thread runs but the receiver's, no library is linked. With State (and the transport),
+    # StateOscBridge is compiled in and Net links State, as Modulation does.
+    if(TANH_NET_OSC)
+        target_sources(${PROJECT_NAME}_net PRIVATE
+            src/net/osc/Message.cpp
+            src/net/osc/Pattern.cpp
+            src/net/osc/Router.cpp
+        )
+        if(TARGET ${PROJECT_NAME}_state AND NOT TANH_OPERATING_SYSTEM STREQUAL "Emscripten")
+            target_sources(${PROJECT_NAME}_net PRIVATE src/net/osc/StateOscBridge.cpp)
+            target_link_libraries(${PROJECT_NAME}_net PUBLIC ${PROJECT_NAME}_state)
+        endif()
+        target_compile_definitions(${PROJECT_NAME}_net PUBLIC -DTANH_NET_OSC_ENABLED)
+    endif()
+
+    get_target_property(_tanh_net_sources ${PROJECT_NAME}_net SOURCES)
+    if(NOT _tanh_net_sources)
+        message(FATAL_ERROR "TANH_BUILD_NET under Emscripten needs TANH_NET_HTTP or TANH_NET_OSC: "
+            "the UDP transport is not built there, so Net would be empty")
     endif()
 
     set_target_properties(${PROJECT_NAME}_net PROPERTIES
@@ -910,52 +950,6 @@ if(TANH_BUILD_MIDI)
     list(APPEND TANH_BUILT_COMPONENTS ${PROJECT_NAME}_midi)
 endif()
 
-# Osc component (depends on Core; State optional). OSC 1.0 is implemented here, not through
-# liblo: parsing allocates nothing, no thread but the receiver's runs, and no system library
-# other than the socket API is linked. The UDP transport is POSIX sockets, Winsock on Windows,
-# and is left out under Emscripten. With State (and the transport), StateOscBridge is compiled
-# in and Osc links State, as Modulation does.
-if(TANH_BUILD_OSC)
-    if(NOT TARGET ${PROJECT_NAME}_core)
-        message(FATAL_ERROR "Osc component requires Core component")
-    endif()
-
-    add_library(${PROJECT_NAME}_osc
-        src/osc/Message.cpp
-        src/osc/Pattern.cpp
-        src/osc/Router.cpp
-    )
-
-    if(NOT TANH_OPERATING_SYSTEM STREQUAL "Emscripten")
-        target_sources(${PROJECT_NAME}_osc PRIVATE src/osc/Udp.cpp)
-        if(TANH_OPERATING_SYSTEM STREQUAL "Windows")
-            target_link_libraries(${PROJECT_NAME}_osc PRIVATE ws2_32)
-        endif()
-        if(TARGET ${PROJECT_NAME}_state)
-            target_sources(${PROJECT_NAME}_osc PRIVATE src/osc/StateOscBridge.cpp)
-            target_link_libraries(${PROJECT_NAME}_osc PUBLIC ${PROJECT_NAME}_state)
-        endif()
-    endif()
-
-    set_target_properties(${PROJECT_NAME}_osc PROPERTIES
-        VERSION ${PROJECT_VERSION}
-        SOVERSION ${PROJECT_VERSION_MAJOR})
-
-    add_library(${PROJECT_NAME}::Osc ALIAS ${PROJECT_NAME}_osc)
-
-    target_include_directories(${PROJECT_NAME}_osc
-        PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
-    )
-
-    target_link_libraries(${PROJECT_NAME}_osc PUBLIC ${PROJECT_NAME}_core)
-
-    target_compile_definitions(${PROJECT_NAME}_osc PUBLIC -DTANH_OSC_ENABLED)
-
-    list(APPEND TANH_BUILT_COMPONENTS ${PROJECT_NAME}_osc)
-endif()
-
 # ==============================================================================
 # Symbol policy and common settings of every component (cmake/tanh/symbol-policy.cmake)
 # ==============================================================================
@@ -1029,8 +1023,7 @@ foreach(_pair
         "${PROJECT_NAME}_graph=Graph"
         "${PROJECT_NAME}_net=Net"
         "${PROJECT_NAME}_link=Link"
-        "${PROJECT_NAME}_midi=Midi"
-        "${PROJECT_NAME}_osc=Osc")
+        "${PROJECT_NAME}_midi=Midi")
     string(REPLACE "=" ";" _pair "${_pair}")
     list(GET _pair 0 _target)
     list(GET _pair 1 _export_name)
@@ -1095,9 +1088,6 @@ if (TANH_WITH_TESTS)
     if (TANH_BUILD_MIDI)
         add_subdirectory(test/midi)
     endif()
-    if (TANH_BUILD_OSC)
-        add_subdirectory(test/osc)
-    endif()
 
     # clang-tidy checks every source under test/, also the install consumer, which is its
     # own project: a target against the in-tree component gives it a compile-database
@@ -1122,7 +1112,7 @@ if (TANH_WITH_TESTS)
     if(DEVELOPMENT_TEAM)
         set(_ios_team DEVELOPMENT_TEAM "${DEVELOPMENT_TEAM}")
     endif()
-    foreach(_test test_core test_core_allocation test_state test_dsp test_modulation test_audio_io test_net test_link test_graph test_midi test_osc test_osc_allocation benchmark_state benchmark_graph benchmark_modulation benchmark_dsp)
+    foreach(_test test_core test_core_allocation test_state test_dsp test_modulation test_audio_io test_net test_link test_graph test_midi test_net_osc_allocation benchmark_state benchmark_graph benchmark_modulation benchmark_dsp)
         if(TARGET ${_test})
             tanh_ios_test_bundle(${_test} BUNDLE_ID_PREFIX com.tanh ${_ios_team})
         endif()

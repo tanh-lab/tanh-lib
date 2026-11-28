@@ -1,8 +1,8 @@
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/core/Logger.h>
 #include <tanh/core/threading/Thread.h>
-#include <tanh/osc/Endpoint.h>
-#include <tanh/osc/Udp.h>
+#include <tanh/net/Endpoint.h>
+#include <tanh/net/Udp.h>
 
 #include <array>
 #include <chrono>
@@ -42,11 +42,11 @@
 #include <cerrno>
 #endif
 
-namespace thl::inline THL_ABI_NAMESPACE::osc {
+namespace thl::inline THL_ABI_NAMESPACE::net {
 
 namespace {
 
-constexpr const char* k_group = "thl.osc";
+constexpr const char* k_group = "thl.net";
 
 // ── The platform's sockets ──────────────────────────────────────────────────
 //
@@ -456,7 +456,7 @@ void UdpReceiver::start(Handler handler) {
     m_impl->m_handler = std::move(handler);
     Impl* const impl = m_impl.get();
     const bool started = m_impl->m_thread.start(
-        {.m_priority = core::ThreadPriority::Normal, .m_name = "thl.osc.receive"},
+        {.m_priority = core::ThreadPriority::Normal, .m_name = "thl.net.receive"},
         [impl](const core::Thread& self) { impl->run(self); });
     if (!started) {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again),
@@ -526,4 +526,4 @@ bool UdpSender::send(const Endpoint& to, std::span<const std::byte> packet) noex
     return sent >= 0 && static_cast<size_t>(sent) == packet.size();
 }
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::osc
+}  // namespace thl::inline THL_ABI_NAMESPACE::net

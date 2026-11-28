@@ -1,9 +1,9 @@
 // OSC 1.0 address-pattern matching, and the `//` path wildcard of OSC 1.1.
 
 #include <gtest/gtest.h>
-#include <tanh/osc/Message.h>
+#include <tanh/net/osc/Message.h>
 
-using thl::osc::pattern_matches;
+using thl::net::osc::pattern_matches;
 
 TEST(OscPattern, MatchesLiterally) {
     EXPECT_TRUE(pattern_matches("/a/b", "/a/b"));

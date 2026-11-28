@@ -3,7 +3,7 @@
 include(CMakeFindDependencyMacro)
 
 # Components built into this installation, by public component name
-# (Core, Parameters, State, DSP, Resonator, Modulation, AudioIO, Net, Link, Graph, Midi, Osc). Each maps to an
+# (Core, Parameters, State, DSP, Resonator, Modulation, AudioIO, Net, Link, Graph, Midi). Each maps to an
 # imported target tanh::<Component>.
 #
 # Net is off by default (TANH_BUILD_NET): it is the only component that links a
@@ -15,7 +15,8 @@ set(tanh_AVAILABLE_COMPONENTS @TANH_EXPORTED_COMPONENTS@)
 # Every component other than Core depends on Core; State and Modulation depend on
 # Parameters; Modulation additionally depends on DSP, and on State when the
 # installation has it (Modulation then links it), and likewise on Midi; Link and Graph
-# depend on DSP; Osc depends on State when the installation has it (Osc then links it).
+# depend on DSP; Net depends on State when the installation has it (Net then links it
+# for the OSC bridge).
 # Resolve the closure of what was requested.
 set(_tanh_required ${tanh_FIND_COMPONENTS})
 if(NOT _tanh_required)
@@ -39,7 +40,7 @@ endif()
 if("Graph" IN_LIST _tanh_required)
     list(APPEND _tanh_required DSP)
 endif()
-if("Osc" IN_LIST _tanh_required AND "State" IN_LIST tanh_AVAILABLE_COMPONENTS)
+if("Net" IN_LIST _tanh_required AND "State" IN_LIST tanh_AVAILABLE_COMPONENTS)
     list(APPEND _tanh_required State Parameters)
 endif()
 if(NOT "Core" IN_LIST _tanh_required)

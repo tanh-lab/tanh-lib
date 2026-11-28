@@ -2,10 +2,10 @@
 
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/core/Exports.h>
-#include <tanh/osc/Endpoint.h>
-#include <tanh/osc/Message.h>
-#include <tanh/osc/Router.h>
-#include <tanh/osc/Udp.h>
+#include <tanh/net/Endpoint.h>
+#include <tanh/net/Udp.h>
+#include <tanh/net/osc/Message.h>
+#include <tanh/net/osc/Router.h>
 #include <tanh/state/Parameter.h>
 #include <tanh/state/ParameterListener.h>
 #include <tanh/state/State.h>
@@ -17,7 +17,7 @@
 #include <string_view>
 #include <vector>
 
-namespace thl::inline THL_ABI_NAMESPACE::osc {
+namespace thl::inline THL_ABI_NAMESPACE::net::osc {
 
 /// Makes the parameters of a State settable and readable over OSC.
 ///
@@ -115,4 +115,4 @@ private:
     std::vector<Endpoint> m_subscribers;
 };
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::osc
+}  // namespace thl::inline THL_ABI_NAMESPACE::net::osc

@@ -5,7 +5,7 @@
 #include <array>
 #include <cstdint>
 
-namespace thl::inline THL_ABI_NAMESPACE::osc {
+namespace thl::inline THL_ABI_NAMESPACE::net {
 
 /// A UDP endpoint: an IPv4 or IPv6 address and a port.
 ///
@@ -35,4 +35,4 @@ struct Endpoint {
     friend constexpr bool operator==(const Endpoint&, const Endpoint&) = default;
 };
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::osc
+}  // namespace thl::inline THL_ABI_NAMESPACE::net

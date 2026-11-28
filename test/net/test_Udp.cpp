@@ -1,11 +1,10 @@
-// The UDP transport over the loopback interface.
+// The UDP transport over the loopback interface. Plain bytes, no OSC: the transport is
+// built with or without TANH_NET_OSC.
 
 #include <gtest/gtest.h>
-#include <tanh/osc/Endpoint.h>
-#include <tanh/osc/Message.h>
-#include <tanh/osc/Udp.h>
+#include <tanh/net/Endpoint.h>
+#include <tanh/net/Udp.h>
 
-#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -19,22 +18,31 @@
 
 #include "Inbox.h"
 
-using namespace thl::osc;
+using namespace thl::net;
 
 namespace {
 
-using osc_test::Bytes;
-using osc_test::Inbox;
+using net_test::Bytes;
+using net_test::Inbox;
 
-Bytes message(std::string_view address, int32_t value) {
-    std::array<std::byte, 256> buffer{};
-    const auto packet = MessageBuilder(buffer).address(address).add(value).finish();
-    return packet ? Bytes(packet->begin(), packet->end()) : Bytes{};
+/// A datagram: @p text and then @p value as one byte.
+Bytes message(std::string_view text, uint8_t value) {
+    Bytes bytes;
+    for (const char c : text) { bytes.push_back(static_cast<std::byte>(c)); }
+    bytes.push_back(static_cast<std::byte>(value));
+    return bytes;
+}
+
+/// The text of a datagram made by message().
+std::string text_of(const Bytes& bytes) {
+    std::string text;
+    for (size_t i = 0; i + 1 < bytes.size(); ++i) { text.push_back(static_cast<char>(bytes[i])); }
+    return text;
 }
 
 }  // namespace
 
-TEST(OscUdp, DeliversAMessageWithTheSendersEndpoint) {
+TEST(NetUdp, DeliversAMessageWithTheSendersEndpoint) {
     Inbox inbox;  // first: outlives the receiver that writes into it
     UdpReceiver receiver(0, "127.0.0.1");
     ASSERT_NE(receiver.port(), 0);
@@ -54,10 +62,8 @@ TEST(OscUdp, DeliversAMessageWithTheSendersEndpoint) {
     EXPECT_NE(from.m_port, 0);
     EXPECT_NE(from.m_port, receiver.port());
 
-    const auto view = MessageView::parse(received->first);
-    ASSERT_TRUE(view.has_value());
-    EXPECT_EQ(view->address(), "/hello");
-    EXPECT_EQ(view->int32(0), 42);
+    EXPECT_EQ(text_of(received->first), "/hello");
+    EXPECT_EQ(received->first.back(), std::byte{42});
 
     // One sender, one port: a second datagram comes from the same endpoint.
     ASSERT_TRUE(sender.send(Endpoint::ipv4(127, 0, 0, 1, receiver.port()), sent));
@@ -66,7 +72,7 @@ TEST(OscUdp, DeliversAMessageWithTheSendersEndpoint) {
     EXPECT_EQ(again->second, from);
 }
 
-TEST(OscUdp, KeepsReceivingAfterAHandlerThrew) {
+TEST(NetUdp, KeepsReceivingAfterAHandlerThrew) {
     Inbox inbox;  // first: outlives the receiver that writes into it
     bool thrown = false;
     UdpReceiver receiver(0, "127.0.0.1");
@@ -83,10 +89,10 @@ TEST(OscUdp, KeepsReceivingAfterAHandlerThrew) {
     ASSERT_TRUE(sender.send(to, message("/second", 2)));
     const auto received = inbox.pop();
     ASSERT_TRUE(received.has_value());
-    EXPECT_EQ(MessageView::parse(received->first)->address(), "/second");
+    EXPECT_EQ(text_of(received->first), "/second");
 }
 
-TEST(OscUdp, StopsAndStartsAgain) {
+TEST(NetUdp, StopsAndStartsAgain) {
     Inbox inbox;  // first: outlives the receiver that writes into it
     UdpReceiver receiver(0, "127.0.0.1");
     receiver.stop();  // not running: nothing to do
@@ -101,17 +107,17 @@ TEST(OscUdp, StopsAndStartsAgain) {
     receiver.start(inbox.handler());
     const auto received = inbox.pop();
     ASSERT_TRUE(received.has_value());
-    EXPECT_EQ(MessageView::parse(received->first)->address(), "/later");
+    EXPECT_EQ(text_of(received->first), "/later");
 }
 
-TEST(OscUdp, RefusesAPortInUseAndBadAddresses) {
+TEST(NetUdp, RefusesAPortInUseAndBadAddresses) {
     const UdpReceiver first(0, "127.0.0.1");
     EXPECT_THROW(UdpReceiver(first.port(), "127.0.0.1"), std::system_error);
     EXPECT_THROW(UdpReceiver(0, "not an address"), std::system_error);
     EXPECT_THROW(UdpReceiver(0, "localhost"), std::system_error);  // numeric only
 }
 
-TEST(OscUdp, DeliversOverIpv6Loopback) {
+TEST(NetUdp, DeliversOverIpv6Loopback) {
     Inbox inbox;  // first: outlives the receiver that writes into it
     std::optional<UdpReceiver> receiver;
     try {
@@ -129,7 +135,7 @@ TEST(OscUdp, DeliversOverIpv6Loopback) {
     EXPECT_EQ(received->second.m_address, to->m_address);
 }
 
-TEST(OscUdp, ReceivesIpv4OnADualStackSocket) {
+TEST(NetUdp, ReceivesIpv4OnADualStackSocket) {
     Inbox inbox;  // first: outlives the receiver that writes into it
     std::optional<UdpReceiver> receiver;
     try {
@@ -146,7 +152,7 @@ TEST(OscUdp, ReceivesIpv4OnADualStackSocket) {
     EXPECT_EQ(received->second, Endpoint::ipv4(127, 0, 0, 1, received->second.m_port));
 }
 
-TEST(OscUdp, ResolvesAndPrintsEndpoints) {
+TEST(NetUdp, ResolvesAndPrintsEndpoints) {
     EXPECT_EQ(resolve_endpoint("127.0.0.1", 9000), Endpoint::ipv4(127, 0, 0, 1, 9000));
     EXPECT_EQ(resolve_endpoint("10.1.2.3", 1), Endpoint::ipv4(10, 1, 2, 3, 1));
     EXPECT_FALSE(resolve_endpoint("", 9000).has_value());
@@ -160,7 +166,7 @@ TEST(OscUdp, ResolvesAndPrintsEndpoints) {
     EXPECT_EQ(to_string(*ipv6), "[::1]:9000");
 }
 
-TEST(OscUdp, ResolvesAHostName) {
+TEST(NetUdp, ResolvesAHostName) {
     // "localhost" goes through the system resolver (getaddrinfo), not the numeric parser.
     const auto endpoint = resolve_endpoint("localhost", 9000);
     ASSERT_TRUE(endpoint.has_value());
@@ -172,7 +178,7 @@ TEST(OscUdp, ResolvesAHostName) {
     }
 }
 
-TEST(OscUdp, StopsPromptlyWithoutTraffic) {
+TEST(NetUdp, StopsPromptlyWithoutTraffic) {
     Inbox inbox;
     UdpReceiver receiver(0, "127.0.0.1");
     receiver.start(inbox.handler());

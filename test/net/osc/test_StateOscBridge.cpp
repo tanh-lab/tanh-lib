@@ -3,11 +3,11 @@
 // client; one test sends its request through a UdpReceiver, as an application does.
 
 #include <gtest/gtest.h>
-#include <tanh/osc/Endpoint.h>
-#include <tanh/osc/Message.h>
-#include <tanh/osc/Router.h>
-#include <tanh/osc/StateOscBridge.h>
-#include <tanh/osc/Udp.h>
+#include <tanh/net/Endpoint.h>
+#include <tanh/net/Udp.h>
+#include <tanh/net/osc/Message.h>
+#include <tanh/net/osc/Router.h>
+#include <tanh/net/osc/StateOscBridge.h>
 #include <tanh/parameters/ParameterDefinitions.h>
 #include <tanh/state/Parameter.h>
 #include <tanh/state/ParameterListener.h>
@@ -31,9 +31,10 @@
 #include "Inbox.h"
 
 using namespace thl;
-using namespace thl::osc;
-using osc_test::Bytes;
-using osc_test::Inbox;
+using namespace thl::net;
+using namespace thl::net::osc;
+using net_test::Bytes;
+using net_test::Inbox;
 
 namespace {
 

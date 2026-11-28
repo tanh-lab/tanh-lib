@@ -2,7 +2,7 @@
 
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/core/Exports.h>
-#include <tanh/osc/Endpoint.h>
+#include <tanh/net/Endpoint.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -13,7 +13,7 @@
 #include <string>
 #include <string_view>
 
-namespace thl::inline THL_ABI_NAMESPACE::osc {
+namespace thl::inline THL_ABI_NAMESPACE::net {
 
 /// The endpoint of @p host, a numeric IPv4 or IPv6 address ("127.0.0.1", "::1") or a host
 /// name, and @p port. A name is resolved through the system resolver and may block; IPv4 is
@@ -33,8 +33,8 @@ TANH_API std::string to_string(const Endpoint& endpoint);
 /// on Windows; not built for Emscripten.
 ///
 /// ```cpp
-/// thl::osc::UdpReceiver receiver(9000);  // all interfaces
-/// receiver.start([&](std::span<const std::byte> packet, const thl::osc::Endpoint& from) {
+/// thl::net::UdpReceiver receiver(9000);  // all interfaces
+/// receiver.start([&](std::span<const std::byte> packet, const thl::net::Endpoint& from) {
 ///     router.dispatch(packet, from);
 /// });
 /// ```
@@ -108,4 +108,4 @@ private:
     std::unique_ptr<Impl> m_impl;
 };
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::osc
+}  // namespace thl::inline THL_ABI_NAMESPACE::net

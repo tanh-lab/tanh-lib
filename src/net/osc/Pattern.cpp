@@ -1,5 +1,5 @@
 #include <tanh/core/AbiNamespace.h>
-#include <tanh/osc/Message.h>
+#include <tanh/net/osc/Message.h>
 #include <tanh/utils/RealtimeSanitizer.h>
 
 #include <algorithm>
@@ -10,7 +10,7 @@
 // path-traversing wildcard `//` of OSC 1.1. A wildcard never matches '/', so matching the whole
 // strings is matching part by part.
 
-namespace thl::inline THL_ABI_NAMESPACE::osc {
+namespace thl::inline THL_ABI_NAMESPACE::net::osc {
 
 namespace {
 
@@ -117,4 +117,4 @@ bool pattern_matches(std::string_view pattern,
     return match(pattern, address);
 }
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::osc
+}  // namespace thl::inline THL_ABI_NAMESPACE::net::osc

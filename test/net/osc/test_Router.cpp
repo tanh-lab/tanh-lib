@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
-#include <tanh/osc/Endpoint.h>
-#include <tanh/osc/Message.h>
-#include <tanh/osc/Router.h>
+#include <tanh/net/Endpoint.h>
+#include <tanh/net/osc/Message.h>
+#include <tanh/net/osc/Router.h>
 
 #include <array>
 #include <cstddef>
@@ -11,7 +11,8 @@
 #include <string_view>
 #include <vector>
 
-using namespace thl::osc;
+using namespace thl::net::osc;
+using thl::net::Endpoint;
 
 namespace {
 

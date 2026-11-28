@@ -2,8 +2,8 @@
 
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/core/Exports.h>
-#include <tanh/osc/Endpoint.h>
-#include <tanh/osc/Message.h>
+#include <tanh/net/Endpoint.h>
+#include <tanh/net/osc/Message.h>
 
 #include <cstddef>
 #include <functional>
@@ -12,7 +12,7 @@
 #include <string_view>
 #include <vector>
 
-namespace thl::inline THL_ABI_NAMESPACE::osc {
+namespace thl::inline THL_ABI_NAMESPACE::net::osc {
 
 /// Hands the messages of OSC packets to the handlers whose address pattern matches.
 ///
@@ -24,12 +24,14 @@ namespace thl::inline THL_ABI_NAMESPACE::osc {
 ///
 /// Not core's thl::Dispatcher, which matches exact event names, carries strings and locks while
 /// its listeners run: a Router matches address patterns, hands over typed messages with the
-/// sender's endpoint, and receives without allocating (see docs/sphinx/osc.md).
+/// sender's endpoint, and receives without allocating (see docs/sphinx/net.md).
 ///
 /// ```cpp
-/// using namespace thl::osc;
+/// using namespace thl::net::osc;
 /// Router router;
-/// router.add("/status", [&](const MessageView&, const Endpoint& from) { reply_status(from); });
+/// router.add("/status", [&](const MessageView&, const thl::net::Endpoint& from) {
+///     reply_status(from);
+/// });
 /// receiver.start([&](auto packet, const auto& from) { router.dispatch(packet, from); });
 /// ```
 class TANH_API Router {
@@ -58,4 +60,4 @@ private:
     std::vector<Entry> m_entries;
 };
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::osc
+}  // namespace thl::inline THL_ABI_NAMESPACE::net::osc

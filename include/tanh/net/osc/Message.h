@@ -12,7 +12,7 @@
 #include <string_view>
 #include <type_traits>
 
-namespace thl::inline THL_ABI_NAMESPACE::osc {
+namespace thl::inline THL_ABI_NAMESPACE::net::osc {
 
 /// The type of one OSC argument: its character in the type tag string.
 ///
@@ -163,7 +163,7 @@ bool for_each_message(std::span<const std::byte> packet, F&& f) {
 /// ```cpp
 /// std::array<std::byte, 256> buffer;
 /// auto packet =
-/// thl::osc::MessageBuilder(buffer).address("/param/value").add("gain").add(0.5f).finish(); if
+/// thl::net::osc::MessageBuilder(buffer).address("/param/value").add("gain").add(0.5f).finish(); if
 /// (packet) { sender.send(to, *packet); }
 /// ```
 ///
@@ -222,4 +222,4 @@ private:
 TANH_API bool pattern_matches(std::string_view pattern,
                               std::string_view address) noexcept TANH_NONBLOCKING_FUNCTION;
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::osc
+}  // namespace thl::inline THL_ABI_NAMESPACE::net::osc

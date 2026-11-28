@@ -2,8 +2,8 @@
 
 // What a UdpReceiver got, in order, for tests that wait for datagrams.
 
-#include <tanh/osc/Endpoint.h>
-#include <tanh/osc/Udp.h>
+#include <tanh/net/Endpoint.h>
+#include <tanh/net/Udp.h>
 
 #include <chrono>
 #include <condition_variable>
@@ -15,12 +15,12 @@
 #include <utility>
 #include <vector>
 
-namespace osc_test {
+namespace net_test {
 
 using Bytes = std::vector<std::byte>;
 
-using thl::osc::Endpoint;
-using thl::osc::UdpReceiver;
+using thl::net::Endpoint;
+using thl::net::UdpReceiver;
 
 class Inbox {
 public:
@@ -62,4 +62,4 @@ private:
     std::deque<std::pair<Bytes, Endpoint>> m_packets;
 };
 
-}  // namespace osc_test
+}  // namespace net_test

@@ -1,9 +1,9 @@
 #include <tanh/core/AbiNamespace.h>
-#include <tanh/osc/Endpoint.h>
-#include <tanh/osc/Message.h>
-#include <tanh/osc/Router.h>
-#include <tanh/osc/StateOscBridge.h>
-#include <tanh/osc/Udp.h>
+#include <tanh/net/Endpoint.h>
+#include <tanh/net/Udp.h>
+#include <tanh/net/osc/Message.h>
+#include <tanh/net/osc/Router.h>
+#include <tanh/net/osc/StateOscBridge.h>
 #include <tanh/parameters/ParameterDefinitions.h>
 #include <tanh/state/Parameter.h>
 #include <tanh/state/State.h>
@@ -23,7 +23,7 @@
 #include <utility>
 #include <vector>
 
-namespace thl::inline THL_ABI_NAMESPACE::osc {
+namespace thl::inline THL_ABI_NAMESPACE::net::osc {
 
 namespace {
 
@@ -299,4 +299,4 @@ void StateOscBridge::send_error(const Endpoint& to,
     if (const auto packet = builder.finish()) { m_sender.send(to, *packet); }
 }
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::osc
+}  // namespace thl::inline THL_ABI_NAMESPACE::net::osc

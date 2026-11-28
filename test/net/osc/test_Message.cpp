@@ -3,7 +3,7 @@
 // an exact-size copy, so a read past the end is caught) and bundles.
 
 #include <gtest/gtest.h>
-#include <tanh/osc/Message.h>
+#include <tanh/net/osc/Message.h>
 
 #include <array>
 #include <cstddef>
@@ -17,7 +17,7 @@
 #include <string_view>
 #include <vector>
 
-using namespace thl::osc;
+using namespace thl::net::osc;
 
 namespace {
 
