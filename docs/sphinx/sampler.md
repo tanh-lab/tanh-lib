@@ -14,6 +14,7 @@ and writes planar audio.
 | `LoopCrossfade.h` | Quarter-sine fade table and the loop-fade plan |
 | `SamplePlayer.h` | The player / looper built from the above |
 | `VarispeedFollower.h` | A position that follows a target position or a target speed, one frame at a time |
+| `VarispeedSettings.h` | The head's and writer's settings and the limits `prepare()` accepts |
 | `VarispeedHead.h` | A band-limited play head at any speed, through zero and backwards, over circular sources |
 
 ## Using the player
@@ -129,7 +130,13 @@ head from speed 1 to |speed| < 0.05 in 96 ms at 8 Hz (113 ms from speed 2,
 129 ms from speed 4). A target sent every 4 ms as a staircase leaves a speed
 ripple of 0.34 % at 250 Hz around speed 1. In Speed mode the head follows a
 target speed through a one-pole smoother (`speed_smoothing_ms`, default 20;
-0 = none). |speed| never exceeds `m_max_speed`.
+0 = none). |speed| never exceeds `m_max_speed`. A head that comes to rest stops
+exactly: once |speed| < 1e-9 within 1e-6 frames of the target it lands on the
+target with speed 0 (in Speed mode the speed lands on the target speed), so the
+speed, and a level taken from it, never decays into subnormal numbers.
+Non-finite targets and settings are ignored; positions are clamped to
+±2^52 frames, and the fractional resolution is the double's spacing at the
+position (2^-12 frames after 265 days at 48 kHz).
 
 Switching modes keeps position and speed. Entering Speed mode keeps the
 current speed as the target; entering Position mode aims at
@@ -139,16 +146,31 @@ whose position source (a crank counter) ran on in Speed mode rebases it on
 `position()` before switching back.
 
 **Interpolation.** Every frame is a windowed sinc (Kaiser, beta 8, about
-80 dB stopband) of `2 m_zero_crossings` taps at |speed| <= 1. Faster, the
-cutoff falls to `1 / |speed|` of Nyquist and the kernel stretches to
-`2 m_zero_crossings |speed|` taps (64 at speed 4 with the default 8 zero
-crossings), frame by frame with the speed. A 9 kHz sine played at speed 4 at
-48 kHz, which folds entirely, comes out about 82 dB below what a linear
-interpolator produces. The prototype is tabulated at 512 phases per zero
-crossing and linearly interpolated; the weights are normalised so DC passes at
-unity at any cutoff. At speed 1 from a whole frame the head reproduces the
-source exactly. `detail::SincKernel` holds the table and is shared with the
+80 dB stopband) of `2 m_zero_crossings` taps at |speed| <= 1, with the cutoff
+on the source's Nyquist frequency. The kernel's transition band spans about
+±0.32 of the cutoff around its −6 dB point, so above speed 1 a cutoff on the
+folding frequency `1 / |speed|` would let content just above it fold back at
+−40 dB. The cutoff therefore drops to `0.85 / |speed|` of Nyquist, the margin
+ramping in linearly between speed 1 and 1.25 so speed 1 stays exact and the
+response continuous (`detail::SincKernel::stretch_for_speed()`); the kernel
+stretches to `2 m_zero_crossings |speed| / 0.85` taps (76 at speed 4 with the
+default 8 zero crossings), frame by frame with the speed. From speed 1.25 on,
+whatever would fold to below 20 kHz (at 48 kHz) is in the stopband: a 9 kHz
+sine at speed 4, which folds entirely, comes out 104 dB below what a linear
+interpolator produces, and a sine at 1.25 times the folding frequency (landing
+at 18 kHz) 80 to 85 dB below at speeds 1.5, 2 and 4. The price is a passband
+that ends at about 0.68 of the output's Nyquist frequency when the head runs
+faster than 1.25.
+
+The prototype is tabulated at 512 phases per zero crossing and linearly
+interpolated; the weights are normalised so DC passes at unity at any cutoff.
+At speed 1 from a whole frame the head reproduces the source exactly.
+`detail::SincKernel` holds the table and the margin and is shared with the
 varispeed writer.
+
+Remaining limit: up to speed 1 the cutoff sits on the source's Nyquist
+frequency, so at fractional positions images of source content above about
+0.7 of Nyquist (17 kHz at 48 kHz) are less than 60 dB down.
 
 **Sources.** `process()` reads channel 0 of every source at the one head
 position: position `p` reads source `s` at `p mod s.m_num_frames` (positive
@@ -162,11 +184,18 @@ view reads as silence.
 `min(|speed|, max_gain)`: a slower stylus moves the diaphragm less, and a still
 head is silent instead of holding a DC value.
 
-**Cost.** Per frame: `2 m_zero_crossings max(1, |speed|)` table reads for the
-weights, shared by all sources, and one dot product of that length per source.
+**Cost.** Per frame: `2 m_zero_crossings` table reads for the weights up to
+speed 1 and about `2 m_zero_crossings |speed| / 0.85` above, shared by all
+sources, and one dot product of that length per source. The worst case is at
+`m_max_speed`: 152 taps per source with the defaults (max speed 8, 8 zero
+crossings). `prepare()` throws `std::invalid_argument` for a sample rate below
+1 kHz, a max speed outside (0, 64] or zero crossings outside [1, 64]
+(`validate_varispeed_settings()` in `VarispeedSettings.h`, shared with the
+writer).
 
 ## Real-time safety
 
 `prepare()` allocates. `render()`, `process()`, the setters and the getters are
-allocation-free and lock-free (`VarispeedHead::process()` is `TANH_NONBLOCKING_FUNCTION`). The host keeps the buffers behind every `SampleView` alive while
-the audio thread may read them.
+allocation-free and lock-free (`VarispeedHead::process()` is
+`TANH_NONBLOCKING_FUNCTION`). The host keeps the buffers behind every
+`SampleView` alive while the audio thread may read them.
