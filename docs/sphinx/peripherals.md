@@ -58,6 +58,12 @@ not made up by ticks in a burst: the deadlines it missed are skipped and counted
 signal handler; `run()` returns after the current tick, or within 10 ms when it is between
 ticks.
 
+The loop is as precise as the platform's sleep: well under a millisecond on Linux and macOS.
+Windows sleeps in steps of its 15.6 ms default timer, which would turn a 4 ms loop into a
+64 Hz one with three overruns per tick, so there `run()` waits on a high-resolution waitable
+timer (Windows 10 1803 and later, about 0.5 ms). That timer leaves the system-wide timer
+resolution alone, unlike `timeBeginPeriod()`; older Windows falls back to the default timer.
+
 ## Switches
 
 ```cpp
