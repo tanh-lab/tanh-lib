@@ -57,7 +57,7 @@ option(TANH_BUILD_NET "Build Net component (UDP, OSC 1.0, HTTPS asset delivery)"
 # The parts of Net; both on, so a build with Net has all of it. The UDP transport and Sha256
 # need neither and are always built (UDP not for Emscripten). TANH_NET_HTTP alone finds
 # libcurl (Linux) or links the platform HTTP library.
-option(TANH_NET_HTTP "Net: HTTPS asset delivery (HttpClient, AssetStore)" ON)
+option(TANH_NET_HTTP "Net: HTTPS asset delivery (http::Client, http::AssetStore)" ON)
 option(TANH_NET_OSC "Net: OSC 1.0 codec, Router and StateOscBridge (with State)" ON)
 # Ableton Link (tanh::Link): the C++ Link SDK on macOS/Linux/Windows, LinkKit on
 # iOS, both fetched at configure time. Off by default because of the licence:
@@ -676,8 +676,8 @@ if(TANH_BUILD_NET)
 
     if(TANH_NET_HTTP)
         target_sources(${PROJECT_NAME}_net PRIVATE
-            src/net/AssetStore.cpp
-            src/net/HttpClient.cpp
+            src/net/http/AssetStore.cpp
+            src/net/http/Client.cpp
         )
 
         # HTTPS comes from the platform, never from a vendored TLS stack: validation
@@ -687,12 +687,12 @@ if(TANH_BUILD_NET)
         # has its own API, which is the opposite of the intent.
         if(NOT TANH_NET_FORCE_CURL AND (TANH_OPERATING_SYSTEM STREQUAL "macOS"
                                         OR TANH_OPERATING_SYSTEM STREQUAL "iOS"))
-            target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_apple.mm)
+            target_sources(${PROJECT_NAME}_net PRIVATE src/net/http/Client_apple.mm)
             # ARC for this file only. Without it the backend is manual reference
             # counting and leaks the delegate, the operation queue and the semaphore
             # on every request — seven of each for one pack install. The rest of the
             # library has no Objective-C that allocates, so this stays local.
-            set_source_files_properties(src/net/HttpClient_apple.mm
+            set_source_files_properties(src/net/http/Client_apple.mm
                 PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
             target_link_libraries(${PROJECT_NAME}_net PRIVATE "-framework Foundation" "-lobjc")
 
@@ -704,7 +704,7 @@ if(TANH_BUILD_NET)
             # legs run here, and without a real backend every transport and store
             # test skips, so ASan/TSan/LSan/RTSan never see this component.
             find_package(CURL REQUIRED)
-            target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_curl.cpp)
+            target_sources(${PROJECT_NAME}_net PRIVATE src/net/http/Client_curl.cpp)
             target_link_libraries(${PROJECT_NAME}_net PRIVATE CURL::libcurl)
 
         elseif(TANH_OPERATING_SYSTEM STREQUAL "Windows")
@@ -712,21 +712,21 @@ if(TANH_BUILD_NET)
             # certificate store, no vendored TLS. Deliberately not libcurl — on
             # Windows curl is not a system library, so it would arrive with its own
             # TLS stack and a CA bundle to maintain.
-            target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_windows.cpp)
+            target_sources(${PROJECT_NAME}_net PRIVATE src/net/http/Client_windows.cpp)
             target_link_libraries(${PROJECT_NAME}_net PRIVATE winhttp)
 
         elseif(TANH_OPERATING_SYSTEM STREQUAL "Android")
             # The NDK ships no HTTP client and no libcurl, so the backend goes
             # through java.net.HttpURLConnection over JNI. That needs the process's
-            # JavaVM: thl::net::set_android_java_vm() must be called during startup,
+            # JavaVM: thl::net::http::set_android_java_vm() must be called during startup,
             # and until it is, supported() is false and requests report Unsupported.
-            target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_android.cpp)
+            target_sources(${PROJECT_NAME}_net PRIVATE src/net/http/Client_android.cpp)
 
         else()
             # Anything else (wasm, unknown): the component still builds and every
-            # request reports HttpStatus::Unsupported, which HttpClient::supported()
+            # request reports http::Status::Unsupported, which http::Client::supported()
             # lets a caller check once rather than discover per transfer.
-            target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_unsupported.cpp)
+            target_sources(${PROJECT_NAME}_net PRIVATE src/net/http/Client_unsupported.cpp)
         endif()
 
         target_compile_definitions(${PROJECT_NAME}_net PUBLIC -DTANH_NET_HTTP_ENABLED)

@@ -445,6 +445,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **Breaking:** Net's HTTP part moves into its own namespace, `thl::net::http`, with headers
+  under `tanh/net/http/` and no forwarding headers (general networking, UDP and `Sha256`,
+  stays in `thl::net`; OSC is `thl::net::osc`). `HttpClient`, `HttpResult`, `HttpStatus`,
+  `HttpProgress`, `HttpProgressFn` (`tanh/net/HttpClient.h`) are `http::Client`,
+  `http::Result`, `http::Status`, `http::Progress`, `http::ProgressFn`
+  (`tanh/net/http/Client.h`); `AssetStore`, `AssetDescriptor`, `AssetFile`, `AssetProgress`,
+  `AssetProgressFn`, `InstallResult`, `InstallStatus` (`tanh/net/AssetStore.h`) keep their
+  names in `thl::net::http` (`tanh/net/http/AssetStore.h`); `set_android_java_vm()`
+  (`tanh/net/AndroidHttp.h`) is `http::set_android_java_vm()` (`tanh/net/http/Android.h`).
+  `tanh/net/http.h` includes all three. Members and enumerators are unchanged.
 - `AudioFileSink::process()` no longer writes to the file: it copies the block into a buffer
   and a thread of the sink writes it, so the sink is real-time safe. The file is written
   under a temporary name and appears at its path when `close_file()` has finished it

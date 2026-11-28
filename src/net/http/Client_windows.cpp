@@ -1,9 +1,9 @@
 #if defined(THL_PLATFORM_WINDOWS)
 
 #include <tanh/core/AbiNamespace.h>
-#include <tanh/net/HttpClient.h>
+#include <tanh/net/http/Client.h>
 
-#include "HttpBackend.h"
+#include "Backend.h"
 
 // clang-format off
 #include <windows.h>
@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-namespace thl::inline THL_ABI_NAMESPACE::net::detail {
+namespace thl::inline THL_ABI_NAMESPACE::net::http::detail {
 namespace {
 
 constexpr std::size_t k_read_chunk = std::size_t{64} * 1024;
@@ -57,12 +57,12 @@ std::string last_error_message(const char* what) {
 
 }  // namespace
 
-HttpResult perform(const Request& request) {
-    HttpResult result;
+Result perform(const Request& request) {
+    Result result;
 
     const std::wstring url = widen(request.m_url);
     if (url.empty()) {
-        result.m_status = HttpStatus::NetworkError;
+        result.m_status = Status::NetworkError;
         result.m_message = "URL is not valid UTF-8.";
         return result;
     }
@@ -79,7 +79,7 @@ HttpResult perform(const Request& request) {
     components.dwUrlPathLength = static_cast<DWORD>(path.size());
 
     if (!WinHttpCrackUrl(url.c_str(), 0, 0, &components)) {
-        result.m_status = HttpStatus::NetworkError;
+        result.m_status = Status::NetworkError;
         result.m_message = last_error_message("WinHttpCrackUrl");
         return result;
     }
@@ -97,7 +97,7 @@ HttpResult perform(const Request& request) {
                                      WINHTTP_NO_PROXY_BYPASS,
                                      0));
     if (!session) {
-        result.m_status = HttpStatus::NetworkError;
+        result.m_status = Status::NetworkError;
         result.m_message = last_error_message("WinHttpOpen");
         return result;
     }
@@ -112,7 +112,7 @@ HttpResult perform(const Request& request) {
 
     const Handle connection(WinHttpConnect(session.m_value, host.c_str(), components.nPort, 0));
     if (!connection) {
-        result.m_status = HttpStatus::NetworkError;
+        result.m_status = Status::NetworkError;
         result.m_message = last_error_message("WinHttpConnect");
         return result;
     }
@@ -125,7 +125,7 @@ HttpResult perform(const Request& request) {
                                                  WINHTTP_DEFAULT_ACCEPT_TYPES,
                                                  secure ? WINHTTP_FLAG_SECURE : 0));
     if (!http_request) {
-        result.m_status = HttpStatus::NetworkError;
+        result.m_status = Status::NetworkError;
         result.m_message = last_error_message("WinHttpOpenRequest");
         return result;
     }
@@ -149,7 +149,7 @@ HttpResult perform(const Request& request) {
                             0,
                             0) ||
         !WinHttpReceiveResponse(http_request.m_value, nullptr)) {
-        result.m_status = HttpStatus::NetworkError;
+        result.m_status = Status::NetworkError;
         result.m_message = last_error_message("WinHttpSendRequest/ReceiveResponse");
         return result;
     }
@@ -165,7 +165,7 @@ HttpResult perform(const Request& request) {
     result.m_http_code = static_cast<int>(status_code);
 
     if (status_code < 200 || status_code >= 300) {
-        result.m_status = HttpStatus::HttpError;
+        result.m_status = Status::HttpError;
         result.m_message = "Server returned HTTP " + std::to_string(status_code);
         return result;
     }
@@ -195,7 +195,7 @@ HttpResult perform(const Request& request) {
                   resume_from > 0 ? (std::ios::binary | std::ios::app)
                                   : (std::ios::binary | std::ios::trunc));
         if (!file.is_open()) {
-            result.m_status = HttpStatus::FileError;
+            result.m_status = Status::FileError;
             result.m_message = "Could not open the destination for writing.";
             return result;
         }
@@ -207,7 +207,7 @@ HttpResult perform(const Request& request) {
     while (true) {
         if (request.m_cancelled != nullptr &&
             request.m_cancelled->load(std::memory_order_relaxed)) {
-            result.m_status = HttpStatus::Cancelled;
+            result.m_status = Status::Cancelled;
             result.m_message = "Cancelled.";
             result.m_bytes_written = received;
             return result;
@@ -215,7 +215,7 @@ HttpResult perform(const Request& request) {
 
         DWORD available = 0;
         if (!WinHttpQueryDataAvailable(http_request.m_value, &available)) {
-            result.m_status = HttpStatus::NetworkError;
+            result.m_status = Status::NetworkError;
             result.m_message = last_error_message("WinHttpQueryDataAvailable");
             result.m_bytes_written = received;
             return result;
@@ -225,7 +225,7 @@ HttpResult perform(const Request& request) {
         const DWORD want = static_cast<DWORD>(std::min<std::size_t>(available, buffer.size()));
         DWORD read = 0;
         if (!WinHttpReadData(http_request.m_value, buffer.data(), want, &read)) {
-            result.m_status = HttpStatus::NetworkError;
+            result.m_status = Status::NetworkError;
             result.m_message = last_error_message("WinHttpReadData");
             result.m_bytes_written = received;
             return result;
@@ -235,7 +235,7 @@ HttpResult perform(const Request& request) {
         if (to_file) {
             file.write(buffer.data(), static_cast<std::streamsize>(read));
             if (!file) {
-                result.m_status = HttpStatus::FileError;
+                result.m_status = Status::FileError;
                 result.m_message = "Could not write the received data.";
                 result.m_bytes_written = received;
                 return result;
@@ -243,7 +243,7 @@ HttpResult perform(const Request& request) {
         } else if (request.m_body != nullptr) {
             if (request.m_max_body_bytes > 0 &&
                 request.m_body->size() + read > request.m_max_body_bytes) {
-                result.m_status = HttpStatus::HttpError;
+                result.m_status = Status::HttpError;
                 result.m_message = "Response body exceeded the caller's limit.";
                 result.m_bytes_written = received;
                 return result;
@@ -254,11 +254,11 @@ HttpResult perform(const Request& request) {
         received += read;
 
         if (request.m_on_progress != nullptr && *request.m_on_progress) {
-            HttpProgress progress;
+            Progress progress;
             progress.m_downloaded = resume_from + received;
             progress.m_total = declared > 0 ? resume_from + declared : 0;
             if (!(*request.m_on_progress)(progress)) {
-                result.m_status = HttpStatus::Cancelled;
+                result.m_status = Status::Cancelled;
                 result.m_message = "Cancelled.";
                 result.m_bytes_written = received;
                 return result;
@@ -271,7 +271,7 @@ HttpResult perform(const Request& request) {
         const bool bad = file.bad();
         file.close();
         if (bad) {
-            result.m_status = HttpStatus::FileError;
+            result.m_status = Status::FileError;
             result.m_message = "Could not write the received data.";
             result.m_bytes_written = received;
             return result;
@@ -279,7 +279,7 @@ HttpResult perform(const Request& request) {
     }
 
     result.m_bytes_written = received;
-    result.m_status = HttpStatus::Ok;
+    result.m_status = Status::Ok;
     return result;
 }
 
@@ -287,6 +287,6 @@ bool backend_supported() {
     return true;
 }
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::net::detail
+}  // namespace thl::inline THL_ABI_NAMESPACE::net::http::detail
 
 #endif  // THL_PLATFORM_WINDOWS

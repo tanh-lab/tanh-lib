@@ -61,8 +61,8 @@ MARKDOWN_SUPPORT       = YES
 BUILTIN_STL_SUPPORT    = YES
 # File (and therefore URL) naming must not depend on the host filesystem.
 # Doxygen defaults CASE_SENSE_NAMES to the filesystem: a Linux build emits
-# classthl_1_1net_1_1HttpClient.html, a macOS one
-# classthl_1_1net_1_1_http_client.html. Pin it so a local build and the
+# classthl_1_1net_1_1http_1_1AssetStore.html, a macOS one
+# classthl_1_1net_1_1http_1_1_asset_store.html. Pin it so a local build and the
 # published site address every page identically.
 CASE_SENSE_NAMES       = NO
 SHOW_HEADERFILE        = YES

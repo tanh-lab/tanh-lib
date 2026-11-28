@@ -21,8 +21,8 @@ if(TANH_NET_HTTP)
 	# files are the only part of the suite Windows does not get.
 	if(NOT WIN32)
 		target_sources(${PROJECT_NAME} PRIVATE
-			test_HttpClient.cpp
-			test_AssetStore.cpp
+			http/test_Client.cpp
+			http/test_AssetStore.cpp
 		)
 	endif()
 endif()

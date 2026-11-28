@@ -1,6 +1,6 @@
 #include <tanh/core/AbiNamespace.h>
-#include <tanh/net/AndroidHttp.h>
-#include <tanh/net/HttpClient.h>
+#include <tanh/net/http/Android.h>
+#include <tanh/net/http/Client.h>
 
 #include <atomic>
 #include <cstddef>
@@ -9,11 +9,11 @@
 #include <string>
 #include <system_error>
 
-#include "HttpBackend.h"
+#include "Backend.h"
 
 namespace fs = std::filesystem;
 
-namespace thl::inline THL_ABI_NAMESPACE::net {
+namespace thl::inline THL_ABI_NAMESPACE::net::http {
 
 #if !defined(THL_PLATFORM_ANDROID)
 // Android defines the real one in HttpClient_android.cpp. Everywhere else this
@@ -21,33 +21,33 @@ namespace thl::inline THL_ABI_NAMESPACE::net {
 void set_android_java_vm(void* /*java_vm*/) {}
 #endif
 
-struct HttpClient::Backend {};
+struct Client::Backend {};
 
-HttpClient::HttpClient() : HttpClient(Options{}) {}
+Client::Client() : Client(Options{}) {}
 
-HttpClient::HttpClient(Options options) : m_options(options) {}
+Client::Client(Options options) : m_options(options) {}
 
-HttpClient::~HttpClient() = default;
+Client::~Client() = default;
 
-void HttpClient::cancel() {
+void Client::cancel() {
     m_cancelled.store(true, std::memory_order_relaxed);
 }
 
-void HttpClient::reset() {
+void Client::reset() {
     m_cancelled.store(false, std::memory_order_relaxed);
 }
 
-bool HttpClient::supported() {
+bool Client::supported() {
     return detail::backend_supported();
 }
 
-HttpResult HttpClient::get_to_file(const std::string& url,
-                                   const fs::path& destination,
-                                   const HttpProgressFn& on_progress) {
-    HttpResult result;
+Result Client::get_to_file(const std::string& url,
+                           const fs::path& destination,
+                           const ProgressFn& on_progress) {
+    Result result;
 
     if (!url.starts_with("https://") && !url.starts_with("http://")) {
-        result.m_status = HttpStatus::NetworkError;
+        result.m_status = Status::NetworkError;
         result.m_message = "Only http and https URLs are accepted.";
         return result;
     }
@@ -55,7 +55,7 @@ HttpResult HttpClient::get_to_file(const std::string& url,
     std::error_code error;
     fs::create_directories(destination.parent_path(), error);
     if (error) {
-        result.m_status = HttpStatus::FileError;
+        result.m_status = Status::FileError;
         result.m_message = error.message();
         return result;
     }
@@ -79,14 +79,12 @@ HttpResult HttpClient::get_to_file(const std::string& url,
     return detail::perform(request);
 }
 
-HttpResult HttpClient::get_to_string(const std::string& url,
-                                     std::string& out_body,
-                                     std::size_t max_bytes) {
+Result Client::get_to_string(const std::string& url, std::string& out_body, std::size_t max_bytes) {
     out_body.clear();
 
-    HttpResult result;
+    Result result;
     if (!url.starts_with("https://") && !url.starts_with("http://")) {
-        result.m_status = HttpStatus::NetworkError;
+        result.m_status = Status::NetworkError;
         result.m_message = "Only http and https URLs are accepted.";
         return result;
     }
@@ -101,4 +99,4 @@ HttpResult HttpClient::get_to_string(const std::string& url,
     return detail::perform(request);
 }
 
-}  // namespace thl::inline THL_ABI_NAMESPACE::net
+}  // namespace thl::inline THL_ABI_NAMESPACE::net::http
