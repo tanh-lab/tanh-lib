@@ -31,7 +31,9 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::sampler {
  * Faster, the cutoff drops below the folding frequency `1 / |speed|`: to
  * `0.85 / |speed|` of Nyquist from speed 1.25 on, ramping in linearly from
  * speed 1 (see detail::SincKernel::stretch_for_speed()), and the kernel
- * stretches to match, so speeding up does not alias into the audible band.
+ * stretches to match, so speeding up does not alias into the audible band
+ * (with 8 or more zero crossings; fewer widen the kernel's transition band,
+ * see detail::SincKernel).
  * The cutoff follows the speed frame by frame; DC passes at unity at any
  * cutoff. At speed 1 from a whole frame the head reproduces the source
  * exactly. Limit: up to speed 1 the cutoff sits on the source's Nyquist

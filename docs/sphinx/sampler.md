@@ -147,20 +147,28 @@ whose position source (a crank counter) ran on in Speed mode rebases it on
 
 **Interpolation.** Every frame is a windowed sinc (Kaiser, beta 8, about
 80 dB stopband) of `2 m_zero_crossings` taps at |speed| <= 1, with the cutoff
-on the source's Nyquist frequency. The kernel's transition band spans about
-±0.32 of the cutoff around its −6 dB point, so above speed 1 a cutoff on the
+on the source's Nyquist frequency. With the default 8 zero crossings the
+kernel's transition band spans about ±0.32 of the cutoff around its −6 dB
+point, so above speed 1 a cutoff on the
 folding frequency `1 / |speed|` would let content just above it fold back at
 −40 dB. The cutoff therefore drops to `0.85 / |speed|` of Nyquist, the margin
 ramping in linearly between speed 1 and 1.25 so speed 1 stays exact and the
 response continuous (`detail::SincKernel::stretch_for_speed()`); the kernel
 stretches to `2 m_zero_crossings |speed| / 0.85` taps (76 at speed 4 with the
-default 8 zero crossings), frame by frame with the speed. From speed 1.25 on,
-whatever would fold to below 20 kHz (at 48 kHz) is in the stopband: a 9 kHz
+default 8 zero crossings), frame by frame with the speed. With 8 zero
+crossings, from speed 1.25 on, whatever would fold to below 20 kHz (at 48 kHz)
+is in the stopband: a 9 kHz
 sine at speed 4, which folds entirely, comes out 104 dB below what a linear
 interpolator produces, and a sine at 1.25 times the folding frequency (landing
 at 18 kHz) 80 to 85 dB below at speeds 1.5, 2 and 4. The price is a passband
 that ends at about 0.68 of the output's Nyquist frequency when the head runs
 faster than 1.25.
+
+The transition band's width scales with `1 / m_zero_crossings`; the margin
+does not. With 4 zero crossings a sine at 1.5 times the folding frequency
+(9 kHz at speed 4) is still 85 dB down, but one at 1.25 times (landing at
+18 kHz) only 38 dB; only what would fold below about 15 kHz is 60 dB down.
+With 16 the margin is generous.
 
 The prototype is tabulated at 512 phases per zero crossing and linearly
 interpolated; the weights are normalised so DC passes at unity at any cutoff.
@@ -191,7 +199,8 @@ sources, and one dot product of that length per source. The worst case is at
 crossings). `prepare()` throws `std::invalid_argument` for a sample rate below
 1 kHz, a max speed outside (0, 64] or zero crossings outside [1, 64]
 (`validate_varispeed_settings()` in `VarispeedSettings.h`, shared with the
-writer).
+writer); `VarispeedFollower::prepare()` checks the sample rate and the max
+speed the same way.
 
 ## Real-time safety
 
