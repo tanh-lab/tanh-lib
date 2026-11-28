@@ -35,6 +35,7 @@
 #include <tanh/midi/Midi1Converter.h>
 #endif
 #ifdef TANH_PERIPHERALS_ENABLED
+#include <tanh/peripherals/AngleTracker.h>
 #include <tanh/peripherals/As5600.h>
 #endif
 
@@ -107,6 +108,8 @@ extern "C" TANH_EXPORTS_MODULE_API std::size_t tanh_exports_entry() {
 #endif
 #ifdef TANH_PERIPHERALS_ENABLED
     if (references[0] == nullptr) {
+        thl::peripherals::AngleTracker tracker;
+        tracker.update(0, 0.0);
         thl::peripherals::As5600 sensor("/dev/i2c-1");
         (void)sensor.read_raw_angle();
     }

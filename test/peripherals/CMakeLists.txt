@@ -4,6 +4,7 @@ project (${PROJECT_NAME} VERSION ${PROJECT_VERSION})
 add_executable(${PROJECT_NAME})
 
 target_sources(${PROJECT_NAME} PRIVATE
+	test_AngleTracker.cpp
 	test_Hardware.cpp
 )
 

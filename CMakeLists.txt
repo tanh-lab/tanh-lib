@@ -659,6 +659,7 @@ if(TANH_BUILD_PERIPHERALS)
     # One source set for every platform: the GPIO and I2C classes use the Linux character
     # devices under THL_PLATFORM_LINUX and throw elsewhere, so nothing links a system library.
     add_library(${PROJECT_NAME}_peripherals
+        src/peripherals/AngleTracker.cpp
         src/peripherals/As5600.cpp
         src/peripherals/GpioInput.cpp
         src/peripherals/I2cDevice.cpp
