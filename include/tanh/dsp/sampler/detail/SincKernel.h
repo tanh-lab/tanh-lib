@@ -25,8 +25,13 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::sampler::detail {
  * passes at unity at any cutoff and any fraction. At stretch 1 and fraction
  * 0 the weights are exactly one tap of 1 (a read on a frame returns it).
  *
- * Shared by VarispeedHead (cutoff `min(1, 1 / |speed|)`) and
- * VarispeedWriter; not API.
+ * The transition band spans about +-0.32 of the cutoff around its -6 dB
+ * point (1.3 x the cutoff is 63 dB down, 1.35 x is 80 dB down).
+ * stretch_for_speed() therefore puts the cutoff of a decimating read below
+ * the folding frequency, so what folds into the audible band is in the
+ * stopband.
+ *
+ * Shared by VarispeedHead and VarispeedWriter; not API.
  *
  * @par Real-Time Safety
  * prepare() allocates; compute() and the getters are real-time safe.
@@ -41,6 +46,28 @@ public:
     static constexpr size_t k_max_zero_crossings = 64;
     /// Largest stretch prepare() sizes for.
     static constexpr double k_max_stretch = 128.0;
+    /// Cutoff of a fast read as a fraction of its folding frequency.
+    static constexpr double k_cutoff_margin = 0.85;
+    /// Ratio at which the margin is fully in: it ramps in from ratio 1.
+    static constexpr double k_margin_ramp_end = 1.25;
+
+    /**
+     * @brief The stretch for a read that advances `ratio` source frames per
+     * output frame (|speed| for a play head).
+     *
+     * 1 up to ratio 1 (the full band, exact at ratio 1). Above, the cutoff is
+     * `k_cutoff_margin / ratio` of the Nyquist frequency, the margin ramping
+     * in linearly between ratio 1 and k_margin_ramp_end so the stretch is
+     * continuous: from ratio 1.25 on, anything that would fold to below
+     * 0.83 x the output's Nyquist frequency (20 kHz at 48 kHz) is at least
+     * 80 dB down.
+     */
+    [[nodiscard]] static double stretch_for_speed(double ratio) noexcept TANH_NONBLOCKING_FUNCTION {
+        double const r = std::abs(ratio);
+        if (!(r > 1.0)) { return 1.0; }  // also NaN
+        double const ramp = std::min(1.0, (r - 1.0) / (k_margin_ramp_end - 1.0));
+        return r / (1.0 - (1.0 - k_cutoff_margin) * ramp);
+    }
 
     /// Which frames a set of weights covers: frames `floor(position) + m_first`
     /// up to `floor(position) + m_first + m_count - 1`.

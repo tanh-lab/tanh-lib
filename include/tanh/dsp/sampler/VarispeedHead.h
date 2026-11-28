@@ -26,11 +26,17 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::sampler {
  *
  * @par Interpolation
  * Every frame is read with a windowed sinc (Kaiser) of `2 * m_zero_crossings`
- * taps at |speed| <= 1. Faster, the cutoff drops to `1 / |speed|` of the
- * Nyquist frequency and the kernel stretches to `2 * m_zero_crossings *
- * |speed|` taps, so speeding up does not alias. The cutoff follows the speed
- * frame by frame; DC passes at unity at any cutoff. At speed 1 from a whole
- * frame the head reproduces the source exactly.
+ * taps at |speed| <= 1, with the cutoff at the source's Nyquist frequency.
+ * Faster, the cutoff drops below the folding frequency `1 / |speed|`: to
+ * `0.85 / |speed|` of Nyquist from speed 1.25 on, ramping in linearly from
+ * speed 1 (see detail::SincKernel::stretch_for_speed()), and the kernel
+ * stretches to match, so speeding up does not alias into the audible band.
+ * The cutoff follows the speed frame by frame; DC passes at unity at any
+ * cutoff. At speed 1 from a whole frame the head reproduces the source
+ * exactly. Limit: up to speed 1 the cutoff sits on the source's Nyquist
+ * frequency and the transition band spans about +-0.32 of it, so images of
+ * source content above about 0.7 x Nyquist (17 kHz at 48 kHz) are less than
+ * 60 dB down.
  *
  * @par Position range
  * Positions are doubles: targets and reset positions are clamped to
