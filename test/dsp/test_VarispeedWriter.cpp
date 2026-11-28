@@ -107,7 +107,7 @@ std::vector<float> read_at_constant_speed(const std::vector<float>& tape,
 TEST(VarispeedWriter, SpeedOneCopiesTheInputDelayedByTheLatency) {
     auto writer = constant_speed_writer(1.0);
     const size_t latency = writer.latency();
-    EXPECT_EQ(latency, 64u);  // ceil(8 zero crossings * max speed 8)
+    EXPECT_EQ(latency, 76u);  // ceil(8 zero crossings * stretch 8 / 0.85)
 
     const auto input = noise(4096);
     std::vector<float> tape(8192, 0.0f);
@@ -120,12 +120,18 @@ TEST(VarispeedWriter, SpeedOneCopiesTheInputDelayedByTheLatency) {
     for (size_t k = input.size(); k < tape.size(); ++k) { ASSERT_EQ(tape[k], 0.0f) << k; }
 }
 
+// ceil(m_zero_crossings * SincKernel::stretch_for_speed(m_max_speed)): the stretch is the max
+// speed over the cutoff margin 0.85 from speed 1.25 on, ramped in from speed 1.
 TEST(VarispeedWriter, LatencyIsTheKernelsWidestHalfLength) {
     VarispeedWriter writer;
     writer.prepare(k_sample_rate, {.m_max_speed = 4.0, .m_zero_crossings = 8});
-    EXPECT_EQ(writer.latency(), 32u);
+    EXPECT_EQ(writer.latency(), 38u);  // ceil(37.6)
     writer.prepare(k_sample_rate, {.m_max_speed = 2.5, .m_zero_crossings = 5});
-    EXPECT_EQ(writer.latency(), 13u);  // ceil(12.5)
+    EXPECT_EQ(writer.latency(), 15u);  // ceil(14.7)
+    writer.prepare(k_sample_rate, {.m_max_speed = 1.1, .m_zero_crossings = 8});
+    EXPECT_EQ(writer.latency(), 10u);  // ceil(8 * 1.1 / 0.94) = ceil(9.4)
+    writer.prepare(k_sample_rate, {.m_max_speed = 1.0, .m_zero_crossings = 8});
+    EXPECT_EQ(writer.latency(), 8u);  // no stretch
 }
 
 TEST(VarispeedWriter, HalfSpeedPlaysAnOctaveHigherAndTwiceAsFast) {
@@ -142,11 +148,12 @@ TEST(VarispeedWriter, HalfSpeedPlaysAnOctaveHigherAndTwiceAsFast) {
 }
 
 TEST(VarispeedWriter, HalfSpeedFiltersWhatWouldAlias) {
-    // At speed 0.5 a sine at f lands on the tape at 2 f; above half Nyquist that folds back
-    // (18 kHz -> 36 kHz -> 12 kHz at full level) unless the writer low-passes it first. At
-    // this cutoff the kernel's transition band spans about 0.34 to 0.66 of Nyquist (8 to
-    // 16 kHz), so the sines start above it.
-    for (const double frequency : {16800.0, 18000.0, 20000.0, 22000.0}) {
+    // At speed 0.5 a sine at f lands on the tape at 2 f; above half Nyquist that folds back to
+    // 48 kHz - 2 f (18 kHz -> 12 kHz at full level) unless the writer low-passes it first. The
+    // cutoff sits at 0.85 of the folding frequency, so everything that would fold below
+    // 0.83 of the tape's Nyquist frequency (20 kHz, from an input of 14 kHz up) is in the
+    // kernel's stopband. Between 12 and 14 kHz, folding to 20 to 24 kHz, it is only partly.
+    for (const double frequency : {14000.0, 15000.0, 16000.0, 18000.0, 20000.0, 22000.0}) {
         auto writer = constant_speed_writer(0.5);
         const auto input = sine(frequency, 48000);
         std::vector<float> tape(24000, 0.0f);
@@ -155,7 +162,7 @@ TEST(VarispeedWriter, HalfSpeedFiltersWhatWouldAlias) {
         const auto out = read_at_constant_speed(tape, 1.0, end);
         const auto window = std::span<const float>(out).subspan(4800, 9600);
         const double level = 20.0 * std::log10(rms(window) / rms(input));
-        EXPECT_LT(level, -60.0) << frequency << " Hz";
+        EXPECT_LT(level, -80.0) << frequency << " Hz";
     }
 }
 

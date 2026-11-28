@@ -1,6 +1,7 @@
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/dsp/sampler/VarispeedSettings.h>
 #include <tanh/dsp/sampler/VarispeedWriter.h>
+#include <tanh/dsp/sampler/detail/SincKernel.h>
 #include <tanh/utils/RealtimeSanitizer.h>
 
 #include <algorithm>
@@ -15,14 +16,15 @@ void VarispeedWriter::prepare(double sample_rate, const VarispeedSettings& setti
     validate_varispeed_settings(sample_rate, settings);
     m_settings = settings;
 
-    // The cutoff min(1, |speed|) is a stretch of 1 / |speed|, held from |speed| = 1 / max_speed
-    // down: the kernel at its widest spans max_taps() input frames around the crossing.
-    m_kernel.prepare(m_settings.m_zero_crossings, m_settings.m_max_speed);
+    // Writing at |speed| < 1 compresses 1 / |speed| input frames into one tape frame: the
+    // head's stretch for that ratio, held from |speed| = 1 / max_speed down. The kernel at its
+    // widest spans max_taps() input frames around the crossing.
+    m_kernel.prepare(m_settings.m_zero_crossings,
+                     detail::SincKernel::stretch_for_speed(m_settings.m_max_speed));
     m_weights.assign(m_kernel.max_taps(), 0.0f);
     m_latency = m_kernel.max_taps() / 2;
 
-    // A crossing in the newest step reads up to latency() + half - 1 frames back, half <=
-    // latency().
+    // A crossing reads at most 2 latency() - 1 frames back from the newest input frame.
     m_history.assign(std::bit_ceil(2 * m_latency), 0.0f);
     m_history_mask = m_history.size() - 1;
 
@@ -81,7 +83,10 @@ size_t VarispeedWriter::process(std::span<const float> input,
         highest = std::min(highest, last_frame);
         if (lowest > highest) { continue; }
 
-        double const stretch = speed < 1.0 ? 1.0 / speed : 1.0;  // cutoff min(1, |speed|)
+        // Below speed 1 the cutoff sits under |speed| of Nyquist, the folding frequency of the
+        // compression, with the head's margin; above, the signal is only stretched.
+        double const stretch =
+            speed < 1.0 ? detail::SincKernel::stretch_for_speed(1.0 / speed) : 1.0;
         auto const k_lowest = static_cast<size_t>(lowest);
         auto const k_highest = static_cast<size_t>(highest);
         for (size_t k = k_lowest; k <= k_highest; ++k) {

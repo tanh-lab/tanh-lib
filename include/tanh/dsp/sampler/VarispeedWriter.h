@@ -33,18 +33,22 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::sampler {
  * Between two input frames the position moves on a straight line. Every time
  * it crosses a tape frame `k` (a turn exactly on `k` writes it once), the
  * writer stores the input signal at the moment of crossing, read from its own
- * short input history with the windowed sinc of VarispeedHead at a cutoff of
- * `min(1, |v|)` of the Nyquist frequency: slow cranking compresses the signal
- * onto fewer tape frames and is low-passed first, so it does not alias; fast
- * cranking stretches it. The kernel stretches as far as the head's
- * (`m_max_speed`), so below `|v| = 1 / m_max_speed` the cutoff stays at
- * `1 / m_max_speed`.
+ * short input history with the windowed sinc of VarispeedHead. Slow cranking
+ * compresses the signal onto fewer tape frames, folding at `|v|` of the
+ * Nyquist frequency, so it is low-passed first with the head's margin
+ * (detail::SincKernel::stretch_for_speed() of `1 / |v|`): the cutoff is
+ * `0.85 |v|` from `|v| = 0.8` down, ramped in from `|v| = 1`, and what would
+ * fold below 0.83 of the tape's Nyquist frequency is in the stopband. Fast
+ * cranking only stretches the signal (full band). The kernel stretches as far
+ * as the head's, so below `|v| = 1 / m_max_speed` the cutoff stays at
+ * `0.85 / m_max_speed`.
  *
  * @par Latency
  * The kernel reads the input around the moment of crossing, so the input is
  * delayed by the kernel's half length at its widest, latency() =
- * `ceil(m_zero_crossings * m_max_speed)` input frames: at speed 1 from a
- * whole frame, `tape[k] = input[k - latency()]` exactly. Written with a speed
+ * `ceil(m_zero_crossings * stretch_for_speed(m_max_speed))` input frames (76
+ * at the defaults, 38 at max speed 4): at speed 1 from a whole frame,
+ * `tape[k] = input[k - latency()]` exactly. Written with a speed
  * curve and read back by a VarispeedHead with the same curve, the input comes
  * back delayed by latency(). reset() clears the history, so the first
  * latency() frames after it write silence.
