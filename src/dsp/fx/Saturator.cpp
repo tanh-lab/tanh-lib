@@ -228,17 +228,25 @@ void SaturatorImpl::shape_block(float* samples,
                           TANH_NONBLOCKING_FUNCTION { return static_cast<float>(n + 1) * step; };
 
     if (adaa_from == 0.0f && adaa_to == 0.0f) {
-        // The curve alone. The antiderivative's state follows the last argument, so ADAA comes
-        // back without a transient.
-        const float last_input = samples[num_samples - 1];
+        // The curve alone, at the midpoint of consecutive arguments: ADAA's half-sample delay
+        // and its response to a quiet signal. The antiderivative's state follows the last
+        // argument, so ADAA comes back without a transient.
+        auto last = static_cast<float>(state.m_last_v);
         if (from == to) {
-            for (size_t n = 0; n < num_samples; ++n) { samples[n] = to.apply(samples[n]); }
+            for (size_t n = 0; n < num_samples; ++n) {
+                const float v = to.argument(samples[n]);
+                samples[n] = to.at_argument(0.5f * (v + last));
+                last = v;
+            }
         } else {
             for (size_t n = 0; n < num_samples; ++n) {
-                samples[n] = Curve::lerp(from, to, t_at(n)).apply(samples[n]);
+                const Curve curve = Curve::lerp(from, to, t_at(n));
+                const float v = curve.argument(samples[n]);
+                samples[n] = curve.at_argument(0.5f * (v + last));
+                last = v;
             }
         }
-        state.m_last_v = (static_cast<double>(to.m_gain) * last_input) + to.m_bias;
+        state.m_last_v = last;
         state.m_last_log_cosh = log_cosh(state.m_last_v);
         return;
     }
@@ -265,13 +273,14 @@ void SaturatorImpl::shape_block(float* samples,
         const float t = t_at(n);
         const Curve curve = Curve::lerp(from, to, t);
         const double v = (static_cast<double>(curve.m_gain) * samples[n]) + curve.m_bias;
+        const auto midpoint = static_cast<float>(0.5 * (v + last_v));
         const auto antialiased = static_cast<float>(
             antiderivative_step(v, curve.m_tanh_bias, last_v, last_log_cosh) * curve.m_output);
         if (!mixing) {
             samples[n] = antialiased;
             continue;
         }
-        const float plain = curve.apply(samples[n]);
+        const float plain = curve.at_argument(midpoint);
         samples[n] = plain + ((adaa_from + ((adaa_to - adaa_from) * t)) * (antialiased - plain));
     }
     state.m_last_v = last_v;

@@ -43,14 +43,17 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::fx {
  *   drive. log cosh is evaluated without overflow, |v| + log1p(e^(-2|v|)) - ln 2; the difference
  *   is taken in double, since in float it loses its digits; a step |u[n] - u[n-1]| below
  *   k_adaa_min_step takes the curve at the midpoint instead. Its two-point average delays by
- *   half an oversampled sample and lowers 20 kHz by 0.5 dB at 4x (2 dB at 2x). Switching it
- *   crossfades between the two over k_crossfade_ms, and while it is off its state follows the
- *   signal, so it comes back without a transient.
+ *   half an oversampled sample and lowers 20 kHz by 0.5 dB at 4x (2 dB at 2x). Without ADAA the
+ *   curve is taken at the midpoint of consecutive arguments, (v[n] + v[n-1]) / 2, which has the
+ *   same delay and, for a quiet signal, the same response: the two paths line up, and
+ *   switching crossfades between them over k_crossfade_ms. While ADAA is off its state follows
+ *   the signal, so it comes back without a transient.
  *
  * While the curve runs, the output lags the input by latency() frames, and latency_samples()
  * says so. Both are whole frames: the oversampler's latency() (LinearPhase: its exact round
- * trip; LowLatency: its group delay at 1 kHz of 48 kHz, rounded). With ADAA on the output lags
- * half an oversampled sample more (1/8 frame at 4x, 1/4 at 2x), which they leave out.
+ * trip; LowLatency: its group delay at 1 kHz of 48 kHz, rounded). The curve's two-point
+ * evaluation, with ADAA or without, lags half an oversampled sample more (1/8 frame at 4x, 1/4
+ * at 2x), which they leave out.
  *
  * Drive 0 is a bypass: process() leaves the samples bit for bit as they were and runs no
  * filter, and latency_samples() is 0 (max_latency_samples() is latency()). Leaving or entering
@@ -149,9 +152,17 @@ private:
         float m_tanh_bias = 0.0f;
         float m_output = 1.0f;
 
+        /// The curve's argument v = g x + b.
+        [[nodiscard]] float argument(float x) const TANH_NONBLOCKING_FUNCTION {
+            return (m_gain * x) + m_bias;
+        }
+        /// (tanh(v) - tanh(b)) c for an argument @p v.
+        [[nodiscard]] float at_argument(float v) const TANH_NONBLOCKING_FUNCTION {
+            return (std::tanh(v) - m_tanh_bias) * m_output;
+        }
         /// (tanh(g x + b) - tanh(b)) c.
         [[nodiscard]] float apply(float x) const TANH_NONBLOCKING_FUNCTION {
-            return (std::tanh((m_gain * x) + m_bias) - m_tanh_bias) * m_output;
+            return at_argument(argument(x));
         }
         /// The coefficients a fraction @p t of the way from @p from to @p to.
         [[nodiscard]] static Curve lerp(const Curve& from,

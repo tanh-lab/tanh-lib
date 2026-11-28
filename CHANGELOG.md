@@ -38,8 +38,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
   ADAA works at the oversampled rate on F(u) = log cosh(u + b) - u tanh(b): log cosh without
   overflow, the difference in double (a -60 dBFS sine: -152 dBc noise floor, -52 dBc in float),
-  and the midpoint below a step of 1e-6. It delays half an oversampled sample more, which
-  `latency()` leaves out, and switching it crossfades over 10 ms from a state kept primed. While
+  and the midpoint below a step of 1e-6. Without ADAA the curve is taken at the midpoint of
+  consecutive arguments, so both paths delay by the same half oversampled sample (which
+  `latency()` leaves out) and lower 20 kHz the same (0.47 dB at 4x). Switching ADAA crossfades
+  the two over 10 ms from a state kept primed. While
   the curve runs, `latency_samples()` reports `latency()`. Drive 0 is a bit-exact bypass that
   runs no filter (latency 0), entered and left through a 10 ms crossfade. The parameters are
   smoothed per block and ramped across it.
@@ -52,7 +54,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
     5 at 4x, rising to 9.1 and 10.6 at 19 kHz. `group_delay()` gives it at any frequency.
 
   For the worst alias below 20 kHz of a 0 dBFS sine at 24 dB, 4x gives -55 dB with ADAA and
-  -33 dB without (9 kHz), and -55 dB and -25 dB (15 kHz). At 4x mono with ADAA, a 256-frame block
+  -31 dB without (9 kHz), and -55 dB and -25 dB (15 kHz). At 4x mono with ADAA, a 256-frame block
   costs 16.6 us on an M1 performance core. Tests: `Saturator.*`, `Oversampler.*`, and
   `DspAllocation.*` (its own executable, `test_dsp_allocation`). Benchmark: `BM_Saturator` in
   `benchmark_dsp`, with ADAA on and off. Docs: `saturation.md`.

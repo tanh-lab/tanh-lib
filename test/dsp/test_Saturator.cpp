@@ -207,52 +207,60 @@ TEST(Saturator, DriveZeroIsABitExactBypass) {
     EXPECT_EQ(std::memcmp(through.data(), after.data(), after.size() * sizeof(float)), 0);
 }
 
-TEST(Saturator, OutputLagsTheInputByTheLatency) {
-    // Quiet and band-limited, so the curve is all but linear: the output is the input delayed.
-    std::vector<float> input = sine(9600, 300.0, 0.004);
-    const std::vector<float> mid = sine(9600, 2100.0, 0.003);
-    const std::vector<float> top = sine(9600, 7300.0, 0.003);
-    for (size_t n = 0; n < input.size(); ++n) { input[n] += mid[n] + top[n]; }
-
+// Quiet and band-limited, so the curve is all but linear: the output is the input through the
+// oversampler (a delay of latency() frames, LinearPhase) and the curve's two-point evaluation
+// (half an oversampled sample more, and cos(pi f / (factor fs)) in level), with ADAA and without.
+TEST(Saturator, OutputLagsTheInputByTheLatencyAndHalfAnOversampledSample) {
+    struct Component {
+        double m_frequency;
+        double m_amplitude;
+    };
+    const std::array components{Component{300.0, 0.004},
+                                Component{2100.0, 0.003},
+                                Component{7300.0, 0.003}};
+    std::vector<float> input(9600, 0.0f);
+    for (const Component& c : components) {
+        const std::vector<float> part = sine(input.size(), c.m_frequency, c.m_amplitude);
+        for (size_t n = 0; n < input.size(); ++n) { input[n] += part[n]; }
+    }
     for (const Factor factor : {Factor::Two, Factor::Four}) {
-        TestSaturator saturator = settled(1.0f, 0.0f, factor, false);
-        const std::vector<float> output = render(saturator, input);
-        size_t best_lag = 0;
-        double best = -1.0;
-        for (size_t lag = 0; lag < 100; ++lag) {
-            double ab = 0.0;
-            double aa = 0.0;
-            double bb = 0.0;
-            for (size_t n = 2000; n < input.size(); ++n) {
-                ab += static_cast<double>(output[n]) * input[n - lag];
-                aa += static_cast<double>(output[n]) * output[n];
-                bb += static_cast<double>(input[n - lag]) * input[n - lag];
+        for (const bool antialiasing : {false, true}) {
+            TestSaturator saturator = settled(1.0f, 0.0f, factor, antialiasing);
+            const std::vector<float> output = render(saturator, input);
+            const double f = static_cast<double>(factor == Factor::Two ? 2 : 4);
+            const double delay = static_cast<double>(saturator.latency()) + (0.5 / f);
+            double worst = 0.0;
+            for (size_t n = 2000; n < output.size(); ++n) {
+                double expected = 0.0;
+                for (const Component& c : components) {
+                    const double w = 2.0 * std::numbers::pi * c.m_frequency / k_rate;
+                    expected += c.m_amplitude * std::cos(0.5 * w / f) *
+                                std::sin(w * (static_cast<double>(n) - delay));
+                }
+                worst = std::max(worst, std::abs(output[n] - expected));
             }
-            const double correlation = ab / std::sqrt(aa * bb);
-            if (correlation > best) {
-                best = correlation;
-                best_lag = lag;
-            }
-        }
-        EXPECT_EQ(best_lag, saturator.latency());
-        EXPECT_GT(best, 0.9999);
-    }
-    // ADAA lags half an oversampled sample more, which the whole frames leave out.
-    TestSaturator antialiased = settled(1.0f, 0.0f, Factor::Four, true);
-    const std::vector<float> output = render(antialiased, input);
-    double best = -1.0;
-    size_t best_lag = 0;
-    for (size_t lag = 0; lag < 100; ++lag) {
-        double ab = 0.0;
-        for (size_t n = 2000; n < input.size(); ++n) {
-            ab += static_cast<double>(output[n]) * input[n - lag];
-        }
-        if (ab > best) {
-            best = ab;
-            best_lag = lag;
+            EXPECT_LT(worst, 1e-6) << "factor " << f << ", antialiasing " << antialiasing;
         }
     }
-    EXPECT_EQ(best_lag, antialiased.latency());
+}
+
+// The two-point evaluation's level at 20 kHz, with ADAA and without: cos(pi 20 kHz / (factor fs)),
+// -0.47 dB at 4x and -2.0 dB at 2x (the filters add nothing measurable there).
+TEST(Saturator, TwoPointEvaluationLowers20kHzTheSameWithAndWithoutAntialiasing) {
+    const std::vector<float> input = sine(72000, 20000.0, 0.001);
+    for (const Factor factor : {Factor::Two, Factor::Four}) {
+        const double f = factor == Factor::Two ? 2.0 : 4.0;
+        const double expected = db(std::cos(std::numbers::pi * 20000.0 / (f * k_rate)));
+        for (const bool antialiasing : {false, true}) {
+            TestSaturator saturator = settled(1.0f, 0.0f, factor, antialiasing);
+            const double gain = db(amplitude_at(render(saturator, input), 20000.0) / 0.001);
+            EXPECT_NEAR(gain, expected, 0.01)
+                << "factor " << f << ", antialiasing " << antialiasing;
+            RecordProperty(std::string("gain_dB_20kHz_") + (f == 2.0 ? "2x" : "4x") +
+                               (antialiasing ? "_adaa_on" : "_adaa_off"),
+                           std::to_string(gain));
+        }
+    }
 }
 
 TEST(Saturator, SymmetricCurveMakesOnlyOddHarmonics) {

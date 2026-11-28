@@ -154,13 +154,15 @@ F being the antiderivative of the curve. Three details make it work:
   instead of the quotient.
 
 ADAA's two-point average delays the curve by half an oversampled sample, 1/8 frame at 4× and
-1/4 at 2×. `latency()` and `latency_samples()` are whole frames, the oversampler's round
-trip, and leave that remainder out. The average also lowers 20 kHz by 0.5 dB at 4× and by
-2 dB at 2×.
+1/4 at 2×, and lowers 20 kHz by 0.47 dB at 4× and by 2.0 dB at 2×. Without ADAA the curve is
+taken at the midpoint of consecutive arguments, tanh((v[n] + v[n−1]) / 2), which has exactly
+that delay and, for a quiet signal, that response: the two paths line up, and the latency is
+the same with ADAA on or off. `latency()` and `latency_samples()` are whole frames, the
+oversampler's round trip, and leave the half sample out.
 
 The Antialiasing parameter switches ADAA (on above 0.5; give 1 by default). A switch
-crossfades between the curve with and without it over `k_crossfade_ms`. While ADAA is off, its
-state follows the curve's argument, so switching it back on starts without a transient.
+crossfades between the two aligned paths over `k_crossfade_ms`. While ADAA is off, its state
+follows the curve's argument, so switching it back on starts without a transient.
 
 While the curve runs, `latency_samples()` (what a `Graph` compensates) is `latency()`. In the
 bypass it is 0, and `max_latency_samples()` is `latency()`.
@@ -185,17 +187,18 @@ The worst alias below 20 kHz of a 0 dBFS sine, against the sine (asymmetry 0; 0.
 | Sine, factor, ADAA | 6 dB | 12 dB | 20 dB | 24 dB |
 |---|---|---|---|---|
 | 9 kHz, 4×, ADAA | −136 dB | −100 dB | −63 dB | −55 dB |
-| 9 kHz, 4× | −126 dB | −73 dB | −39 dB | −33 dB |
+| 9 kHz, 4× | −134 dB | −73 dB | −39 dB | −31 dB |
 | 9 kHz, 2×, ADAA | −73 dB | −50 dB | −37 dB | −35 dB |
-| 9 kHz, 2× | −54 dB | −33 dB | −23 dB | −22 dB |
+| 9 kHz, 2× | −55 dB | −33 dB | −21 dB | −19 dB |
 | 15 kHz, 4×, ADAA | −103 dB | −72 dB | −57 dB | −55 dB |
-| 15 kHz, 4× | −79 dB | −46 dB | −28 dB | −25 dB |
+| 15 kHz, 4× | −81 dB | −47 dB | −28 dB | −25 dB |
 | 15 kHz, 2×, ADAA | −55 dB | −41 dB | −35 dB | −34 dB |
-| 15 kHz, 2× | −41 dB | −26 dB | −19 dB | −19 dB |
+| 15 kHz, 2× | −45 dB | −28 dB | −19 dB | −17 dB |
 
-Without ADAA, these are the aliases of the curve itself: a tanh sampled at 4× with ideal
-filters gives the 4× numbers to 0.1 dB. A −12 dBFS 9 kHz sine at 24 dB gives −100 dB at 4×
-with ADAA, −73 dB without, and −33 dB at 2× without. Between 20 and 24 kHz the outer step's
+Without ADAA these are the aliases of the curve at the midpoint. Against the curve taken at
+each sample (as a tanh sampled at 4× with ideal filters), the midpoint is better at low drive
+(by 9 dB for 9 kHz at 6 dB) and up to 1.8 dB worse at 24 dB (2.9 dB at 2×). A −12 dBFS 9 kHz sine
+at 24 dB gives −100 dB at 4× with ADAA, −74 dB without, and −34 dB at 2× without. Between 20 and 24 kHz the outer step's
 transition band lets aliases through by design.
 
 CPU per 256-frame block at 48 kHz (5.33 ms), Release, from `BM_Saturator` in `benchmark_dsp`,
@@ -224,6 +227,6 @@ they lie above the filters' own stopband. For a 0 dBFS sine at drive 6 / 12 / 20
 | `LowLatency`, 4× | 6 dB | 12 dB | 20 dB | 24 dB |
 |---|---|---|---|---|
 | 9 kHz, ADAA | −131 dB | −100 dB | −63 dB | −56 dB |
-| 9 kHz | −137 dB | −73 dB | −39 dB | −32 dB |
+| 9 kHz | −125 dB | −73 dB | −39 dB | −32 dB |
 | 15 kHz, ADAA | −102 dB | −72 dB | −57 dB | −55 dB |
-| 15 kHz | −79 dB | −46 dB | −28 dB | −25 dB |
+| 15 kHz | −81 dB | −47 dB | −28 dB | −25 dB |
