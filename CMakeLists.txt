@@ -1095,6 +1095,9 @@ if (TANH_WITH_TESTS)
     if (TANH_BUILD_MIDI)
         add_subdirectory(test/midi)
     endif()
+    if (TANH_BUILD_OSC)
+        add_subdirectory(test/osc)
+    endif()
 
     # clang-tidy checks every source under test/, also the install consumer, which is its
     # own project: a target against the in-tree component gives it a compile-database
@@ -1119,7 +1122,7 @@ if (TANH_WITH_TESTS)
     if(DEVELOPMENT_TEAM)
         set(_ios_team DEVELOPMENT_TEAM "${DEVELOPMENT_TEAM}")
     endif()
-    foreach(_test test_core test_core_allocation test_state test_dsp test_modulation test_audio_io test_net test_link test_graph test_midi benchmark_state benchmark_graph benchmark_modulation benchmark_dsp)
+    foreach(_test test_core test_core_allocation test_state test_dsp test_modulation test_audio_io test_net test_link test_graph test_midi test_osc test_osc_allocation benchmark_state benchmark_graph benchmark_modulation benchmark_dsp)
         if(TARGET ${_test})
             tanh_ios_test_bundle(${_test} BUNDLE_ID_PREFIX com.tanh ${_ios_team})
         endif()
