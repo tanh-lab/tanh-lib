@@ -95,9 +95,13 @@ public:
 
     /// What configure_filters() found.
     enum class ConfigureResult {
-        Ok,              ///< written, and CONF read back as written
-        TransferFailed,  ///< a transfer failed; nothing is written when the first read fails
-        Mismatch,        ///< written, but CONF read back with other values than were written
+        Ok,  ///< written, and CONF read back as written
+        /// A transfer failed. When it was the first read, nothing is written. When it was a
+        /// later one, CONF may be partly written: the new high byte in 0x07 without the new
+        /// low byte in 0x08, or both, unverified, when only the read-back failed.
+        /// read_configuration() shows what it holds.
+        TransferFailed,
+        Mismatch,  ///< written, but CONF read back with other values than were written
     };
 
     static constexpr uint8_t k_address = 0x36;             ///< fixed 7-bit I2C address

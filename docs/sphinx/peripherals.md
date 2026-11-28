@@ -105,8 +105,10 @@ gives its codes and nothing more.
 0x08) and reads CONF back. The power mode, the output stage, the PWM frequency, the watchdog
 and the two bits the datasheet leaves blank keep what they held, as the datasheet asks. It
 returns `Ok`, `TransferFailed` (a transfer failed; when it is the first read, nothing has
-been written) or `Mismatch` (CONF reads back other than written). `read_configuration()`
-returns CONF, and `filters_from_conf()` decodes its filters, e.g. to log them.
+been written, and when it is a later one, CONF may be partly written: the high byte without
+the low one, or both but not read back) or `Mismatch` (CONF reads back other than written).
+`read_configuration()` returns CONF, what it holds after a failure too, and
+`filters_from_conf()` decodes its filters, e.g. to log them.
 
 - CONF is volatile here: the chip goes back to its burnt values at every power-up, so
   configure it at every start.
