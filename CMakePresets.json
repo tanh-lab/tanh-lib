@@ -18,6 +18,7 @@
                 "CMAKE_CXX_COMPILER": "clang++",
                 "TANH_BUILD_NET": "ON",
                 "TANH_BUILD_GRAPH": "ON",
+                "TANH_BUILD_PERIPHERALS": "ON",
                 "TANH_BUILD_LINK": "ON"
             }
         },
@@ -33,6 +34,7 @@
                 "CMAKE_CXX_COMPILER": "clang++",
                 "TANH_BUILD_NET": "ON",
                 "TANH_BUILD_GRAPH": "ON",
+                "TANH_BUILD_PERIPHERALS": "ON",
                 "TANH_BUILD_LINK": "ON"
             }
         },
@@ -49,6 +51,7 @@
                 "CMAKE_OSX_ARCHITECTURES": "x86_64",
                 "TANH_BUILD_NET": "ON",
                 "TANH_BUILD_GRAPH": "ON",
+                "TANH_BUILD_PERIPHERALS": "ON",
                 "TANH_BUILD_LINK": "ON"
             }
         },
@@ -65,6 +68,7 @@
                 "CMAKE_OSX_ARCHITECTURES": "x86_64",
                 "TANH_BUILD_NET": "ON",
                 "TANH_BUILD_GRAPH": "ON",
+                "TANH_BUILD_PERIPHERALS": "ON",
                 "TANH_BUILD_LINK": "ON"
             }
         },
@@ -75,6 +79,7 @@
             "cacheVariables": {
                 "TANH_BUILD_NET": "ON",
                 "TANH_BUILD_GRAPH": "ON",
+                "TANH_BUILD_PERIPHERALS": "ON",
                 "TANH_BUILD_LINK": "ON"
             }
         },
@@ -85,6 +90,7 @@
             "cacheVariables": {
                 "TANH_BUILD_NET": "ON",
                 "TANH_BUILD_GRAPH": "ON",
+                "TANH_BUILD_PERIPHERALS": "ON",
                 "TANH_BUILD_LINK": "ON"
             }
         },
@@ -100,6 +106,7 @@
                 "TANH_WITH_TESTS": "OFF",
                 "TANH_BUILD_NET": "ON",
                 "TANH_BUILD_GRAPH": "ON",
+                "TANH_BUILD_PERIPHERALS": "ON",
                 "TANH_BUILD_LINK": "ON"
             }
         },
@@ -162,6 +169,7 @@
                 "TANH_WITH_USAN": "ON",
                 "TANH_BUILD_NET": "ON",
                 "TANH_BUILD_GRAPH": "ON",
+                "TANH_BUILD_PERIPHERALS": "ON",
                 "TANH_BUILD_LINK": "ON"
             }
         },
@@ -173,6 +181,7 @@
                 "TANH_WITH_TSAN": "ON",
                 "TANH_BUILD_NET": "ON",
                 "TANH_BUILD_GRAPH": "ON",
+                "TANH_BUILD_PERIPHERALS": "ON",
                 "TANH_BUILD_LINK": "ON"
             }
         },
@@ -184,6 +193,7 @@
                 "TANH_WITH_MSAN": "ON",
                 "TANH_BUILD_NET": "ON",
                 "TANH_BUILD_GRAPH": "ON",
+                "TANH_BUILD_PERIPHERALS": "ON",
                 "TANH_BUILD_LINK": "ON"
             }
         },
@@ -195,6 +205,7 @@
                 "TANH_WITH_LSAN": "ON",
                 "TANH_BUILD_NET": "ON",
                 "TANH_BUILD_GRAPH": "ON",
+                "TANH_BUILD_PERIPHERALS": "ON",
                 "TANH_BUILD_LINK": "ON"
             }
         },
@@ -206,6 +217,7 @@
                 "TANH_WITH_RTSAN": "ON",
                 "TANH_BUILD_NET": "ON",
                 "TANH_BUILD_GRAPH": "ON",
+                "TANH_BUILD_PERIPHERALS": "ON",
                 "TANH_BUILD_LINK": "ON"
             }
         },
@@ -305,6 +317,7 @@
                 "CMAKE_CXX_FLAGS": "-fprofile-instr-generate -fcoverage-mapping",
                 "TANH_BUILD_NET": "ON",
                 "TANH_BUILD_GRAPH": "ON",
+                "TANH_BUILD_PERIPHERALS": "ON",
                 "TANH_BUILD_LINK": "ON"
             },
             "description": "Instrumented clang source-based coverage build for the CI coverage leg."
