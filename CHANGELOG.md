@@ -19,6 +19,22 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   `sampler::detail::SincKernel`; `VarispeedSettings.h` holds the settings and the limits
   `prepare()` checks. Tests: `VarispeedHead.*`, `VarispeedFollower.*`, `SincKernel.*`. Docs:
   `sampler.md`.
+- `thl::dsp::fx::SaturatorImpl`: an asymmetric tanh waveshaper, y = (tanh(g x + b) - tanh(b)) c,
+  for any number of channels in place. It is a `BaseProcessor` (prepare(), process(BufferView),
+  reset()) whose parameters a derived class gives through `get_parameter_float()`, as
+  `IntellijelWavefolderImpl` and `ParametricEqImpl` do. Drive runs from 0 to 24 dB. Asymmetry,
+  from 0 to 1, biases the curve by up to 1 for even harmonics (the rectified DC is left to a DC
+  blocker). Level compensation c keeps a sine at -12 dBFS at its RMS at every setting (within
+  0.2 dB). The curve runs at 2x or 4x (chosen at construction) through
+  `thl::dsp::utils::Oversampler` (new). Each 2x step of the oversampler is a polyphase halfband
+  FIR (Kaiser, 100 dB, 79 taps outside and 35 inside). `up()` and `down()` take spans of exact
+  sizes, and the round trip is a whole number of frames, `latency()`: 39 at 2x, 48 at 4x. While
+  the curve runs, `latency_samples()` reports that latency. Drive 0 is a bit-exact bypass that
+  runs no filter (latency 0), entered and left through a 10 ms crossfade. Both parameters are
+  smoothed per block and ramped across it. For the worst alias below 20 kHz of a 9 kHz sine at
+  full drive, 4x gives -73 dB at -12 dBFS and -33 dB at 0 dBFS. Tests: `Saturator.*`,
+  `Oversampler.*`, and `DspAllocation.*` (its own executable, `test_dsp_allocation`).
+  Benchmark: `BM_Saturator` in `benchmark_dsp`. Docs: `saturation.md`.
 - `thl::dsp::sampler::VarispeedWriter`: the counterpart of `VarispeedHead`, records an
   input stream onto a tape at a position that follows a `VarispeedFollower` (Position or
   Speed mode), like a cylinder that turns at the crank's speed while it is cut. Every
