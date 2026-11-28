@@ -25,33 +25,12 @@
 #include <malloc.h>
 #endif
 
+#include "SaturatorTestHelpers.h"
+
+using saturator_test::sine;
+using saturator_test::TestSaturator;
 using thl::core::BufferView;
-using thl::dsp::fx::SaturatorImpl;
 using thl::dsp::utils::Oversampler;
-
-namespace {
-
-/// A saturator with plain settable parameters.
-class TestSaturator : public SaturatorImpl {
-public:
-    using SaturatorImpl::SaturatorImpl;
-
-    float m_drive_db = 0.0f;
-    float m_asymmetry = 0.0f;
-    float m_antialiasing = 1.0f;
-
-protected:
-    float get_parameter_float(Parameter parameter, uint32_t /*modulation_offset*/) override {
-        switch (parameter) {
-            case Drive: return m_drive_db;
-            case Asymmetry: return m_asymmetry;
-            case Antialiasing: return m_antialiasing;
-            default: return 0.0f;
-        }
-    }
-};
-
-}  // namespace
 
 namespace {
 
@@ -179,15 +158,6 @@ uint64_t allocations_of(F&& f) {
     return t_allocations - before;
 }
 
-std::vector<float> sine(size_t frames, double frequency) {
-    std::vector<float> signal(frames);
-    for (size_t n = 0; n < frames; ++n) {
-        signal[n] = static_cast<float>(
-            0.5 * std::sin(2.0 * std::numbers::pi * frequency * static_cast<double>(n) / 48000.0));
-    }
-    return signal;
-}
-
 }  // namespace
 
 TEST(DspAllocation, CountsAnAllocation) {
@@ -207,8 +177,8 @@ TEST(DspAllocation, SaturatorAllocatesNothingOncePrepared) {
           std::pair{Oversampler::Factor::Four, Oversampler::Filter::LowLatency}}) {
         TestSaturator saturator(factor, filter);
         saturator.prepare(48000.0, 256, 2);
-        std::vector<float> left = sine(4096, 440.0);
-        std::vector<float> right = sine(4096, 3000.0);
+        std::vector<float> left = sine(4096, 440.0, 0.5);
+        std::vector<float> right = sine(4096, 3000.0, 0.5);
         const uint64_t count = allocations_of([&] {
             // The bypass, the crossfade into the curve, the ramps, switching ADAA, a block
             // longer than max_block, the crossfade out and reset().
@@ -231,7 +201,7 @@ TEST(DspAllocation, OversamplerAllocatesNothingOncePrepared) {
          {Oversampler::Filter::LinearPhase, Oversampler::Filter::LowLatency}) {
         Oversampler oversampler;
         oversampler.prepare(Oversampler::Factor::Four, 1, 256, filter);
-        const std::vector<float> input = sine(256, 1000.0);
+        const std::vector<float> input = sine(256, 1000.0, 0.5);
         std::vector<float> high(256 * 4);
         std::vector<float> output(256);
         const uint64_t count = allocations_of([&] {

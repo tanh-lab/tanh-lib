@@ -25,7 +25,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   `IntellijelWavefolderImpl` and `ParametricEqImpl` do:
   - Drive, 0 to 24 dB.
   - Asymmetry, 0 to 1: a bias of asymmetry (1 - 1/g) for even harmonics, which grows with the
-    drive, so near 0 dB the curve meets the bypass (the rectified DC is left to a DC blocker).
+    drive from 0 (the rectified DC is left to a DC blocker). Near 0 dB only the bias vanishes:
+    just above Drive 0 a full-scale peak is still about 2.4 dB lower.
   - Antialiasing: first-order ADAA on above 0.5, default on.
 
   The level compensation c = 1 / (g (1 - tanh(b)^2)) is one over the slope at rest, so a quiet

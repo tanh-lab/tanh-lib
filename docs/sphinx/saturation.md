@@ -45,8 +45,9 @@ y = (tanh(g x + b) − tanh(b)) · c, with:
 - **Drive**: g = 10^(Drive / 20), Drive in dB from 0 to `k_max_drive_db` (24 dB).
 - **Asymmetry**: b = Asymmetry · `k_max_bias` · (1 − 1/g), for Asymmetry from 0 to 1. The bias
   makes one half-wave clip before the other, which adds even harmonics. It grows with the
-  drive from 0, so near 0 dB the curve is all but the bypass. Subtracting tanh(b) keeps silence
-  silent. The DC that asymmetric clipping rectifies out of a signal is left in, for a DC
+  drive from 0. Near 0 dB the bias vanishes but the saturation does not: just above Drive 0 a
+  full-scale peak comes out about 2.4 dB lower (tanh 1), and the bypass crossfade covers
+  entering and leaving the bypass. Subtracting tanh(b) keeps silence silent. The DC that asymmetric clipping rectifies out of a signal is left in, for a DC
   blocker downstream (`filter::DCBlocker`).
 - **Level compensation**: c = `compensation()` = 1 / (g (1 − tanh²(b))), one over the curve's
   slope at rest. A quiet signal keeps its level at any drive and asymmetry (−40 dBFS within
@@ -61,13 +62,15 @@ given settings, without oversampling or ADAA, for a plot.
 
 Drive 0 is a bypass: `process()` leaves the samples as they were, bit for bit, and runs no
 filter (`is_bypassed()`). Leaving the bypass, or entering it again, crossfades between the dry
-input and the curve's output over `k_crossfade_ms` (10 ms). The dry input is not delayed, so
-during those 10 ms the two copies comb a little. Between reads the parameters are smoothed
+input and the curve's output over `k_crossfade_ms` (10 ms). The dry input is not delayed (the
+bypass has no latency, the curve has), so with either filter the crossfade is unmatched and
+the two copies comb a little for those 10 ms; this is accepted. Between reads the parameters are smoothed
 towards what was read, once per block (time constant `k_smoothing_ms`, 20 ms), and the
 curve's coefficients ramp linearly across the block, so a step does not click.
 
-`process_with_dry()` is `BaseProcessor`'s: the filters are linear-phase, so the dry signal with
-the phase of `process()` is the input itself.
+`process_with_dry()` is `BaseProcessor`'s and gives the input undelayed: with `LinearPhase`
+that is the dry signal with the phase of `process()`; with `LowLatency`, whose phase is not a
+pure delay, it matches only at low frequencies.
 
 ## Oversampling
 

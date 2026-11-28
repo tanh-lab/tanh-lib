@@ -60,7 +60,7 @@ SaturatorImpl::Curve SaturatorImpl::curve_at(float drive_db,
                                              float asymmetry) TANH_NONBLOCKING_FUNCTION {
     Curve curve;
     curve.m_gain = std::pow(10.0f, drive_db / 20.0f);
-    // The bias grows with the drive from 0, so near 0 dB the curve is all but the bypass.
+    // The bias grows with the drive from 0: at 0 dB it vanishes (the saturation does not).
     curve.m_bias = asymmetry * k_max_bias * (1.0f - (1.0f / curve.m_gain));
     curve.m_tanh_bias = std::tanh(curve.m_bias);
     // 1 over the slope at rest, g (1 - tanh(b)^2): what stays in the linear part keeps its level.
@@ -75,8 +75,7 @@ float SaturatorImpl::compensation(float drive_db, float asymmetry) {
 float SaturatorImpl::shape(float x, float drive_db, float asymmetry) {
     drive_db = sanitise(drive_db, k_max_drive_db);
     if (drive_db == 0.0f) { return x; }
-    const Curve curve = curve_at(drive_db, sanitise(asymmetry, 1.0f));
-    return (std::tanh((curve.m_gain * x) + curve.m_bias) - curve.m_tanh_bias) * curve.m_output;
+    return curve_at(drive_db, sanitise(asymmetry, 1.0f)).apply(x);
 }
 
 void SaturatorImpl::prepare(const double& sample_rate,
@@ -141,9 +140,9 @@ void SaturatorImpl::process_block(thl::core::BufferView& buffer,
                                   size_t num_channels,
                                   size_t offset,
                                   size_t num_samples) TANH_NONBLOCKING_FUNCTION {
-    const bool wanted = m_target_drive_db > 0.0f;
+    const bool drive_on = m_target_drive_db > 0.0f;
     if (!m_active) {
-        if (!wanted) { return; }  // the bypass: nothing touched
+        if (!drive_on) { return; }  // the bypass: nothing touched
         // Out of the bypass: the filters start from silence and the curve from Drive 0, while
         // the output crossfades from the dry input to it.
         m_oversampler.reset();
@@ -171,7 +170,7 @@ void SaturatorImpl::process_block(thl::core::BufferView& buffer,
     }
     const Curve to = m_curve;
 
-    const float mix_target = wanted ? 1.0f : 0.0f;
+    const float mix_target = drive_on ? 1.0f : 0.0f;
     const float mix_from = m_mix;
     const bool crossfading = mix_from != mix_target;
     const float mix_step = mix_target > mix_from ? m_mix_step : -m_mix_step;
@@ -209,7 +208,7 @@ void SaturatorImpl::process_block(thl::core::BufferView& buffer,
     if (crossfading) {
         m_mix = std::clamp(mix_from + (mix_step * static_cast<float>(num_samples)), 0.0f, 1.0f);
     }
-    if (!wanted && m_mix == 0.0f) {
+    if (!drive_on && m_mix == 0.0f) {
         // Crossfaded out: the next block is the bypass.
         m_active = false;
         m_drive_db = 0.0f;
@@ -225,26 +224,18 @@ void SaturatorImpl::shape_block(float* samples,
                                 float adaa_from,
                                 float adaa_to) TANH_NONBLOCKING_FUNCTION {
     const float step = 1.0f / static_cast<float>(num_samples);
-    const auto at = [&](float from_value, float to_value, size_t n) TANH_NONBLOCKING_FUNCTION {
-        return from_value + ((to_value - from_value) * static_cast<float>(n + 1) * step);
-    };
+    const auto t_at = [step](size_t n)
+                          TANH_NONBLOCKING_FUNCTION { return static_cast<float>(n + 1) * step; };
 
     if (adaa_from == 0.0f && adaa_to == 0.0f) {
         // The curve alone. The antiderivative's state follows the last argument, so ADAA comes
         // back without a transient.
         const float last_input = samples[num_samples - 1];
         if (from == to) {
-            for (size_t n = 0; n < num_samples; ++n) {
-                samples[n] = (std::tanh((to.m_gain * samples[n]) + to.m_bias) - to.m_tanh_bias) *
-                             to.m_output;
-            }
+            for (size_t n = 0; n < num_samples; ++n) { samples[n] = to.apply(samples[n]); }
         } else {
             for (size_t n = 0; n < num_samples; ++n) {
-                const float gain = at(from.m_gain, to.m_gain, n);
-                const float bias = at(from.m_bias, to.m_bias, n);
-                const float tanh_bias = at(from.m_tanh_bias, to.m_tanh_bias, n);
-                samples[n] = (std::tanh((gain * samples[n]) + bias) - tanh_bias) *
-                             at(from.m_output, to.m_output, n);
+                samples[n] = Curve::lerp(from, to, t_at(n)).apply(samples[n]);
             }
         }
         state.m_last_v = (static_cast<double>(to.m_gain) * last_input) + to.m_bias;
@@ -271,19 +262,17 @@ void SaturatorImpl::shape_block(float* samples,
         return;
     }
     for (size_t n = 0; n < num_samples; ++n) {
-        const float gain = at(from.m_gain, to.m_gain, n);
-        const float bias = at(from.m_bias, to.m_bias, n);
-        const float tanh_bias = at(from.m_tanh_bias, to.m_tanh_bias, n);
-        const float output = at(from.m_output, to.m_output, n);
-        const double v = (static_cast<double>(gain) * samples[n]) + bias;
-        const auto antialiased =
-            static_cast<float>(antiderivative_step(v, tanh_bias, last_v, last_log_cosh) * output);
+        const float t = t_at(n);
+        const Curve curve = Curve::lerp(from, to, t);
+        const double v = (static_cast<double>(curve.m_gain) * samples[n]) + curve.m_bias;
+        const auto antialiased = static_cast<float>(
+            antiderivative_step(v, curve.m_tanh_bias, last_v, last_log_cosh) * curve.m_output);
         if (!mixing) {
             samples[n] = antialiased;
             continue;
         }
-        const float plain = (std::tanh(static_cast<float>(v)) - tanh_bias) * output;
-        samples[n] = plain + (at(adaa_from, adaa_to, n) * (antialiased - plain));
+        const float plain = curve.apply(samples[n]);
+        samples[n] = plain + ((adaa_from + ((adaa_to - adaa_from) * t)) * (antialiased - plain));
     }
     state.m_last_v = last_v;
     state.m_last_log_cosh = last_log_cosh;

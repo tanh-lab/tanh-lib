@@ -7,6 +7,7 @@
 #include <tanh/dsp/utils/Oversampler.h>
 #include <tanh/utils/RealtimeSanitizer.h>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -20,9 +21,11 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::fx {
  * The curve is y = (tanh(g x + b) - tanh(b)) c:
  * - g = 10^(Drive / 20), Drive in dB (0 to k_max_drive_db);
  * - b = Asymmetry k_max_bias (1 - 1/g), a bias (Asymmetry 0 to 1) that clips one half-wave
- *   earlier than the other and so adds even harmonics. It grows with the drive from 0, so near
- *   0 dB the curve is all but the bypass. Subtracting tanh(b) keeps silence silent. The DC that
- *   the asymmetric clipping rectifies out of a signal is left in, for a DC blocker downstream;
+ *   earlier than the other and so adds even harmonics. It grows with the drive from 0: near
+ *   0 dB the bias vanishes, the saturation does not (just above Drive 0 a full-scale peak comes
+ *   out about 2.4 dB lower, tanh(1)); the crossfade covers entering and leaving the bypass.
+ *   Subtracting tanh(b) keeps silence silent. The DC that the asymmetric clipping rectifies out
+ *   of a signal is left in, for a DC blocker downstream;
  * - c = compensation() = 1 / (g (1 - tanh(b)^2)), 1 over the curve's slope at rest: a quiet
  *   signal keeps its level at any drive and asymmetry, and the drive changes the character of
  *   louder ones, compressing their peaks.
@@ -52,10 +55,11 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::fx {
  * Drive 0 is a bypass: process() leaves the samples bit for bit as they were and runs no
  * filter, and latency_samples() is 0 (max_latency_samples() is latency()). Leaving or entering
  * the bypass crossfades between the dry input and the curve's output over k_crossfade_ms. The
- * dry input is not delayed (the bypass it comes from is not), so the crossfade combs briefly
- * where it mixes the two: for 10 ms, with notches from 500 Hz up (LinearPhase at 4x) or from
- * about 5 kHz up (LowLatency at 4x). A dry signal delayed through the filters would match the
- * curve's phase, but the switch from the bypass to it would step by the latency.
+ * dry input is not delayed (the bypass it comes from is not), so with either filter the
+ * crossfade is unmatched and combs briefly where it mixes the two: for 10 ms, with notches
+ * from 500 Hz up (LinearPhase at 4x) or from about 5 kHz up (LowLatency at 4x). A dry signal
+ * delayed through the filters would match the curve's phase, but the switch from the bypass to
+ * it would step by the latency.
  *
  * A derived class gives the parameters through get_parameter_float(): Drive (dB, clamped to
  * [0, k_max_drive_db]), Asymmetry (clamped to [0, 1]) and Antialiasing (ADAA on above 0.5;
@@ -75,15 +79,19 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::fx {
  */
 class TANH_API SaturatorImpl : public BaseProcessor {
 public:
+    /// The largest Drive in dB; above it Drive is clamped.
     static constexpr float k_max_drive_db = 24.0f;
     /// The bias at Asymmetry 1, approached as the drive grows.
     static constexpr float k_max_bias = 1.0f;
+    /// The time constant with which Drive and Asymmetry follow what get_parameter_float() gives.
     static constexpr double k_smoothing_ms = 20.0;
     /// Into and out of the bypass, and between the curve with and without ADAA.
     static constexpr double k_crossfade_ms = 10.0;
     /// ADAA's step |u[n] - u[n-1]| below which the curve is taken at the midpoint instead.
     static constexpr double k_adaa_min_step = 1e-6;
 
+    /// A saturator oversampling @p factor times through @p filter (see utils::Oversampler);
+    /// neither changes after construction. prepare() before process().
     explicit SaturatorImpl(
         utils::Oversampler::Factor factor = utils::Oversampler::Factor::Four,
         utils::Oversampler::Filter filter = utils::Oversampler::Filter::LinearPhase);
@@ -105,7 +113,9 @@ public:
     /// last read.
     void reset() TANH_NONBLOCKING_FUNCTION override;
 
-    [[nodiscard]] utils::Oversampler::Factor factor() const { return m_factor; }
+    /// The oversampling factor given at construction.
+    [[nodiscard]] utils::Oversampler::Factor oversampling_factor() const { return m_factor; }
+    /// The oversampler's filter given at construction.
     [[nodiscard]] utils::Oversampler::Filter filter() const { return m_filter; }
     /// Frames by which the curve's output lags its input: the oversampler's latency(), 48 at 4x
     /// and 39 at 2x with LinearPhase, 5 and 4 with LowLatency (after prepare()).
@@ -138,6 +148,22 @@ private:
         float m_bias = 0.0f;
         float m_tanh_bias = 0.0f;
         float m_output = 1.0f;
+
+        /// (tanh(g x + b) - tanh(b)) c.
+        [[nodiscard]] float apply(float x) const TANH_NONBLOCKING_FUNCTION {
+            return (std::tanh((m_gain * x) + m_bias) - m_tanh_bias) * m_output;
+        }
+        /// The coefficients a fraction @p t of the way from @p from to @p to.
+        [[nodiscard]] static Curve lerp(const Curve& from,
+                                        const Curve& to,
+                                        float t) TANH_NONBLOCKING_FUNCTION {
+            const auto at = [t](float a, float b)
+                                TANH_NONBLOCKING_FUNCTION { return a + ((b - a) * t); };
+            return {.m_gain = at(from.m_gain, to.m_gain),
+                    .m_bias = at(from.m_bias, to.m_bias),
+                    .m_tanh_bias = at(from.m_tanh_bias, to.m_tanh_bias),
+                    .m_output = at(from.m_output, to.m_output)};
+        }
 
         friend bool operator==(const Curve&, const Curve&) = default;
     };

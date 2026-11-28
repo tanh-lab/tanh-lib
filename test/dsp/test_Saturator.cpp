@@ -18,49 +18,22 @@
 #include <stdexcept>
 #include <vector>
 
+#include "SaturatorTestHelpers.h"
+
 using thl::core::BufferView;
 using thl::dsp::fft::RealFft;
 using thl::dsp::fx::SaturatorImpl;
 using Factor = thl::dsp::utils::Oversampler::Factor;
 using Filter = thl::dsp::utils::Oversampler::Filter;
-
-/// A saturator with plain settable parameters.
-class TestSaturator : public SaturatorImpl {
-public:
-    using SaturatorImpl::SaturatorImpl;
-
-    float m_drive_db = 0.0f;
-    float m_asymmetry = 0.0f;
-    float m_antialiasing = 1.0f;
-
-    void set_drive_db(float drive_db) TANH_NONBLOCKING_FUNCTION { m_drive_db = drive_db; }
-    void set_asymmetry(float asymmetry) TANH_NONBLOCKING_FUNCTION { m_asymmetry = asymmetry; }
-    void set_antialiasing(bool on) TANH_NONBLOCKING_FUNCTION { m_antialiasing = on ? 1.0f : 0.0f; }
-
-protected:
-    float get_parameter_float(Parameter parameter, uint32_t /*modulation_offset*/) override {
-        switch (parameter) {
-            case Drive: return m_drive_db;
-            case Asymmetry: return m_asymmetry;
-            case Antialiasing: return m_antialiasing;
-            default: return 0.0f;
-        }
-    }
-};
+using saturator_test::amplitude_at;
+using saturator_test::db;
+using saturator_test::k_rate;
+using saturator_test::sine;
+using saturator_test::TestSaturator;
 
 namespace {
 
-constexpr double k_rate = 48000.0;
 constexpr double k_minus_12_dbfs = 0.25;
-
-std::vector<float> sine(size_t frames, double frequency, double amplitude) {
-    std::vector<float> signal(frames);
-    for (size_t n = 0; n < frames; ++n) {
-        signal[n] = static_cast<float>(amplitude * std::sin(2.0 * std::numbers::pi * frequency *
-                                                            static_cast<double>(n) / k_rate));
-    }
-    return signal;
-}
 
 std::vector<float> noise(size_t frames, float amplitude, unsigned seed = 1) {
     std::mt19937 generator(seed);
@@ -93,19 +66,6 @@ TestSaturator settled(float drive_db,
     return saturator;
 }
 
-/// The amplitude of @p signal at @p frequency over its last second (a whole number of periods
-/// for a whole number of Hz, so no window is needed).
-double amplitude_at(std::span<const float> signal, double frequency) {
-    const auto frames = static_cast<size_t>(k_rate);
-    const std::span<const float> second = signal.last(frames);
-    const double w = 2.0 * std::numbers::pi * frequency / k_rate;
-    std::complex<double> sum = 0.0;
-    for (size_t n = 0; n < frames; ++n) {
-        sum += static_cast<double>(second[n]) * std::polar(1.0, -w * static_cast<double>(n));
-    }
-    return 2.0 * std::abs(sum) / static_cast<double>(frames);
-}
-
 /// The RMS of @p signal's last second without its mean (the DC asymmetry rectifies).
 double ac_rms(std::span<const float> signal) {
     const std::span<const float> second = signal.last(static_cast<size_t>(k_rate));
@@ -115,10 +75,6 @@ double ac_rms(std::span<const float> signal) {
     double squares = 0.0;
     for (const float s : second) { squares += (s - mean) * (s - mean); }
     return std::sqrt(squares / static_cast<double>(second.size()));
-}
-
-double db(double ratio) {
-    return 20.0 * std::log10(ratio);
 }
 
 /// Harmonics 1 to @p count of a 1 kHz sine of @p amplitude through the saturator.
