@@ -169,6 +169,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   context uses (`std::nullopt` when none initialised), and `audio_backend_to_string()` /
   `audio_backend_from_string()` give and parse the lower-case names. Tests: `AudioBackend.*`,
   `AudioDeviceManager.*Backend*`. Docs: `audio_io.md`.
+- `AudioDeviceManager::initialise()` takes the device roles to open as a new last parameter,
+  `AudioDeviceManager::DeviceRoles` (a set of `Playback`, `Capture` and `Duplex`, combined
+  with `|`, tested with `&`). The default, `All`, opens every role the given devices allow, as
+  before; `Duplex` alone opens just the duplex device, so a caller with only a duplex callback
+  no longer holds the card with an idle playback and an idle capture device (on raw ALSA
+  without dmix those kept the duplex device from opening). With no requested role open,
+  `initialise()` returns false and leaves every device closed. `open_device_roles()` says
+  which roles opened; the log names the requested and the opened roles, and a device
+  miniaudio fails to open is logged as a warning with miniaudio's reason. Tests:
+  `AudioDeviceManagerRoles.*`, on the null backend. Docs: `audio_io.md`.
 - MIDI as notes, controllers and modulation sources, on top of the packets. `midi::EventStream`
   turns a block's packets into `midi::Event`s once per block: `EventDecoder` gives MIDI 1.0 and
   MIDI 2.0 one float form (7 to 32 bits scaled to 0 to 1, pitch bend to -1 to 1, an RPN / NRPN
