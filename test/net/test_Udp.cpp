@@ -306,7 +306,8 @@ TEST(NetUdp, SendsFromSeveralThreadsWhileItsThreadReceivesAndReplies) {
 }
 
 TEST(NetUdp, RepliesToIpv4FromADualStackSocket) {
-    Inbox replies;  // first: outlives the receivers that write into it
+    Inbox requests;  // first: outlive the receivers that write into them
+    Inbox replies;
     std::atomic<int> failed_replies{0};
     std::optional<UdpReceiver> dual_stack;
     try {
@@ -315,7 +316,8 @@ TEST(NetUdp, RepliesToIpv4FromADualStackSocket) {
     // The handler holds the receiver, not the optional, whose flag its destruction clears
     // before the receiver stops its thread.
     UdpReceiver& server = *dual_stack;
-    server.start([&](std::span<const std::byte>, const Endpoint& from) {
+    server.start([&](std::span<const std::byte> packet, const Endpoint& from) {
+        requests.push(packet, from);
         // An IPv4 client arrives as IPv4 (unmapped) and is answered at the mapped address.
         if (from.m_ipv6 || !server.send(from, message("/reply", 4))) {
             failed_replies.fetch_add(1);
@@ -325,11 +327,13 @@ TEST(NetUdp, RepliesToIpv4FromADualStackSocket) {
     client.start(replies.handler());
     const Endpoint server_endpoint = Endpoint::ipv4(127, 0, 0, 1, server.port());
     ASSERT_TRUE(client.send(server_endpoint, message("/request", 4)));
+    // A socket that is IPv6 only never sees the IPv4 request: the one case to skip. A request
+    // that arrived must be answered.
+    const auto request = requests.pop();
+    if (!request) { GTEST_SKIP() << "this system keeps IPv6 sockets IPv6 only"; }
+    EXPECT_EQ(request->second, Endpoint::ipv4(127, 0, 0, 1, client.port()));
     const auto reply = replies.pop();
-    if (!reply && failed_replies.load() == 0) {
-        GTEST_SKIP() << "this system keeps IPv6 sockets IPv6 only";
-    }
-    ASSERT_TRUE(reply.has_value());
+    ASSERT_TRUE(reply.has_value()) << "the request arrived, the reply did not";
     EXPECT_EQ(text_of(reply->first), "/reply");
     EXPECT_EQ(reply->second, server_endpoint);
     EXPECT_EQ(failed_replies.load(), 0);
