@@ -211,6 +211,20 @@ public:
     };
 
     /**
+     * @brief The xruns the backend reported for one device role.
+     *
+     * @see xrun_counts()
+     */
+    struct XrunCounts {
+        /// Playback side: the device ran out of frames to play.
+        uint64_t m_underruns = 0;
+        /// Capture side: captured frames were lost, the device was not read in time.
+        uint64_t m_overruns = 0;
+
+        friend constexpr bool operator==(const XrunCounts&, const XrunCounts&) = default;
+    };
+
+    /**
      * @brief Callback type for device notification events.
      *
      * This callback is invoked when device events occur, such as the device
@@ -490,6 +504,30 @@ public:
      * @return true if duplex is actively processing audio, false otherwise.
      */
     bool is_duplex_running() const { return m_duplex_running.load(std::memory_order_relaxed); }
+
+    /**
+     * @brief The under- and overruns the backend reported for a device role since the last
+     *        initialise().
+     *
+     * Counted from what miniaudio reports, which depends on the backend (miniaudio 0.11.24):
+     * - ALSA: each -EPIPE miniaudio recovers from. `snd_pcm_readi()` failing with -EPIPE is a
+     *   capture overrun. `snd_pcm_writei()` failing with -EPIPE is a playback xrun the driver
+     *   raised itself; an underrun of the playback ring is not seen, because miniaudio sets the
+     *   playback stop threshold to the boundary, so the kernel lets the ring play on instead
+     *   of stopping it with an xrun.
+     * - Every other backend: not detected, the counts stay 0. miniaudio sends no notification
+     *   for an xrun and logs none outside debug builds of miniaudio itself.
+     *
+     * The playback role only has underruns, the capture role only overruns, the duplex role
+     * both. A role that is not open reads 0. The counts go on through stop and start and keep
+     * their values after shutdown(); initialise() sets them to 0.
+     *
+     * Lock-free, from any thread. The audio thread counts with a relaxed atomic increment.
+     *
+     * @param role The device role to query.
+     * @return The counts of that role.
+     */
+    [[nodiscard]] XrunCounts xrun_counts(DeviceRole role) const;
 
     /**
      * @brief Registers a playback audio callback to receive audio data.

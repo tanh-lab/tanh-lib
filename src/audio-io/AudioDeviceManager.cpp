@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "AudioBackendTable.h"
+#include "XrunMonitor.h"
 #include "miniaudio.h"
 #include "tanh/audio-io/AudioBackend.h"
 #include "tanh/audio-io/AudioDeviceInfo.h"
@@ -21,6 +22,7 @@
 #include "tanh/core/AtomicSharedPtr.h"
 #include "tanh/core/Logger.h"
 #include "tanh/core/threading/RCU.h"
+#include "tanh/utils/RealtimeSanitizer.h"
 
 #if defined(THL_PLATFORM_ANDROID)
 #include <tanh/audio-io/AndroidAudioDevices.h>
@@ -117,6 +119,9 @@ struct AudioDeviceManager::Impl {
 
     LogCallback m_log_callback;
 
+    // The xruns the backend reported, per role: counted on the devices' threads, read anywhere.
+    audio_io::XrunMonitor m_xruns;
+
     // Device names passed to initialise()
     std::string m_output_device_name;
     std::string m_input_device_name;
@@ -152,6 +157,23 @@ void attach_render_clock(ma_device& device, RenderClock& clock) {
     }
 }
 #endif
+
+// alsa_xrun_from_log() matches the two messages miniaudio 0.11.24's ALSA backend logs for an
+// xrun (miniaudio.h:29871, 29926). Check them again in the new version before moving to it.
+static_assert(MA_VERSION_MAJOR == 0 && MA_VERSION_MINOR == 11 && MA_VERSION_REVISION == 24,
+              "the xrun count reads miniaudio 0.11.24's ALSA log messages: check them");
+
+// A log callback of an ALSA context: miniaudio posts an xrun there on the device's own thread,
+// with its log's mutex held, and nothing else reports it. Real-time safe: no allocation, lock
+// or system call of its own.
+void count_alsa_xrun(void* monitor,
+                     ma_uint32 level,
+                     const char* message) TANH_NONBLOCKING_FUNCTION {
+    if (level != MA_LOG_LEVEL_DEBUG) { return; }
+    if (const std::optional<audio_io::XrunSide> side = audio_io::alsa_xrun_from_log(message)) {
+        static_cast<audio_io::XrunMonitor*>(monitor)->count(*side);
+    }
+}
 
 DeviceNotificationType to_notification_type(ma_device_notification_type type) {
     switch (type) {
@@ -306,6 +328,13 @@ AudioDeviceManager::AudioDeviceManager(std::span<const AudioBackend> backends)
                                              &ctx_config,
                                              &m_impl->m_context);
     m_impl->m_context_initialised = (result == MA_SUCCESS);
+
+    // Registered for the context's lifetime, so xruns are counted whether or not a log
+    // callback is set (set_log_callback() registers and unregisters only its own).
+    if (m_impl->m_context_initialised && m_impl->m_context.backend == ma_backend_alsa) {
+        ma_log_register_callback(ma_context_get_log(&m_impl->m_context),
+                                 ma_log_callback_init(&count_alsa_xrun, &m_impl->m_xruns));
+    }
 }
 
 AudioDeviceManager::~AudioDeviceManager() {
@@ -770,6 +799,7 @@ bool AudioDeviceManager::initialise(const AudioDeviceInfo* input_device,
                       share_mode_to_string(share_mode));
 
     shutdown();
+    m_impl->m_xruns.reset();  // no device thread is left to count
 
     m_sample_rate = sample_rate;
     m_num_input_channels = input_device ? num_input_channels : 0;
@@ -982,6 +1012,10 @@ void AudioDeviceManager::shutdown() {
 
     m_impl->m_output_device_name.clear();
     m_impl->m_input_device_name.clear();
+}
+
+AudioDeviceManager::XrunCounts AudioDeviceManager::xrun_counts(DeviceRole role) const {
+    return m_impl->m_xruns.xruns(role);
 }
 
 AudioDeviceManager::DeviceRoles AudioDeviceManager::open_device_roles() const {
@@ -1778,6 +1812,12 @@ void AudioDeviceManager::notification_callback(const void* p_notification_void) 
                                 : impl->m_duplex_render_clock);
     }
 #endif
+
+    // On ALSA the device's own thread, before its first read or write: an xrun the backend
+    // logs on this thread is this role's.
+    if (p_notification->type == ma_device_notification_type_started) {
+        user_data->m_manager->m_impl->m_xruns.device_started(user_data->m_role);
+    }
 
     auto cb = atomic_load(user_data->m_manager->m_notification_callback);
     if (cb) { (*cb)(to_notification_type(p_notification->type)); }

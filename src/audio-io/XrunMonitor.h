@@ -1,0 +1,106 @@
+#pragma once
+
+// The xrun counts of an AudioDeviceManager's devices (AudioDeviceManager::xrun_counts()).
+// Header-only and free of miniaudio, so the tests drive it without a backend that xruns.
+
+#include <tanh/audio-io/AudioDeviceManager.h>
+#include <tanh/core/AbiNamespace.h>
+#include <tanh/utils/RealtimeSanitizer.h>
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+#include <thread>
+
+namespace thl::inline THL_ABI_NAMESPACE::audio_io {
+
+/// The side of a device an xrun was on.
+enum class XrunSide {
+    Playback,  ///< an underrun: the device ran out of frames to play
+    Capture,   ///< an overrun: captured frames were lost
+};
+
+/// The xrun a log message of miniaudio's ALSA backend reports, if it is one. miniaudio 0.11.24
+/// posts "EPIPE (read)\n" when snd_pcm_readi() fails with -EPIPE and "EPIPE (write)\n" when
+/// snd_pcm_writei() does (miniaudio.h:29871 and 29926), at MA_LOG_LEVEL_DEBUG, on the device's
+/// own thread, just before it recovers the PCM; that log line is all the application gets.
+inline std::optional<XrunSide> alsa_xrun_from_log(const char* message) noexcept
+    TANH_NONBLOCKING_FUNCTION {
+    if (message == nullptr) { return std::nullopt; }
+    if (std::strcmp(message, "EPIPE (write)\n") == 0) { return XrunSide::Playback; }
+    if (std::strcmp(message, "EPIPE (read)\n") == 0) { return XrunSide::Capture; }
+    return std::nullopt;
+}
+
+/// Lock-free xrun counts per device role. A backend reports an xrun on the thread of the device
+/// it happened to (ALSA: the device's own thread, which miniaudio runs it on), so count() counts
+/// it for the role whose device was started on the calling thread.
+class XrunMonitor {
+public:
+    using DeviceRole = AudioDeviceManager::DeviceRole;
+    using XrunCounts = AudioDeviceManager::XrunCounts;
+
+    /// Every count to 0 and no device on any thread. Control thread, while no device runs.
+    void reset() noexcept {
+        for (Role& role : m_roles) {
+            role.m_thread.store(std::thread::id{}, std::memory_order_relaxed);
+            role.m_underruns.store(0, std::memory_order_relaxed);
+            role.m_overruns.store(0, std::memory_order_relaxed);
+        }
+    }
+
+    /// The calling thread runs @p role's device. Called from miniaudio's started notification,
+    /// which miniaudio posts on the device's own thread before its first read or write for a
+    /// backend it runs on a thread of its own, ALSA among them (miniaudio.h:42808); that thread
+    /// lives until the device is uninitialised, through every stop and start.
+    void device_started(DeviceRole role) noexcept {
+        at(role).m_thread.store(std::this_thread::get_id(), std::memory_order_relaxed);
+    }
+
+    /// Counts an xrun on the calling thread for the role whose device runs on it; on any other
+    /// thread it is not counted. Real-time safe: lock-free loads and one relaxed increment.
+    void count(XrunSide side) noexcept TANH_NONBLOCKING_FUNCTION {
+        const std::thread::id self = std::this_thread::get_id();
+        for (Role& role : m_roles) {
+            if (role.m_thread.load(std::memory_order_relaxed) != self) { continue; }
+            std::atomic<uint64_t>& counter =
+                side == XrunSide::Playback ? role.m_underruns : role.m_overruns;
+            counter.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+
+    /// The counts of @p role since the last reset(). Any thread.
+    [[nodiscard]] XrunCounts xruns(DeviceRole role) const noexcept {
+        const Role& counts = at(role);
+        return XrunCounts{
+            .m_underruns = counts.m_underruns.load(std::memory_order_relaxed),
+            .m_overruns = counts.m_overruns.load(std::memory_order_relaxed),
+        };
+    }
+
+private:
+    struct Role {
+        std::atomic<std::thread::id> m_thread{};
+        std::atomic<uint64_t> m_underruns{0};
+        std::atomic<uint64_t> m_overruns{0};
+    };
+    static_assert(std::atomic<std::thread::id>::is_always_lock_free,
+                  "count() runs on the audio thread: the thread ids must be lock-free");
+    static_assert(std::atomic<uint64_t>::is_always_lock_free,
+                  "count() runs on the audio thread: the counts must be lock-free");
+
+    static constexpr size_t k_roles = 3;  // DeviceRole::Playback, Capture, Duplex
+
+    Role& at(DeviceRole role) noexcept { return m_roles[static_cast<size_t>(role)]; }
+    [[nodiscard]] const Role& at(DeviceRole role) const noexcept {
+        return m_roles[static_cast<size_t>(role)];
+    }
+
+    std::array<Role, k_roles> m_roles{};
+};
+
+}  // namespace thl::inline THL_ABI_NAMESPACE::audio_io
