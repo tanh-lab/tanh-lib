@@ -27,7 +27,9 @@
 #include <utility>
 
 using thl::peripherals::As5600;
+using thl::peripherals::Bias;
 using thl::peripherals::GpioInput;
+using thl::peripherals::GpioInputSettings;
 using thl::peripherals::I2cDevice;
 using thl::peripherals::ToggleSwitch;
 using namespace std::chrono_literals;
@@ -99,6 +101,45 @@ TEST(PeripheralsDevice, GpioInputReadsTheLine) {
     // Nobody touches the switch: no edge, or one that agrees with the line.
     const std::optional<bool> edge = input.wait_for_edge(50ms);
     if (edge) { EXPECT_EQ(*edge, input.read()); }
+}
+
+// faressc/phonograph-mim#42: after a cold boot a switch on a line still at its power-on
+// pull-down read on although it was open, because the debouncer started from the level before
+// the pull-up. A request with the pull-down just before stands in for the boot. Whether that
+// pull-down outlives the release is up to the GPIO controller; on GPIO21 of a Raspberry Pi 5
+// the power-on bias is a pull-down as well. With the switch closed (the line at ground) every
+// request reads active and the test shows nothing: run it with the switch open.
+TEST(PeripheralsDevice, GpioInputReadsTheLevelOfItsBiasNotOfTheOneBefore) {
+    TANH_REQUIRE_GPIO(device);
+    bool settled = false;
+    {
+        const GpioInput input(device->m_chip, device->m_line);
+        std::this_thread::sleep_for(100ms);  // far past the settle time and the debounce
+        settled = input.read();
+    }
+    std::printf("line %u of %s settles %s with the default pull-up\n",
+                device->m_line,
+                device->m_chip.c_str(),
+                settled ? "active (switch closed?)" : "inactive");
+    const GpioInputSettings pull_down{.m_bias = Bias::PullDown, .m_debounce_us = 0};
+    {
+        const GpioInput pulled_down(device->m_chip, device->m_line, pull_down);
+        std::this_thread::sleep_for(10ms);
+    }
+    {
+        GpioInput input(device->m_chip, device->m_line);
+        EXPECT_EQ(input.read(), settled) << "the level of the pull-down before, not the pull-up";
+        // An edge right after the request would be the change from the old bias to the new.
+        const std::optional<bool> edge = input.wait_for_edge(50ms);
+        EXPECT_FALSE(edge.has_value());
+    }
+    // The switch, which reads the line once at construction, starts at the settled level too.
+    {
+        const GpioInput pulled_down(device->m_chip, device->m_line, pull_down);
+        std::this_thread::sleep_for(10ms);
+    }
+    const ToggleSwitch toggle(device->m_chip, device->m_line);
+    EXPECT_EQ(toggle.is_on(), settled);
 }
 
 TEST(PeripheralsDevice, GpioInputHoldsTheLineUntilItsLastOwnerIsDestroyed) {
