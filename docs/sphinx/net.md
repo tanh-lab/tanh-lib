@@ -60,6 +60,9 @@ Notifications to a subscriber are replies too: they go out from the port it subs
 - The receiver's socket does not block, so `send()` waits for room in a full send buffer (a
   burst such as a `dump`) for up to `UdpReceiver::k_send_timeout_ms` (50), then gives up and
   returns false.
+- A client that has gone (a subscriber that quit) answers a datagram with an ICMP "port
+  unreachable". Winsock reports that as `WSAECONNRESET` on the socket's next receive or send;
+  both classes turn this off (`SIO_UDP_CONNRESET`), so their sockets behave as POSIX ones do.
 
 ## OSC
 
