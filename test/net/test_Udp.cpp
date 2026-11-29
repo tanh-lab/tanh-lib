@@ -5,16 +5,21 @@
 #include <tanh/net/Endpoint.h>
 #include <tanh/net/Udp.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 #include "Inbox.h"
 
@@ -190,4 +195,177 @@ TEST(NetUdp, StopsPromptlyWithoutTraffic) {
     EXPECT_FALSE(receiver.is_running());
     // About one poll interval, with room for a loaded machine.
     EXPECT_LT(took, std::chrono::milliseconds(20 * UdpReceiver::k_poll_interval_ms));
+}
+
+TEST(NetUdp, RepliesFromTheListeningPort) {
+    Inbox requests;  // first: outlive the receivers that write into them
+    Inbox replies;
+    std::atomic<int> failed_replies{0};
+    UdpReceiver server(0, "127.0.0.1");
+    UdpReceiver client(0, "127.0.0.1");
+    // Answers every request from its own socket, on its receiver thread.
+    server.start([&](std::span<const std::byte> packet, const Endpoint& from) {
+        requests.push(packet, from);
+        if (!server.send(from, message("/reply", 1))) { failed_replies.fetch_add(1); }
+    });
+    client.start(replies.handler());
+
+    const Endpoint server_endpoint = Endpoint::ipv4(127, 0, 0, 1, server.port());
+    ASSERT_TRUE(client.send(server_endpoint, message("/request", 1)));
+
+    const auto request = requests.pop();
+    ASSERT_TRUE(request.has_value());
+    EXPECT_EQ(text_of(request->first), "/request");
+    // The client sent from the port it listens on as well.
+    EXPECT_EQ(request->second, Endpoint::ipv4(127, 0, 0, 1, client.port()));
+
+    const auto reply = replies.pop();
+    ASSERT_TRUE(reply.has_value());
+    EXPECT_EQ(text_of(reply->first), "/reply");
+    // The endpoint the request went to: what a client's stateful firewall or NAT matches.
+    EXPECT_EQ(reply->second, server_endpoint);
+    EXPECT_EQ(failed_replies.load(), 0);
+}
+
+TEST(NetUdp, SendsFromItsPortWhetherItsThreadRunsOrNot) {
+    Inbox inbox;  // first: outlives the receiver that writes into it
+    UdpReceiver client(0, "127.0.0.1");
+    client.start(inbox.handler());
+    const Endpoint to = Endpoint::ipv4(127, 0, 0, 1, client.port());
+
+    UdpReceiver server(0, "127.0.0.1");
+    const Endpoint from = Endpoint::ipv4(127, 0, 0, 1, server.port());
+    ASSERT_TRUE(server.send(to, message("/never-started", 1)));
+    auto received = inbox.pop();
+    ASSERT_TRUE(received.has_value());
+    EXPECT_EQ(text_of(received->first), "/never-started");
+    EXPECT_EQ(received->second, from);
+
+    server.start([](std::span<const std::byte>, const Endpoint&) {});
+    server.stop();
+    ASSERT_TRUE(server.send(to, message("/stopped", 2)));
+    received = inbox.pop();
+    ASSERT_TRUE(received.has_value());
+    EXPECT_EQ(text_of(received->first), "/stopped");
+    EXPECT_EQ(received->second, from);
+}
+
+TEST(NetUdp, SendsFromSeveralThreadsWhileItsThreadReceivesAndReplies) {
+    constexpr int k_threads = 4;
+    constexpr int k_per_thread = 25;
+    Inbox inbox;  // first: outlives the receivers that write into it
+    std::atomic<int> failed_sends{0};
+    UdpReceiver server(0, "127.0.0.1");
+    UdpReceiver client(0, "127.0.0.1");
+    // The receiver thread echoes every request on the socket the other threads send on.
+    server.start([&](std::span<const std::byte> packet, const Endpoint& from) {
+        if (!server.send(from, packet)) { failed_sends.fetch_add(1); }
+    });
+    client.start(inbox.handler());
+    const Endpoint to_client = Endpoint::ipv4(127, 0, 0, 1, client.port());
+    const Endpoint to_server = Endpoint::ipv4(127, 0, 0, 1, server.port());
+
+    std::vector<std::thread> senders;
+    senders.reserve(k_threads);
+    for (int t = 0; t < k_threads; ++t) {
+        senders.emplace_back([&, t] {
+            const std::string name = "/thread" + std::to_string(t);
+            for (int i = 0; i < k_per_thread; ++i) {
+                if (!server.send(to_client, message(name, static_cast<uint8_t>(i)))) {
+                    failed_sends.fetch_add(1);
+                }
+                // Paced, so that a small receive buffer (Winsock's) has no reason to drop
+                // anything: this tests concurrent sends, not UDP's capacity.
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        });
+    }
+    for (int i = 0; i < k_per_thread; ++i) {
+        if (!client.send(to_server, message("/echo", static_cast<uint8_t>(i)))) {
+            failed_sends.fetch_add(1);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    for (std::thread& sender : senders) { sender.join(); }
+    EXPECT_EQ(failed_sends.load(), 0);
+
+    // Every datagram once, whole, from the server's port.
+    std::map<std::string, std::set<int>> received;
+    for (int i = 0; i < (k_threads + 1) * k_per_thread; ++i) {
+        const auto packet = inbox.pop();
+        ASSERT_TRUE(packet.has_value()) << "after " << i << " datagrams";
+        EXPECT_EQ(packet->second, to_server);
+        const std::string name = text_of(packet->first);
+        const int value = static_cast<int>(packet->first.back());
+        EXPECT_TRUE(received[name].insert(value).second) << name << " " << value << " twice";
+    }
+    EXPECT_TRUE(inbox.stays_empty());
+    EXPECT_EQ(received.size(), static_cast<size_t>(k_threads + 1));
+    for (const auto& [name, values] : received) {
+        EXPECT_EQ(values.size(), static_cast<size_t>(k_per_thread)) << name;
+    }
+}
+
+TEST(NetUdp, RepliesToIpv4FromADualStackSocket) {
+    Inbox requests;  // first: outlive the receivers that write into them
+    Inbox replies;
+    std::atomic<int> failed_replies{0};
+    std::optional<UdpReceiver> dual_stack;
+    try {
+        dual_stack.emplace(0, "::");
+    } catch (const std::system_error& e) { GTEST_SKIP() << "no IPv6 here: " << e.what(); }
+    // The handler holds the receiver, not the optional, whose flag its destruction clears
+    // before the receiver stops its thread.
+    UdpReceiver& server = *dual_stack;
+    server.start([&](std::span<const std::byte> packet, const Endpoint& from) {
+        requests.push(packet, from);
+        // An IPv4 client arrives as IPv4 (unmapped) and is answered at the mapped address.
+        if (from.m_ipv6 || !server.send(from, message("/reply", 4))) {
+            failed_replies.fetch_add(1);
+        }
+    });
+    UdpReceiver client(0, "127.0.0.1");
+    client.start(replies.handler());
+    const Endpoint server_endpoint = Endpoint::ipv4(127, 0, 0, 1, server.port());
+    ASSERT_TRUE(client.send(server_endpoint, message("/request", 4)));
+    // A socket that is IPv6 only never sees the IPv4 request: the one case to skip. A request
+    // that arrived must be answered.
+    const auto request = requests.pop();
+    if (!request) { GTEST_SKIP() << "this system keeps IPv6 sockets IPv6 only"; }
+    EXPECT_EQ(request->second, Endpoint::ipv4(127, 0, 0, 1, client.port()));
+    const auto reply = replies.pop();
+    ASSERT_TRUE(reply.has_value()) << "the request arrived, the reply did not";
+    EXPECT_EQ(text_of(reply->first), "/reply");
+    EXPECT_EQ(reply->second, server_endpoint);
+    EXPECT_EQ(failed_replies.load(), 0);
+}
+
+TEST(NetUdp, AnIpv4ReceiverCannotSendToIpv6) {
+    UdpReceiver receiver(0, "127.0.0.1");
+    const auto ipv6 = resolve_endpoint("::1", 9);
+    ASSERT_TRUE(ipv6.has_value());
+    ASSERT_TRUE(ipv6->m_ipv6);
+    EXPECT_FALSE(receiver.send(*ipv6, message("/six", 6)));
+}
+
+// The wait for room in a full send buffer (send_whole() in src/net/Udp.cpp) is not forced
+// here: Linux loopback delivers or drops each datagram within sendto(), so the send buffer
+// never stays full and no burst makes a send block deterministically. This only checks the
+// bound the wait keeps: every send() of a burst at a peer that never reads comes back within
+// k_send_timeout_ms (with room for a loaded machine), true or false. The retry after EINTR is
+// not tested either: no test can deliver a signal at that moment.
+TEST(NetUdp, ABurstAtAPeerThatDoesNotReadNeverBlocksForLong) {
+    UdpReceiver deaf(0, "127.0.0.1");  // bound and never started: nothing reads its socket
+    UdpReceiver server(0, "127.0.0.1");
+    const Endpoint to = Endpoint::ipv4(127, 0, 0, 1, deaf.port());
+    const Bytes datagram(8 * 1024, std::byte{0x5A});  // under macOS's 9216-byte UDP maximum
+    auto slowest = std::chrono::steady_clock::duration::zero();
+    int sent = 0;
+    for (int i = 0; i < 128; ++i) {
+        const auto before = std::chrono::steady_clock::now();
+        if (server.send(to, datagram)) { ++sent; }
+        slowest = std::max(slowest, std::chrono::steady_clock::now() - before);
+    }
+    EXPECT_LT(slowest, std::chrono::milliseconds(20 * UdpReceiver::k_send_timeout_ms));
+    EXPECT_GT(sent, 0);  // the first ones fit into the peer's receive buffer at least
 }

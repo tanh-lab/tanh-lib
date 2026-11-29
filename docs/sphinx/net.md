@@ -26,20 +26,43 @@ built, and neither is the bridge, which sends through it.
 `UdpReceiver` binds a port in its constructor (it throws when it cannot; port 0 takes any free
 one, see `port()`), and `start()` runs a thread that hands each datagram to its handler with
 the sender's `Endpoint`. The receive buffer is fixed (64 KiB): no allocation per datagram.
-`UdpSender::send()` sends a datagram to an `Endpoint`, IPv4 or IPv6, and may be called from
-several threads. `resolve_endpoint()` turns a host name or a numeric address into an
-`Endpoint`, `to_string()` prints one.
+`UdpReceiver::send()` sends a datagram from that same socket, so from the port it listens on;
+`UdpSender::send()` sends from an ephemeral port of its own, IPv4 or IPv6. Both may be called
+from several threads at once, the receiver's while its thread runs or not, and both implement
+`DatagramSender`, what a protocol that answers (`osc::StateOscBridge`) sends through.
+`resolve_endpoint()` turns a host name or a numeric address into an `Endpoint`, `to_string()`
+prints one.
 
 ```cpp
 thl::net::UdpReceiver receiver(9000);  // every IPv4 interface; "::" for IPv6 too
-thl::net::UdpSender sender;
 receiver.start([&](std::span<const std::byte> packet, const thl::net::Endpoint& from) {
-    router.dispatch(packet, from);
+    router.dispatch(packet, from);  // a handler answers with receiver.send(from, reply)
 });
 ```
 
+### Replying from the listening port
+
 A reply goes to the endpoint the request came from, so a client that wants answers listens on
-the port it sends from.
+the port it sends from. Send the reply from the port the request went to, through the
+receiver. A client behind a stateful firewall (firewalld, the Windows or macOS firewall) or a
+NAT lets a UDP datagram in only when it matches one the client sent, the same two addresses
+and ports the other way round. A reply from a `UdpSender` comes from another port, so the
+client's firewall sees a new incoming datagram and drops it. Over the loopback interface, or
+between hosts without such a firewall, the two look the same, which is how a test misses it.
+Notifications to a subscriber are replies too: they go out from the port it subscribed at.
+
+- A receiver bound to every interface (`"0.0.0.0"`, `"::"`) sends from the address the
+  system's routing picks for the client: the address the request went to, unless the host has
+  several on that network. Bind to the one the clients use if it has.
+- A receiver bound to `"::"` answers IPv4 clients too where its socket takes IPv4 (they arrive
+  as IPv4, and are reached at their IPv4-mapped address); an IPv4 receiver cannot send to
+  IPv6, and `send()` returns false.
+- The receiver's socket does not block, so `send()` waits for room in a full send buffer (a
+  burst such as a `dump`) for up to `UdpReceiver::k_send_timeout_ms` (50), then gives up and
+  returns false.
+- A client that has gone (a subscriber that quit) answers a datagram with an ICMP "port
+  unreachable". Winsock reports that as `WSAECONNRESET` on the socket's next receive or send;
+  both classes turn this off (`SIO_UDP_CONNRESET`), so their sockets behave as POSIX ones do.
 
 ## OSC
 
@@ -131,7 +154,8 @@ from a value alone has the default range 0..1, so parameters that are set over O
 with a definition. Replies carry the parameter's own type (`d`, `f`, `i`, `T`/`F`, `s`).
 
 ```cpp
-thl::net::osc::StateOscBridge bridge(state, sender);  // prefix "/param"
+// Answers from the port the requests come to (see "Replying from the listening port").
+thl::net::osc::StateOscBridge bridge(state, receiver);  // prefix "/param"
 bridge.set_read_only([](std::string_view path) { return is_startup_parameter(path); });
 bridge.attach(router);
 router.add("/param/save", [&](const auto&, const auto&) { save(state); });
@@ -150,6 +174,8 @@ which notifies nobody, so the bridge never sends from it. The State and the send
 outlive the bridge, and the bridge every dispatch through a router it is attached to.
 Destroy the bridge only after the receiver has stopped and while no other thread writes to the
 State: removing a State listener does not wait for a notification running on another thread.
+With the receiver as the sender, that order is: construct the receiver before the bridge,
+`stop()` it, destroy the bridge, then the receiver.
 
 ## HTTPS asset delivery
 

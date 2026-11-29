@@ -55,7 +55,10 @@ namespace thl::inline THL_ABI_NAMESPACE::net::osc {
 /// the bridge registers with the State before it reads. Subscribers are notified from the
 /// thread that changed a value, through a State listener; ParameterHandle::store() (the audio
 /// thread's way) notifies nobody, so the bridge never sends from the audio thread. Replies
-/// go out through the UdpSender, from its own port, to the endpoint the request came from.
+/// and notifications go out through the sender to the endpoint the request came from. Give
+/// it the UdpReceiver that the requests come to, so they leave from the port the client sent
+/// to: a client behind a stateful firewall or a NAT drops datagrams from any other port, such
+/// as a UdpSender's ephemeral one.
 ///
 /// Lifetime: the State, the sender and the router must outlive the bridge, and the bridge
 /// must outlive every dispatch() through a router it is attached to. Destroy it only after
@@ -67,9 +70,10 @@ public:
     /// Subscribers beyond this many are refused.
     static constexpr size_t k_max_subscribers = 16;
 
-    /// Listens to @p state for subscribers from now on. @p prefix is a plain address (no
+    /// Listens to @p state for subscribers from now on and answers through @p sender (the
+    /// UdpReceiver the requests come to, or a UdpSender). @p prefix is a plain address (no
     /// pattern characters) without a trailing '/'.
-    StateOscBridge(State& state, UdpSender& sender, std::string prefix = "/param");
+    StateOscBridge(State& state, DatagramSender& sender, std::string prefix = "/param");
     /// Stops listening to the State. Only when no other thread dispatches to the bridge or
     /// writes to the State (see the class's lifetime note).
     ~StateOscBridge() override;
@@ -105,7 +109,7 @@ private:
     void send_error(const Endpoint& to, std::string_view path, std::string_view reason);
 
     State& m_state;
-    UdpSender& m_sender;
+    DatagramSender& m_sender;
     std::string m_prefix;
     std::string m_value_address;
     std::string m_error_address;

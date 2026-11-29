@@ -108,7 +108,7 @@ std::optional<std::span<const std::byte>> build_value(std::vector<std::byte>& bu
 
 }  // namespace
 
-StateOscBridge::StateOscBridge(State& state, UdpSender& sender, std::string prefix)
+StateOscBridge::StateOscBridge(State& state, DatagramSender& sender, std::string prefix)
     : m_state(state)
     , m_sender(sender)
     , m_prefix(std::move(prefix))

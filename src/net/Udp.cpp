@@ -67,10 +67,16 @@ const std::error_category& error_category() noexcept {
 void close_socket(NativeSocket socket) noexcept {
     closesocket(socket);
 }
+bool is_interrupted(int error) noexcept {
+    return error == WSAEINTR;
+}
+bool would_block(int error) noexcept {
+    return error == WSAEWOULDBLOCK;
+}
 bool is_transient(int error) noexcept {
-    // WSAEWOULDBLOCK: nothing to read after all; WSAECONNRESET: an ICMP "port unreachable" for
+    // Would block: nothing to read after all; WSAECONNRESET: an ICMP "port unreachable" for
     // an earlier datagram; WSAEMSGSIZE: a datagram larger than the buffer, dropped.
-    return error == WSAEINTR || error == WSAEWOULDBLOCK || error == WSAECONNRESET ||
+    return is_interrupted(error) || would_block(error) || error == WSAECONNRESET ||
            error == WSAEMSGSIZE;
 }
 
@@ -94,8 +100,31 @@ private:
     int m_error = 0;
 };
 
+#if defined(SIO_UDP_CONNRESET)
+constexpr DWORD k_sio_udp_connreset = SIO_UDP_CONNRESET;
+#else
+constexpr DWORD k_sio_udp_connreset = _WSAIOW(IOC_VENDOR, 12);  // as mstcpip.h defines it
+#endif
+
 NativeSocket open_socket(int family) noexcept {
-    return ::socket(family, SOCK_DGRAM, IPPROTO_UDP);
+    const NativeSocket socket = ::socket(family, SOCK_DGRAM, IPPROTO_UDP);
+    if (socket != k_invalid_socket) {
+        // Windows turns an ICMP "port unreachable" for an earlier datagram (a reply to a client
+        // that has gone, a notification to a subscriber that quit) into WSAECONNRESET on the
+        // socket's next receive or send. Off, as an unconnected POSIX socket behaves.
+        BOOL report = FALSE;
+        DWORD returned = 0;
+        ::WSAIoctl(socket,
+                   k_sio_udp_connreset,
+                   &report,
+                   static_cast<DWORD>(sizeof(report)),
+                   nullptr,
+                   0,
+                   &returned,
+                   nullptr,
+                   nullptr);
+    }
+    return socket;
 }
 
 bool set_non_blocking(NativeSocket socket) noexcept {
@@ -119,6 +148,14 @@ bool wait_readable(NativeSocket socket, int timeout_ms) noexcept {
     return WSAPoll(&descriptor, 1, timeout_ms) > 0;
 }
 
+/// Waits until @p socket can send or @p timeout_ms has passed.
+bool wait_writable(NativeSocket socket, int timeout_ms) noexcept {
+    WSAPOLLFD descriptor{};
+    descriptor.fd = socket;
+    descriptor.events = POLLWRNORM;
+    return WSAPoll(&descriptor, 1, timeout_ms) > 0;
+}
+
 /// One datagram into @p buffer: its size, or -1 (see last_error()).
 std::ptrdiff_t receive_from(NativeSocket socket,
                             std::span<std::byte> buffer,
@@ -134,12 +171,16 @@ std::ptrdiff_t receive_from(NativeSocket socket,
                       &from_length);
 }
 
-/// Sends @p packet to @p to: the bytes sent, or -1.
+/// Sends @p packet to @p to: the bytes sent, or -1 (see last_error()).
 std::ptrdiff_t send_to(NativeSocket socket,
                        std::span<const std::byte> packet,
                        const sockaddr_storage& to,
                        AddressLength length) noexcept {
-    if (packet.size() > static_cast<size_t>(INT32_MAX)) { return -1; }
+    if (packet.size() > static_cast<size_t>(INT32_MAX)) {
+        // Set, so a caller does not read a stale error (a WSAEINTR would make it retry).
+        WSASetLastError(WSAEMSGSIZE);
+        return -1;
+    }
     return ::sendto(socket,
                     reinterpret_cast<const char*>(packet.data()),
                     static_cast<int>(packet.size()),
@@ -161,15 +202,20 @@ const std::error_category& error_category() noexcept {
 void close_socket(NativeSocket socket) noexcept {
     ::close(socket);
 }
-bool is_transient(int error) noexcept {
-    // EAGAIN: nothing to read after all (poll() may report a datagram the kernel then drops,
-    // one with a bad checksum); ECONNREFUSED: an ICMP "port unreachable" for an earlier
-    // datagram.
-    if (error == EINTR || error == EAGAIN || error == ECONNREFUSED) { return true; }
+bool is_interrupted(int error) noexcept {
+    return error == EINTR;
+}
+bool would_block(int error) noexcept {
 #if EWOULDBLOCK != EAGAIN
     if (error == EWOULDBLOCK) { return true; }
 #endif
-    return false;
+    return error == EAGAIN;
+}
+bool is_transient(int error) noexcept {
+    // Would block: nothing to read after all (poll() may report a datagram the kernel then
+    // drops, one with a bad checksum); ECONNREFUSED: an ICMP "port unreachable" for an earlier
+    // datagram.
+    return is_interrupted(error) || would_block(error) || error == ECONNREFUSED;
 }
 
 /// POSIX sockets need no initialisation.
@@ -200,6 +246,14 @@ bool wait_readable(NativeSocket socket, int timeout_ms) noexcept {
     pollfd descriptor{};
     descriptor.fd = socket;
     descriptor.events = POLLIN;
+    return ::poll(&descriptor, 1, timeout_ms) > 0;
+}
+
+/// Waits until @p socket can send or @p timeout_ms has passed.
+bool wait_writable(NativeSocket socket, int timeout_ms) noexcept {
+    pollfd descriptor{};
+    descriptor.fd = socket;
+    descriptor.events = POLLOUT;
     return ::poll(&descriptor, 1, timeout_ms) > 0;
 }
 
@@ -275,6 +329,41 @@ AddressLength to_socket_address(const Endpoint& endpoint, sockaddr_storage& stor
     std::memcpy(&address.sin_addr, endpoint.m_address.data(), 4);
     std::memcpy(&storage, &address, sizeof(address));
     return static_cast<AddressLength>(sizeof(address));
+}
+
+/// The IPv4 @p endpoint at its IPv4-mapped IPv6 address (`::ffff:a.b.c.d`), the form in which
+/// a dual-stack socket reaches IPv4 (and in which IPv4 datagrams arrive on it); returns its
+/// length.
+AddressLength to_ipv4_mapped_address(const Endpoint& endpoint, sockaddr_storage& storage) noexcept {
+    Endpoint mapped;
+    std::memcpy(mapped.m_address.data(), k_ipv4_mapped_prefix.data(), k_ipv4_mapped_prefix.size());
+    std::memcpy(mapped.m_address.data() + k_ipv4_mapped_prefix.size(),
+                endpoint.m_address.data(),
+                4);
+    mapped.m_port = endpoint.m_port;
+    mapped.m_ipv6 = true;
+    return to_socket_address(mapped, storage);
+}
+
+/// Sends @p packet whole to @p to on @p socket. A non-blocking socket (a UdpReceiver's)
+/// reports a full send buffer instead of waiting: wait for room once, up to
+/// UdpReceiver::k_send_timeout_ms, rather than drop the datagram or wait for ever. A send
+/// interrupted by a signal is repeated; no test can raise one at that moment, so that branch
+/// is untested.
+bool send_whole(NativeSocket socket,
+                std::span<const std::byte> packet,
+                const sockaddr_storage& to,
+                AddressLength length) noexcept {
+    bool waited = false;
+    while (true) {
+        const std::ptrdiff_t sent = send_to(socket, packet, to, length);
+        if (sent >= 0) { return static_cast<size_t>(sent) == packet.size(); }
+        const int error = last_error();
+        if (is_interrupted(error)) { continue; }
+        if (waited || !would_block(error)) { return false; }
+        waited = true;
+        if (!wait_writable(socket, UdpReceiver::k_send_timeout_ms)) { return false; }
+    }
 }
 
 /// A numeric IPv4 or IPv6 address and @p port as a socket address; nullopt when @p text is
@@ -360,6 +449,7 @@ std::string to_string(const Endpoint& endpoint) {
 struct UdpReceiver::Impl {
     Network m_network;  // first: initialised before the socket, released after it
     NativeSocket m_socket = k_invalid_socket;
+    int m_family = AF_UNSPEC;  // AF_INET or AF_INET6, as bound
     uint16_t m_port = 0;
     std::vector<std::byte> m_buffer;
     Handler m_handler;
@@ -428,14 +518,15 @@ UdpReceiver::UdpReceiver(uint16_t port, const std::string& bind_address)
     }
     const auto& [storage, length] = *address;
 
-    m_impl->m_socket = open_socket(storage.ss_family);
+    m_impl->m_family = static_cast<int>(storage.ss_family);
+    m_impl->m_socket = open_socket(m_impl->m_family);
     if (m_impl->m_socket == k_invalid_socket) {
         throw_socket_error(last_error(), "UdpReceiver: cannot open a socket");
     }
     if (!set_non_blocking(m_impl->m_socket)) {
         throw_socket_error(last_error(), "UdpReceiver: cannot make the socket non-blocking");
     }
-    if (storage.ss_family == AF_INET6) {
+    if (m_impl->m_family == AF_INET6) {
         // "::" takes IPv4 as well where the system allows it (Windows defaults to IPv6 only).
         set_option(m_impl->m_socket, IPPROTO_IPV6, IPV6_V6ONLY, 0);
     }
@@ -479,6 +570,24 @@ bool UdpReceiver::is_running() const noexcept {
 
 uint16_t UdpReceiver::port() const noexcept {
     return m_impl->m_port;
+}
+
+bool UdpReceiver::send(const Endpoint& to, std::span<const std::byte> packet) noexcept {
+    // The socket, its family and the port are fixed after the constructor, so this reads
+    // nothing the receiver thread writes; the system serialises datagrams on one socket.
+    sockaddr_storage storage{};
+    AddressLength length = 0;
+    if (m_impl->m_family == AF_INET6 && !to.m_ipv6) {
+        // An IPv4 endpoint arrives on a dual-stack socket as IPv4-mapped (endpoint_from()
+        // strips the mapping); it is reached the same way. A socket that is IPv6 only
+        // refuses it.
+        length = to_ipv4_mapped_address(to, storage);
+    } else if (m_impl->m_family == AF_INET && to.m_ipv6) {
+        return false;
+    } else {
+        length = to_socket_address(to, storage);
+    }
+    return send_whole(m_impl->m_socket, packet, storage, length);
 }
 
 // ── UdpSender ───────────────────────────────────────────────────────────────
@@ -526,8 +635,7 @@ bool UdpSender::send(const Endpoint& to, std::span<const std::byte> packet) noex
     if (socket == k_invalid_socket) { return false; }
     sockaddr_storage storage{};
     const AddressLength length = to_socket_address(to, storage);
-    const std::ptrdiff_t sent = send_to(socket, packet, storage, length);
-    return sent >= 0 && static_cast<size_t>(sent) == packet.size();
+    return send_whole(socket, packet, storage, length);
 }
 
 }  // namespace thl::inline THL_ABI_NAMESPACE::net
