@@ -59,7 +59,7 @@ void BM_Saturator(benchmark::State& state) {
                                                      static_cast<double>(n) / k_sample_rate));
     }
 
-    for (auto _ : state) {
+    for ([[maybe_unused]] auto _ : state) {
         for (auto& channel : data) { channel = input; }
         saturator.process(thl::core::BufferView(channels.data(), num_channels, k_block));
         benchmark::DoNotOptimize(data.front().data());

@@ -812,12 +812,14 @@ TEST(Saturator, DryLinesUpWithTheWetOfAQuietSignal) {
         TestSaturator saturator = settled(0.0f, 0.0f, Factor::Four, true, filter);
         std::vector<float> wet = input;
         std::vector<float> dry(input.size(), 0.0f);
+        // 24000 frames are not a whole number of blocks: the last one is the 192 that are left.
         for (size_t start = 0; start < wet.size(); start += 256) {
             if (start == 4096) { saturator.set_drive_db(6.0f); }   // out of the bypass
             if (start == 16384) { saturator.set_drive_db(0.0f); }  // back into it
+            const size_t frames = std::min<size_t>(256, wet.size() - start);
             float* w = wet.data() + start;
             float* d = dry.data() + start;
-            saturator.process_with_dry(BufferView(w, 256), 0, BufferView(d, 256));
+            saturator.process_with_dry(BufferView(w, frames), 0, BufferView(d, frames));
         }
         // LowLatency: everywhere. LinearPhase: while the curve runs, past the crossfade in and
         // before the one out (the bypass is undelayed, the Graph's delay of the dry is not).
