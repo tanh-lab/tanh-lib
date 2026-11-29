@@ -5,6 +5,8 @@
 // device and no ALSA.
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -27,7 +29,8 @@ constexpr uint32_t k_bytes_per_frame = 8;  // S32, 2 channels
 struct FakePcm {
     int64_t m_hw = 0;
     int64_t m_appl = 0;
-    long m_writei_error = 0;  // non-zero: snd_pcm_writei() fails with it
+    long m_writei_error = 0;           // non-zero: snd_pcm_writei() fails with it
+    unsigned long m_writei_limit = 0;  // non-zero: it writes at most this many frames at a time
     int m_writei_calls = 0;
     int m_avail_calls = 0;
     uint64_t m_silence_frames = 0;  // frames the lead wrote
@@ -62,9 +65,11 @@ long fake_writei(void* pcm, const void* buffer, unsigned long frames) {
     for (unsigned long i = 0; i < frames * k_bytes_per_frame; ++i) {
         if (bytes[i] != fake->m_silence_byte) { fake->m_silence_was_silent = false; }
     }
-    fake->m_appl += static_cast<int64_t>(frames);
-    fake->m_silence_frames += frames;
-    return static_cast<long>(frames);
+    unsigned long const written =
+        fake->m_writei_limit != 0 ? std::min(frames, fake->m_writei_limit) : frames;
+    fake->m_appl += static_cast<int64_t>(written);
+    fake->m_silence_frames += written;
+    return static_cast<long>(written);
 }
 
 constexpr AlsaPcmCalls k_calls{.m_avail = &fake_avail, .m_writei = &fake_writei};
@@ -132,6 +137,39 @@ TEST_F(AlsaPlaybackLeadTest, AStartThatFallsBehindLateInItsFirstRingsIsStillTheS
     EXPECT_EQ(m_lead.keep_lead(k_period), LeadStep::Started);
     m_pcm.write(k_period);
     EXPECT_EQ(m_pcm.lead(), static_cast<int64_t>(k_ring));
+}
+
+TEST_F(AlsaPlaybackLeadTest, ASecondCorrectionInTheStartsWindowIsAnUnderrun) {
+    EXPECT_EQ(period(), LeadStep::Started);  // behind at the first callback, as every start
+    // Behind again in the next callback, still within the start's two rings: no second start.
+    m_pcm.m_hw += m_pcm.lead() + 100;
+    EXPECT_EQ(m_lead.keep_lead(k_period), LeadStep::Underrun);
+}
+
+TEST_F(AlsaPlaybackLeadTest, AStartsCorrectionInTheLastCallbackOfItsWindowIsTheStarts) {
+    // A start the hardware passes late: ahead for five callbacks (320 frames delivered), behind
+    // at the sixth, whose frames are the last of the window's two rings (384).
+    m_pcm.m_appl = 128;
+    for (int i = 0; i < 5; ++i) { ASSERT_EQ(period(), LeadStep::None); }
+    m_pcm.m_hw += m_pcm.lead() + 50;
+    EXPECT_EQ(m_lead.keep_lead(k_period), LeadStep::Started);
+}
+
+TEST_F(AlsaPlaybackLeadTest, ACorrectionJustPastTheStartsWindowIsAnUnderrun) {
+    // Ahead for six callbacks (the window's 384 frames), behind at the seventh.
+    m_pcm.m_appl = 128;
+    for (int i = 0; i < 6; ++i) { ASSERT_EQ(period(), LeadStep::None); }
+    m_pcm.m_hw += m_pcm.lead() + 50;
+    EXPECT_EQ(m_lead.keep_lead(k_period), LeadStep::Underrun);
+}
+
+TEST_F(AlsaPlaybackLeadTest, APartialWriteGoesOnUntilTheRingIsFull) {
+    // snd_pcm_writei() may write fewer frames than asked: the lead writes on until done.
+    m_pcm.m_writei_limit = 50;
+    m_pcm.m_hw = 300;  // avail 492: 428 frames of silence
+    EXPECT_EQ(m_lead.keep_lead(k_period), LeadStep::Started);
+    EXPECT_EQ(m_pcm.avail(), static_cast<int64_t>(k_period)) << "room for the callback's frames";
+    EXPECT_EQ(m_pcm.m_writei_calls, (428 + 49) / 50);
 }
 
 TEST_F(AlsaPlaybackLeadTest, FallingBehindLaterIsAnUnderrun) {

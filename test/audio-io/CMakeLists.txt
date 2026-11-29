@@ -11,7 +11,8 @@ target_sources(${PROJECT_NAME} PRIVATE
 	test_XrunMonitor.cpp
 )
 
-# The xrun counts and the ALSA log hook are headers private to tanh::AudioIO (src/audio-io).
+# The xrun counts, the ALSA log hook and the playback lead are headers private to tanh::AudioIO
+# (src/audio-io).
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../src/audio-io)
 
 # test_AlsaXrunLog.cpp drives a ma_log of its own. A static tanh_audio_io brings miniaudio's

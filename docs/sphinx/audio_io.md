@@ -160,15 +160,18 @@ see it either. On a phonograph's Scarlett Solo (64-frame periods, a 192-frame ri
 `appl_ptr - hw_ptr` in `/proc/asound/card0/pcm0p/sub0/status` read -66 to -194 in a run that
 clicked and -64 to -132 in one that did not.
 
-So on ALSA playback and duplex devices each callback first asks the playback PCM for its room
-(`snd_pcm_avail()`, on miniaudio's device thread, right before miniaudio writes the callback's
-frames). More room than the ring (`snd_pcm_get_params()`) means that the hardware passed the
-writes: the manager writes silence until the ring is full once the callback's frames follow, so
-the writes are a ring ahead of the hardware again and the output has one gap of silence instead
-of the stale frames (`src/audio-io/AlsaPlaybackLead.h`, `AlsaPlaybackLead.*` on a PCM of the
-test's own). It never writes more than the room the PCM reported, so the write never waits. The
-correction a stream needs at its start, while its callbacks deliver their first two rings of
-frames, is not counted; one after that is an underrun in `xrun_counts()`. After an xrun the
+So on ALSA playback and duplex devices, after each callback (on miniaudio's device thread,
+right before miniaudio writes the callback's frames, counted as the device's frames when
+miniaudio resamples), the manager asks the playback PCM for its room (`snd_pcm_avail()`). More
+room than the ring (`snd_pcm_get_params()`) means that the hardware passed the writes: the
+manager writes silence until the ring is full once the callback's frames follow, so the writes
+are a ring ahead of the hardware again and the output has one gap of silence instead of the
+stale frames (`src/audio-io/AlsaPlaybackLead.h`; `AlsaPlaybackLead.*` and
+`AlsaPlaybackLeadTest.*` on a PCM of the test's own,
+`HardwareTests.DISABLED_AlsaPlaybackWritesStayAheadOfTheHardware` on a card). It never writes
+more than the room the PCM reported, so the write never waits. The first correction after a
+start, if it comes while the stream's callbacks deliver their first two rings of frames, is the
+start's and not counted; every other one is an underrun in `xrun_counts()`. After an xrun the
 driver raised, miniaudio's recovery starts the PCM on an empty ring again, so that underrun
 counts twice, once for the `-EPIPE` and once for the correction. Restoring a real stop
 threshold instead would not do: that recovery would start the PCM on an empty ring after every
@@ -212,10 +215,9 @@ asked.
 Where the device's buffer is all the buffering (ALSA's hardware ring), falling a buffer behind
 means that the ring ran dry (playback) or overflowed (capture). Not every glitch is one: a
 playback ring whose writes fell behind while the callbacks kept time is not (above), and a ring
-that was not
-full the last time the callbacks were on time runs dry sooner. On backends that buffer further
-on their own (a sound server, Core Audio, AAudio) a late callback is a weaker sign. It is not
-an xrun the backend reported, and `xrun_counts()` does not include it.
+that was not full the last time the callbacks were on time runs dry sooner. On backends that
+buffer further on their own (a sound server, Core Audio, AAudio) a late callback is a weaker
+sign. It is not an xrun the backend reported, and `xrun_counts()` does not include it.
 
 ### Choosing a buffer size
 

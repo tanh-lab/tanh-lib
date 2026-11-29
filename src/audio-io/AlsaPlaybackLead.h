@@ -51,27 +51,30 @@ struct AlsaPcmCalls {
 
 /// What AlsaPlaybackLead::keep_lead() did.
 enum class LeadStep : uint8_t {
-    None,      ///< the writes were ahead of the hardware, or there is no PCM: nothing
-    Started,   ///< put them ahead at a stream's start, where miniaudio leaves every stream
-    Underrun,  ///< put them ahead later on: the ring had run dry, an underrun
+    None,     ///< the writes were ahead of the hardware, or there is no PCM: nothing
+    Started,  ///< they were behind at a stream's start, where miniaudio leaves every stream
+    /// They were behind later on, the ring having run dry: an underrun, whether or not the
+    /// silence then went out (a failed write is left to the callback's own write).
+    Underrun,
 };
 
-/// Keeps a playback PCM's writes ahead of its hardware pointer. On the device's thread, before
-/// each callback's frames are written (miniaudio writes them right after the callback returns),
+/// Keeps a playback PCM's writes ahead of its hardware pointer. On the device's thread, right
+/// before a callback's frames are written (miniaudio writes them once the callback returns),
 /// keep_lead() asks the PCM how much room it has: more than its ring means that the hardware
 /// passed the writes, and it writes silence until the ring is full once the callback's frames
 /// follow. The output has a gap of silence there instead of the ring's stale frames, once, and
 /// is a whole ring ahead of the hardware from then on.
 ///
-/// Every stream starts behind, so a correction while its callbacks deliver their first
-/// k_start_rings rings of frames is the start's (LeadStep::Started); one after that is an
-/// underrun (LeadStep::Underrun), which the caller counts.
+/// Every stream starts behind, so the first correction after a start is the start's
+/// (LeadStep::Started) if it comes while the stream's callbacks deliver their first
+/// k_start_rings rings of frames; every other correction is an underrun (LeadStep::Underrun),
+/// which the caller counts.
 class AlsaPlaybackLead {
 public:
-    /// The rings of frames a stream's first callbacks deliver during which a correction is the
-    /// start's: the hardware pointer of an empty-started PCM is ahead by the time the first
-    /// callback's frames are written, and a USB driver may report its progress in steps of a
-    /// few packets.
+    /// The rings of frames a stream's first callbacks deliver within which its first correction
+    /// is the start's: the hardware pointer of an empty-started PCM is ahead by the time the
+    /// first callback's frames are written, but a USB driver may report its progress in steps
+    /// of a few packets, so it may show a callback or two later.
     static constexpr uint64_t k_start_rings = 2;
 
     /// For @p pcm, through @p calls: a ring of @p ring_frames frames of @p bytes_per_frame bytes,
@@ -107,18 +110,21 @@ public:
     /// thread before the device starts, the device's own when the backend starts it.
     void restart() noexcept { m_restart.store(true, std::memory_order_relaxed); }
 
-    /// Before a callback's @p frames are written, on the device's thread. No allocation and no
-    /// lock; one snd_pcm_avail() (a system call) per callback and, behind, one snd_pcm_writei()
-    /// per ring of silence, like the write miniaudio does after the callback. Never more than
-    /// the room the PCM reported, so the write never waits.
+    /// Right before @p frames frames of the device's are written, on its thread. No allocation
+    /// and no lock, but system calls: one snd_pcm_avail() per callback and, behind, one
+    /// snd_pcm_writei() per ring of silence, like the write miniaudio does after the callback,
+    /// which is why it is not TANH_NONBLOCKING_FUNCTION (alsa-lib behind function pointers).
+    /// Never more than the room the PCM reported, so the write never waits.
     LeadStep keep_lead(uint32_t frames) noexcept {
         if (!active()) { return LeadStep::None; }
         if (m_restart.load(std::memory_order_relaxed) &&
             m_restart.exchange(false, std::memory_order_relaxed)) {
-            m_since_start = 0;
+            m_frames_since_start = 0;
+            m_start_pending = true;
         }
-        bool const starting = m_since_start < k_start_rings * m_ring_frames;
-        m_since_start += frames;
+        uint64_t const start_window = k_start_rings * m_ring_frames;
+        bool const in_start = m_frames_since_start < start_window;
+        if (in_start) { m_frames_since_start += frames; }
         uint64_t left = silence_to_lead(m_calls.m_avail(m_pcm), m_ring_frames, frames);
         if (left == 0) { return LeadStep::None; }
         while (left > 0) {
@@ -127,7 +133,9 @@ public:
             if (written <= 0) { break; }  // an error: the callback's own write meets it
             left -= std::min(static_cast<uint64_t>(written), left);
         }
-        return starting ? LeadStep::Started : LeadStep::Underrun;
+        bool const the_starts = m_start_pending && in_start;
+        m_start_pending = false;
+        return the_starts ? LeadStep::Started : LeadStep::Underrun;
     }
 
 private:
@@ -136,7 +144,9 @@ private:
     uint64_t m_ring_frames = 0;
     std::vector<uint8_t> m_silence;  // one ring
     std::atomic<bool> m_restart{true};
-    uint64_t m_since_start = 0;  // frames the callbacks delivered since the start; device thread
+    // The device's thread only.
+    uint64_t m_frames_since_start = 0;  // delivered since the start, up to the start's window
+    bool m_start_pending = false;       // the start's correction has not come yet
 };
 
 }  // namespace thl::inline THL_ABI_NAMESPACE::audio_io
