@@ -201,6 +201,20 @@ audio_io::BufferSide buffer_side(const DeviceSide& side) {
     };
 }
 
+/// The late-callback timing of @p role's device: its buffer and the callbacks' rate, or none
+/// when the role did not open.
+audio_io::RoleTiming role_timing(bool opened,
+                                 const ma_device& device,
+                                 AudioDeviceManager::DeviceRole role) {
+    if (!opened) { return {}; }
+    return audio_io::RoleTiming{
+        .m_late_after_ns = audio_io::late_after_ns(role,
+                                                   buffer_side(device.playback),
+                                                   buffer_side(device.capture)),
+        .m_sample_rate = device.sampleRate,
+    };
+}
+
 DeviceType to_device_type(ma_device_type type) {
     switch (type) {
         case ma_device_type_playback: return DeviceType::Playback;
@@ -728,12 +742,6 @@ bool AudioDeviceManager::try_initialise_device(DeviceRole role,
     }
 #endif
 
-    // Callbacks a buffer behind the frames they delivered are late (late_callback_count()).
-    m_impl->m_xruns.set_timing(
-        role,
-        audio_io::late_after_ns(role, buffer_side(device->playback), buffer_side(device->capture)),
-        device->sampleRate);
-
     // --- Resolve actual period size ---
     uint32_t resolved_period_size = 0;
 #if defined(THL_PLATFORM_ANDROID)
@@ -817,7 +825,6 @@ bool AudioDeviceManager::initialise(const AudioDeviceInfo* input_device,
                       share_mode_to_string(share_mode));
 
     shutdown();
-    m_impl->m_xruns.reset();  // no device thread is left to count
 
     m_sample_rate = sample_rate;
     m_num_input_channels = input_device ? num_input_channels : 0;
@@ -865,6 +872,19 @@ bool AudioDeviceManager::initialise(const AudioDeviceInfo* input_device,
                               num_output_channels,
                               share_mode);
     }
+
+    // The counts from 0 and each opened role's timing, before any of the devices starts.
+    m_impl->m_xruns.reset({
+        role_timing(m_impl->m_playback_device_initialised,
+                    m_impl->m_playback_device,
+                    DeviceRole::Playback),
+        role_timing(m_impl->m_capture_device_initialised,
+                    m_impl->m_capture_device,
+                    DeviceRole::Capture),
+        role_timing(m_impl->m_duplex_device_initialised,
+                    m_impl->m_duplex_device,
+                    DeviceRole::Duplex),
+    });
 
     const DeviceRoles opened_roles = open_device_roles();
     thl::Logger::logf(opened_roles == DeviceRoles::None ? thl::Logger::LogLevel::Warning

@@ -14,6 +14,7 @@
 
 using thl::AudioDeviceManager;
 using thl::audio_io::alsa_xrun_from_log;
+using thl::audio_io::RoleTiming;
 using thl::audio_io::XrunMonitor;
 using thl::audio_io::XrunSide;
 using DeviceRole = AudioDeviceManager::DeviceRole;
@@ -164,8 +165,9 @@ constexpr int64_t k_buffer_ns = 30 * k_ms;
 /// A monitor timing the duplex role, and a clock that its callbacks start on.
 struct Timed {
     Timed() {
-        m_monitor.set_timing(DeviceRole::Duplex, k_buffer_ns, k_rate);
-        m_monitor.restart(DeviceRole::Duplex);
+        m_monitor.reset({RoleTiming{},
+                         RoleTiming{},
+                         RoleTiming{.m_late_after_ns = k_buffer_ns, .m_sample_rate = k_rate}});
     }
 
     /// A callback of one block, @p gap_ns after the previous one (the first: at 0).
@@ -271,8 +273,9 @@ TEST(XrunMonitor, NoTimingCountsNoLateCallback) {
     for (const auto& [late_after_ns, sample_rate] :
          {std::pair<int64_t, uint32_t>{0, k_rate}, std::pair<int64_t, uint32_t>{k_buffer_ns, 0}}) {
         XrunMonitor monitor;
-        monitor.set_timing(DeviceRole::Capture, late_after_ns, sample_rate);
-        monitor.restart(DeviceRole::Capture);
+        monitor.reset({RoleTiming{},
+                       RoleTiming{.m_late_after_ns = late_after_ns, .m_sample_rate = sample_rate},
+                       RoleTiming{}});
         monitor.callback_started(DeviceRole::Capture, 0, k_block);
         monitor.callback_started(DeviceRole::Capture, 1000 * k_ms, k_block);
         EXPECT_EQ(monitor.late_callbacks(DeviceRole::Capture), 0u);

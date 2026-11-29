@@ -71,6 +71,15 @@ inline int64_t late_after_ns(AudioDeviceManager::DeviceRole role,
     return 0;
 }
 
+/// What the timing of one role's callbacks needs (XrunMonitor::callback_started()).
+struct RoleTiming {
+    /// Late once the callbacks fall this far behind: the device's buffer (late_after_ns());
+    /// 0 counts none.
+    int64_t m_late_after_ns = 0;
+    /// The rate of the frames the callbacks deliver; 0 counts none.
+    uint32_t m_sample_rate = 0;
+};
+
 /// Lock-free xrun counts per device role. A backend reports an xrun on the thread of the device
 /// it happened to (ALSA: the device's own thread, which miniaudio runs it on), so count() counts
 /// it for the role whose device was started on the calling thread. Beside them, per role, the
@@ -81,28 +90,29 @@ public:
     using DeviceRole = AudioDeviceManager::DeviceRole;
     using XrunCounts = AudioDeviceManager::XrunCounts;
 
-    /// Every count to 0, no device on any thread and no callback late. Control thread, while no
-    /// device runs.
-    void reset() noexcept {
-        for (Role& role : m_roles) {
+    /// One per DeviceRole, indexed by it.
+    static constexpr size_t k_roles = 3;
+    static_assert(static_cast<size_t>(DeviceRole::Playback) == 0 &&
+                      static_cast<size_t>(DeviceRole::Capture) == 1 &&
+                      static_cast<size_t>(DeviceRole::Duplex) == k_roles - 1,
+                  "the roles are indexed by DeviceRole: Playback, Capture, Duplex");
+
+    /// Every count to 0 and no device on any thread; each role's timing from @p timing (a role
+    /// without a device: {}), its next callback its first. The control thread, once the devices
+    /// are open and before any of them starts.
+    void reset(const std::array<RoleTiming, k_roles>& timing = {}) noexcept {
+        for (size_t i = 0; i < k_roles; ++i) {
+            Role& role = m_roles[i];
             role.m_thread.store(std::thread::id{}, std::memory_order_relaxed);
             role.m_underruns.store(0, std::memory_order_relaxed);
             role.m_overruns.store(0, std::memory_order_relaxed);
-            role.m_late_after_ns.store(0, std::memory_order_relaxed);
-            role.m_sample_rate.store(0, std::memory_order_relaxed);
+            role.m_late_after_ns.store(timing[i].m_late_after_ns, std::memory_order_relaxed);
+            role.m_sample_rate.store(timing[i].m_sample_rate, std::memory_order_relaxed);
             role.m_previous_start_ns.store(k_no_callback, std::memory_order_relaxed);
             role.m_previous_frames.store(0, std::memory_order_relaxed);
             role.m_lag_ns.store(0, std::memory_order_relaxed);
             role.m_late_callbacks.store(0, std::memory_order_relaxed);
         }
-    }
-
-    /// @p role's callbacks are late once they fall more than @p late_after_ns behind the frames
-    /// they deliver at @p sample_rate (callback_started()); 0 for either counts none. Control
-    /// thread, while the role's device is stopped.
-    void set_timing(DeviceRole role, int64_t late_after_ns, uint32_t sample_rate) noexcept {
-        at(role).m_late_after_ns.store(late_after_ns, std::memory_order_relaxed);
-        at(role).m_sample_rate.store(sample_rate, std::memory_order_relaxed);
     }
 
     /// The next callback of @p role is its first, never late. Control thread, before the role's
@@ -212,8 +222,6 @@ private:
                   "count() runs on the audio thread: the thread ids must be lock-free");
     static_assert(std::atomic<uint64_t>::is_always_lock_free,
                   "count() runs on the audio thread: the counts must be lock-free");
-
-    static constexpr size_t k_roles = 3;  // DeviceRole::Playback, Capture, Duplex
 
     Role& at(DeviceRole role) noexcept { return m_roles[static_cast<size_t>(role)]; }
     [[nodiscard]] const Role& at(DeviceRole role) const noexcept {
