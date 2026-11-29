@@ -13,8 +13,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
-#include <optional>
 #include <thread>
 
 namespace thl::inline THL_ABI_NAMESPACE::audio_io {
@@ -24,18 +22,6 @@ enum class XrunSide {
     Playback,  ///< an underrun: the device ran out of frames to play
     Capture,   ///< an overrun: captured frames were lost
 };
-
-/// The xrun a log message of miniaudio's ALSA backend reports, if it is one. miniaudio 0.11.24
-/// posts "EPIPE (read)\n" when snd_pcm_readi() fails with -EPIPE and "EPIPE (write)\n" when
-/// snd_pcm_writei() does (miniaudio.h:29871 and 29926), at MA_LOG_LEVEL_DEBUG, on the device's
-/// own thread, just before it recovers the PCM; that log line is all the application gets.
-inline std::optional<XrunSide> alsa_xrun_from_log(const char* message) noexcept
-    TANH_NONBLOCKING_FUNCTION {
-    if (message == nullptr) { return std::nullopt; }
-    if (std::strcmp(message, "EPIPE (write)\n") == 0) { return XrunSide::Playback; }
-    if (std::strcmp(message, "EPIPE (read)\n") == 0) { return XrunSide::Capture; }
-    return std::nullopt;
-}
 
 /// One side (playback or capture) of a device, as miniaudio reports it once the device is open.
 struct BufferSide {

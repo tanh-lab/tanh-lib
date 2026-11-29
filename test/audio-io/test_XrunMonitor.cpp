@@ -1,40 +1,23 @@
-// The xrun counts behind AudioDeviceManager::xrun_counts() (src/audio-io/XrunMonitor.h): which
-// of miniaudio's ALSA log messages are xruns, and that an xrun is counted for the role whose
-// device runs on the thread that reports it. No backend here xruns on demand, so the threads
-// stand in for the devices' threads. Then the late callbacks behind late_callback_count().
+// The xrun counts behind AudioDeviceManager::xrun_counts() (src/audio-io/XrunMonitor.h): that
+// an xrun is counted for the role whose device runs on the thread that reports it. No backend
+// here xruns on demand, so the threads stand in for the devices' threads. Then the late
+// callbacks behind late_callback_count(), on a clock of the test's own. Which log lines are
+// xruns, and the hook on miniaudio's log: test_AlsaXrunLog.cpp.
 #include <gtest/gtest.h>
 #include <tanh/audio-io/AudioDeviceManager.h>
 
 #include <cstdint>
-#include <optional>
 #include <thread>
 #include <utility>
 
 #include "XrunMonitor.h"
 
 using thl::AudioDeviceManager;
-using thl::audio_io::alsa_xrun_from_log;
 using thl::audio_io::RoleTiming;
 using thl::audio_io::XrunMonitor;
 using thl::audio_io::XrunSide;
 using DeviceRole = AudioDeviceManager::DeviceRole;
 using XrunCounts = AudioDeviceManager::XrunCounts;
-
-TEST(AlsaXrunLog, TheTwoEpipeMessagesAreTheXruns) {
-    EXPECT_EQ(alsa_xrun_from_log("EPIPE (write)\n"), std::optional(XrunSide::Playback));
-    EXPECT_EQ(alsa_xrun_from_log("EPIPE (read)\n"), std::optional(XrunSide::Capture));
-}
-
-TEST(AlsaXrunLog, NothingElseIsAnXrun) {
-    // What miniaudio 0.11.24 logs around them, and near misses.
-    EXPECT_EQ(alsa_xrun_from_log("[ALSA] Failed to recover device after underrun."), std::nullopt);
-    EXPECT_EQ(alsa_xrun_from_log("[ALSA] Failed to start device after underrun."), std::nullopt);
-    EXPECT_EQ(alsa_xrun_from_log("[ALSA] POLLIN set for wakeupfd\n"), std::nullopt);
-    EXPECT_EQ(alsa_xrun_from_log("EPIPE (write)"), std::nullopt);
-    EXPECT_EQ(alsa_xrun_from_log("EPIPE (read)\nmore"), std::nullopt);
-    EXPECT_EQ(alsa_xrun_from_log(""), std::nullopt);
-    EXPECT_EQ(alsa_xrun_from_log(nullptr), std::nullopt);
-}
 
 TEST(XrunMonitor, StartsAtZero) {
     const XrunMonitor monitor;

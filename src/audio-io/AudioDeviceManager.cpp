@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "AlsaXrunLog.h"
 #include "AudioBackendTable.h"
 #include "XrunMonitor.h"
 #include "miniaudio.h"
@@ -23,7 +24,6 @@
 #include "tanh/core/Clock.h"
 #include "tanh/core/Logger.h"
 #include "tanh/core/threading/RCU.h"
-#include "tanh/utils/RealtimeSanitizer.h"
 
 #if defined(THL_PLATFORM_ANDROID)
 #include <tanh/audio-io/AndroidAudioDevices.h>
@@ -158,23 +158,6 @@ void attach_render_clock(ma_device& device, RenderClock& clock) {
     }
 }
 #endif
-
-// alsa_xrun_from_log() matches the two messages miniaudio 0.11.24's ALSA backend logs for an
-// xrun (miniaudio.h:29871, 29926). Check them again in the new version before moving to it.
-static_assert(MA_VERSION_MAJOR == 0 && MA_VERSION_MINOR == 11 && MA_VERSION_REVISION == 24,
-              "the xrun count reads miniaudio 0.11.24's ALSA log messages: check them");
-
-// A log callback of an ALSA context: miniaudio posts an xrun there on the device's own thread,
-// with its log's mutex held, and nothing else reports it. Real-time safe: no allocation, lock
-// or system call of its own.
-void count_alsa_xrun(void* monitor,
-                     ma_uint32 level,
-                     const char* message) TANH_NONBLOCKING_FUNCTION {
-    if (level != MA_LOG_LEVEL_DEBUG) { return; }
-    if (const std::optional<audio_io::XrunSide> side = audio_io::alsa_xrun_from_log(message)) {
-        static_cast<audio_io::XrunMonitor*>(monitor)->count(*side);
-    }
-}
 
 DeviceNotificationType to_notification_type(ma_device_notification_type type) {
     switch (type) {
@@ -358,8 +341,8 @@ AudioDeviceManager::AudioDeviceManager(std::span<const AudioBackend> backends)
     // Registered for the context's lifetime, so xruns are counted whether or not a log
     // callback is set (set_log_callback() registers and unregisters only its own).
     if (m_impl->m_context_initialised && m_impl->m_context.backend == ma_backend_alsa) {
-        ma_log_register_callback(ma_context_get_log(&m_impl->m_context),
-                                 ma_log_callback_init(&count_alsa_xrun, &m_impl->m_xruns));
+        audio_io::register_alsa_xrun_counter(*ma_context_get_log(&m_impl->m_context),
+                                             m_impl->m_xruns);
     }
 }
 
