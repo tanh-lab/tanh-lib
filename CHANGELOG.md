@@ -263,8 +263,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   last `initialise()`. `xrun_counts()` (`AudioDeviceManager::XrunCounts`) has the under- and
   overruns the backend reported: through miniaudio 0.11.24 only ALSA reports any, a capture
   overrun or a playback xrun the driver raises, which miniaudio logs and a log callback counts
-  for the role whose device runs on the logging thread; a playback ring that runs dry is not
-  reported. `late_callback_count()` times the callbacks on every backend: how often they fell
+  for the role whose device runs on the logging thread, and the corrections of a playback ring
+  whose writes fell behind (see Fixed). `late_callback_count()` times the callbacks on every backend: how often they fell
   a whole buffer (period × periods, at least two) behind the frames they delivered, the lag
   adding up from callback to callback, so a sustained overload counts as well as one long gap.
   Why, backend by backend, and what the buffer is on ALSA: `audio_io.md`, "Counting xruns".
@@ -698,6 +698,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Fixed
 
+- `AudioDeviceManager` keeps an ALSA playback or duplex device's writes ahead of the hardware
+  pointer. miniaudio 0.11.24 starts the playback PCM on an empty ring and never stops it, so the
+  writes could stay behind the hardware for the whole run, which then played the frames of one
+  and two rings earlier: a click on every sound that starts out of silence, in some runs and not
+  in others, reported by nothing (#156). Each callback now checks the PCM's room first and,
+  behind, writes silence until the ring is full; a correction past a stream's start counts as an
+  underrun in `xrun_counts()`. Tests: `AlsaPlaybackLead.*`, `AlsaPlaybackLeadTest.*`. Docs:
+  `audio_io.md`, "A playback ring the writes fell behind".
 - `AudioDeviceManager::add_playback_callback()`, `add_capture_callback()` and
   `add_duplex_callback()` call `prepare_to_play()` before the callback joins the list the audio
   thread reads, as documented. On a running device the audio thread could call `process()` on a

@@ -112,7 +112,7 @@ began and ended, and unlocked, none of them an xrun.
 
 | Backend | Counted |
 |---|---|
-| ALSA | Capture overruns, and playback xruns the driver raises itself. Not a playback ring that runs dry (below). |
+| ALSA | Capture overruns, playback xruns the driver raises itself, and a playback ring whose writes the hardware passed, which the manager corrects (below). |
 | WASAPI | Nothing. miniaudio sees a capture discontinuity (`AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY`) and logs it as such only when miniaudio itself is built with `MA_DEBUG_OUTPUT` (`miniaudio.h`, 24782 to 24791). A duplex device also logs its recovery from one ("Data discontinuity recovery: ..."), without that define, when it empties the buffer or fails (24826 to 24851), not for every discontinuity. Neither is counted: the log callback is registered on ALSA contexts alone. |
 | Every other backend | Nothing. miniaudio queries none of the native counters (AAudio's `AAudioStream_getXRunCount()`, JACK's xrun callback, PulseAudio's underflow callback, Core Audio's processor overload) and reports nothing. |
 
@@ -141,9 +141,38 @@ compiled out at 29273), which alsa-lib documents as disabling the automatic stop
 will do the endless loop in the ring buffer". The kernel's underrun check
 (`snd_pcm_update_state()`, Linux 6.12: avail at or above the stop threshold, where avail is
 always below the boundary) then never fires, so a playback ring that runs dry plays on with
-what it held before, and nothing reports it. What still reaches `snd_pcm_writei()` as
+what it held before, and alsa-lib reports nothing. What still reaches `snd_pcm_writei()` as
 `-EPIPE` is an xrun the driver raises itself (`snd_pcm_stop_xrun()`, or its pointer callback
 returning `SNDRV_PCM_POS_XRUN`), and that is counted as an underrun.
+
+#### A playback ring the writes fell behind
+
+miniaudio also starts every ALSA playback PCM on an empty ring (`ma_device_start__alsa()`,
+29690 to 29700: "the device is started without any data in the internal buffer which will
+result in an immediate underrun"). With the stop threshold at the boundary that underrun stops
+nothing: the hardware pointer runs on from the start, and the writes land wherever the start's
+timing put them, behind it. A duplex device's loop is paced by its capture side, on the same
+clock, so the offset holds for the whole run. The hardware then plays what was written one ring
+earlier, and two rings earlier whenever the lag reaches the ring: jumps of a ring (4 ms at 192
+frames and 48 kHz) that click on a sound starting out of silence, the same click every time,
+in some runs and not in others. The callbacks are on time, so `late_callback_count()` does not
+see it either. On a phonograph's Scarlett Solo (64-frame periods, a 192-frame ring),
+`appl_ptr - hw_ptr` in `/proc/asound/card0/pcm0p/sub0/status` read -66 to -194 in a run that
+clicked and -64 to -132 in one that did not.
+
+So on ALSA playback and duplex devices each callback first asks the playback PCM for its room
+(`snd_pcm_avail()`, on miniaudio's device thread, right before miniaudio writes the callback's
+frames). More room than the ring (`snd_pcm_get_params()`) means that the hardware passed the
+writes: the manager writes silence until the ring is full once the callback's frames follow, so
+the writes are a ring ahead of the hardware again and the output has one gap of silence instead
+of the stale frames (`src/audio-io/AlsaPlaybackLead.h`, `AlsaPlaybackLead.*` on a PCM of the
+test's own). It never writes more than the room the PCM reported, so the write never waits. The
+correction a stream needs at its start, while its callbacks deliver their first two rings of
+frames, is not counted; one after that is an underrun in `xrun_counts()`. After an xrun the
+driver raised, miniaudio's recovery starts the PCM on an empty ring again, so that underrun
+counts twice, once for the `-EPIPE` and once for the correction. Restoring a real stop
+threshold instead would not do: that recovery would start the PCM on an empty ring after every
+underrun.
 
 ### Timing the callbacks: `late_callback_count()`
 
@@ -181,8 +210,9 @@ periods as the period (29399 to 29427). The card may round both. With the phonog
 asked.
 
 Where the device's buffer is all the buffering (ALSA's hardware ring), falling a buffer behind
-means that the ring ran dry (playback) or overflowed (capture): this is how a playback ring
-that runs dry, which nothing else reports, shows. Not every glitch is one: a ring that was not
+means that the ring ran dry (playback) or overflowed (capture). Not every glitch is one: a
+playback ring whose writes fell behind while the callbacks kept time is not (above), and a ring
+that was not
 full the last time the callbacks were on time runs dry sooner. On backends that buffer further
 on their own (a sound server, Core Audio, AAudio) a late callback is a weaker sign. It is not
 an xrun the backend reported, and `xrun_counts()` does not include it.
