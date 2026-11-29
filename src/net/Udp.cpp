@@ -100,8 +100,31 @@ private:
     int m_error = 0;
 };
 
+#if defined(SIO_UDP_CONNRESET)
+constexpr DWORD k_sio_udp_connreset = SIO_UDP_CONNRESET;
+#else
+constexpr DWORD k_sio_udp_connreset = _WSAIOW(IOC_VENDOR, 12);  // as mstcpip.h defines it
+#endif
+
 NativeSocket open_socket(int family) noexcept {
-    return ::socket(family, SOCK_DGRAM, IPPROTO_UDP);
+    const NativeSocket socket = ::socket(family, SOCK_DGRAM, IPPROTO_UDP);
+    if (socket != k_invalid_socket) {
+        // Windows turns an ICMP "port unreachable" for an earlier datagram (a reply to a client
+        // that has gone, a notification to a subscriber that quit) into WSAECONNRESET on the
+        // socket's next receive or send. Off, as an unconnected POSIX socket behaves.
+        BOOL report = FALSE;
+        DWORD returned = 0;
+        ::WSAIoctl(socket,
+                   k_sio_udp_connreset,
+                   &report,
+                   static_cast<DWORD>(sizeof(report)),
+                   nullptr,
+                   0,
+                   &returned,
+                   nullptr,
+                   nullptr);
+    }
+    return socket;
 }
 
 bool set_non_blocking(NativeSocket socket) noexcept {
@@ -148,12 +171,16 @@ std::ptrdiff_t receive_from(NativeSocket socket,
                       &from_length);
 }
 
-/// Sends @p packet to @p to: the bytes sent, or -1.
+/// Sends @p packet to @p to: the bytes sent, or -1 (see last_error()).
 std::ptrdiff_t send_to(NativeSocket socket,
                        std::span<const std::byte> packet,
                        const sockaddr_storage& to,
                        AddressLength length) noexcept {
-    if (packet.size() > static_cast<size_t>(INT32_MAX)) { return -1; }
+    if (packet.size() > static_cast<size_t>(INT32_MAX)) {
+        // Set, so a caller does not read a stale error (a WSAEINTR would make it retry).
+        WSASetLastError(WSAEMSGSIZE);
+        return -1;
+    }
     return ::sendto(socket,
                     reinterpret_cast<const char*>(packet.data()),
                     static_cast<int>(packet.size()),
