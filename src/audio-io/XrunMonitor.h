@@ -14,7 +14,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <limits>
 #include <optional>
 #include <thread>
 
@@ -108,17 +107,19 @@ public:
             role.m_overruns.store(0, std::memory_order_relaxed);
             role.m_late_after_ns.store(timing[i].m_late_after_ns, std::memory_order_relaxed);
             role.m_sample_rate.store(timing[i].m_sample_rate, std::memory_order_relaxed);
-            role.m_previous_start_ns.store(k_no_callback, std::memory_order_relaxed);
-            role.m_previous_frames.store(0, std::memory_order_relaxed);
+            role.m_restart.store(true, std::memory_order_relaxed);
             role.m_lag_ns.store(0, std::memory_order_relaxed);
             role.m_late_callbacks.store(0, std::memory_order_relaxed);
         }
     }
 
-    /// The next callback of @p role is its first, never late. Control thread, before the role's
-    /// device starts.
+    /// The next callback of @p role is its first: never late, the lag from 0. Any thread, also
+    /// while the role's callbacks run: the control thread before the device starts, miniaudio's
+    /// notifications when the backend restarts the stream itself (rerouted, interruption ended),
+    /// so the pause is not taken for a late callback. The callback that consumes it (an atomic
+    /// exchange) is the first; one that is already running when it comes is timed as before.
     void restart(DeviceRole role) noexcept {
-        at(role).m_previous_start_ns.store(k_no_callback, std::memory_order_relaxed);
+        at(role).m_restart.store(true, std::memory_order_relaxed);
     }
 
     /// A callback of @p role that delivers @p frames starts at @p now_ns (core::uptime_ns()).
@@ -135,13 +136,15 @@ public:
                           int64_t now_ns,
                           uint32_t frames) noexcept TANH_NONBLOCKING_FUNCTION {
         Role& timing = at(role);
+        const bool first = timing.m_restart.load(std::memory_order_relaxed) &&
+                           timing.m_restart.exchange(false, std::memory_order_relaxed);
         const int64_t previous_start = timing.m_previous_start_ns.load(std::memory_order_relaxed);
         const uint32_t previous_frames = timing.m_previous_frames.load(std::memory_order_relaxed);
         timing.m_previous_start_ns.store(now_ns, std::memory_order_relaxed);
         timing.m_previous_frames.store(frames, std::memory_order_relaxed);
         const int64_t late_after = timing.m_late_after_ns.load(std::memory_order_relaxed);
         const uint32_t sample_rate = timing.m_sample_rate.load(std::memory_order_relaxed);
-        if (previous_start == k_no_callback || late_after <= 0 || sample_rate == 0) {
+        if (first || late_after <= 0 || sample_rate == 0) {
             timing.m_lag_ns.store(0, std::memory_order_relaxed);
             return;
         }
@@ -202,9 +205,6 @@ public:
     static constexpr int64_t k_clock_tolerance_ppm = 1000;
 
 private:
-    // m_previous_start_ns before a role's first callback.
-    static constexpr int64_t k_no_callback = std::numeric_limits<int64_t>::min();
-
     struct Role {
         std::atomic<std::thread::id> m_thread{};
         std::atomic<uint64_t> m_underruns{0};
@@ -213,8 +213,10 @@ private:
         // device starts, the audio thread while it runs.
         std::atomic<int64_t> m_late_after_ns{0};
         std::atomic<uint32_t> m_sample_rate{0};
-        std::atomic<int64_t> m_previous_start_ns{k_no_callback};
+        std::atomic<int64_t> m_previous_start_ns{0};
         std::atomic<uint32_t> m_previous_frames{0};
+        // Set by restart() from any thread, taken by the next callback.
+        std::atomic<bool> m_restart{true};
         std::atomic<int64_t> m_lag_ns{0};
         std::atomic<uint64_t> m_late_callbacks{0};
     };

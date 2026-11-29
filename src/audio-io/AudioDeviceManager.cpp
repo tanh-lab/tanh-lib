@@ -1863,8 +1863,15 @@ void AudioDeviceManager::notification_callback(const void* p_notification_void) 
 
     // On ALSA the device's own thread, before its first read or write: an xrun the backend
     // logs on this thread is this role's.
+    audio_io::XrunMonitor& xruns = user_data->m_manager->m_impl->m_xruns;
     if (p_notification->type == ma_device_notification_type_started) {
-        user_data->m_manager->m_impl->m_xruns.device_started(user_data->m_role);
+        xruns.device_started(user_data->m_role);
+    }
+    // A stream the backend started again itself, or anew: its first callback is no late one.
+    if (p_notification->type == ma_device_notification_type_started ||
+        p_notification->type == ma_device_notification_type_rerouted ||
+        p_notification->type == ma_device_notification_type_interruption_ended) {
+        xruns.restart(user_data->m_role);
     }
 
     auto cb = atomic_load(user_data->m_manager->m_notification_callback);

@@ -269,6 +269,22 @@ TEST(XrunMonitor, TheFirstCallbackAfterAStartIsNeverLate) {
     EXPECT_EQ(timed.late(), 0u);
 }
 
+TEST(XrunMonitor, ARestartFromAnotherThreadMakesTheNextCallbackTheFirst) {
+    // As when miniaudio's notification of a rerouted stream or of an ended interruption, on a
+    // thread of the backend's, restarts the timing while the callbacks run. The null backend
+    // sends neither notification, so the manager's path cannot be driven in a test.
+    Timed timed;
+    timed.callback_after(0);
+    for (int gap = 0; gap < 8; ++gap) { timed.callback_after(13 * k_ms); }  // 23.92 ms behind
+    std::thread notification([&timed] { timed.m_monitor.restart(DeviceRole::Duplex); });
+    notification.join();
+    timed.callback_after(1000 * k_ms);  // the stream paused while it was rerouted
+    for (int gap = 0; gap < 10; ++gap) { timed.callback_after(13 * k_ms); }  // 29.9 ms
+    EXPECT_EQ(timed.late(), 0u);
+    timed.callback_after(13 * k_ms);
+    EXPECT_EQ(timed.late(), 1u);  // timed as before from the first on
+}
+
 TEST(XrunMonitor, NoTimingCountsNoLateCallback) {
     for (const auto& [late_after_ns, sample_rate] :
          {std::pair<int64_t, uint32_t>{0, k_rate}, std::pair<int64_t, uint32_t>{k_buffer_ns, 0}}) {
