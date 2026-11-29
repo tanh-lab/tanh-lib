@@ -107,7 +107,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   "Replying from the listening port").
 - `tanh::Peripherals` (`TANH_BUILD_PERIPHERALS`, off by default, depends on Core): the
   physical controls of an installation on Linux. `GpioInput` (one line over the GPIO uAPI v2
-  character device, bias, active low, kernel debounce, edge events) and `I2cDevice`
+  character device, bias, active low, kernel debounce, edge events; requested first as a plain
+  input with its bias and given the edges and the debounce `k_bias_settle_time`, 10 ms, later
+  on the same request, so that the kernel's debouncer does not start from the level of the old
+  bias, which read a Pi 5's open switch as on after a cold boot) and `I2cDevice`
   (register access on i2c-dev, an `I2cRegisters`) need no library; `As5600` reads the
   magnetic angle sensor's RAW ANGLE and magnet STATUS and sets its filters in the volatile
   CONF register with `configure_filters()`: the slow filter (`SlowFilter`, 16× to 2×, a step
@@ -131,7 +134,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.0006 turns; errors up to about 45° are fitted). The controls are read on Core's
   `thl::core::ControlLoop` (below). The desktop presets build the component.
   Tests: `AngleTracker.*`, `As5600Registers.*`, `ToggleSwitch.*`, `PeripheralsHardware.*`,
-  `FileDescriptor.*`, `PeripheralsDevice.*`. Docs: `peripherals.md`.
+  `FileDescriptor.*`, `GpioLineConfig.*`, `PeripheralsDevice.*`. Docs: `peripherals.md`.
 - `thl::core::ControlLoop` (`core/ControlLoop.h`): a fixed-rate loop for control code (reading
   sensors, running a state machine) on the calling thread. It calls a tick on absolute
   deadlines, so the rate does not drift with the tick's duration or the wake-up latency; a tick
@@ -255,6 +258,20 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   refuse it, so the device does not open. sndio and the null backend ignore it. The share mode
   is logged with the roles. Tests: `AudioDeviceManagerShareMode.*`,
   `AudioDeviceManager.ExclusiveFailsWhereTheBackendHasNoExclusiveMode`. Docs: `audio_io.md`.
+- `AudioDeviceManager::xrun_counts(DeviceRole)` and `late_callback_count(DeviceRole)`, for
+  choosing a buffer size by measurement; both lock-free from any thread and counted since the
+  last `initialise()`. `xrun_counts()` (`AudioDeviceManager::XrunCounts`) has the under- and
+  overruns the backend reported: through miniaudio 0.11.24 only ALSA reports any, a capture
+  overrun or a playback xrun the driver raises, which miniaudio logs and a log callback counts
+  for the role whose device runs on the logging thread; a playback ring that runs dry is not
+  reported. `late_callback_count()` times the callbacks on every backend: how often they fell
+  a whole buffer (period × periods, at least two) behind the frames they delivered, the lag
+  adding up from callback to callback, so a sustained overload counts as well as one long gap.
+  Why, backend by backend, and what the buffer is on ALSA: `audio_io.md`, "Counting xruns".
+  Tests: `XrunMonitor.*`, `LateCallbackBuffer.*`, `AlsaXrunLog.*`, `AlsaXrunHook.*` (the hook
+  on a `ma_log` of the test's own), `AudioDeviceManagerRoles.NoXrunsAreReportedOnTheNullBackend`,
+  `AudioDeviceManagerRoles.ACallbackHeldPastTheBufferMakesTheNextOneLate`, and the opt-in
+  `HardwareTests.DISABLED_AlsaCaptureOverrunIsCounted`.
 - MIDI as notes, controllers and modulation sources, on top of the packets. `midi::EventStream`
   turns a block's packets into `midi::Event`s once per block: `EventDecoder` gives MIDI 1.0 and
   MIDI 2.0 one float form (7 to 32 bits scaled to 0 to 1, pitch bend to -1 to 1, an RPN / NRPN

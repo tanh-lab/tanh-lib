@@ -13,12 +13,15 @@
 #include <utility>
 #include <vector>
 
+#include "AlsaXrunLog.h"
 #include "AudioBackendTable.h"
+#include "XrunMonitor.h"
 #include "miniaudio.h"
 #include "tanh/audio-io/AudioBackend.h"
 #include "tanh/audio-io/AudioDeviceInfo.h"
 #include "tanh/audio-io/AudioIODeviceCallback.h"
 #include "tanh/core/AtomicSharedPtr.h"
+#include "tanh/core/Clock.h"
 #include "tanh/core/Logger.h"
 #include "tanh/core/threading/RCU.h"
 
@@ -117,6 +120,9 @@ struct AudioDeviceManager::Impl {
 
     LogCallback m_log_callback;
 
+    // The xruns the backend reported, per role: counted on the devices' threads, read anywhere.
+    audio_io::XrunMonitor m_xruns;
+
     // Device names passed to initialise()
     std::string m_output_device_name;
     std::string m_input_device_name;
@@ -165,6 +171,31 @@ DeviceNotificationType to_notification_type(ma_device_notification_type type) {
         case ma_device_notification_type_unlocked: return DeviceNotificationType::Unlocked;
     }
     return DeviceNotificationType::Stopped;
+}
+
+/// One side of an open device (`ma_device::playback` or `capture`, two unnamed struct types)
+/// as the late-callback timing reads it.
+template <typename DeviceSide>
+audio_io::BufferSide buffer_side(const DeviceSide& side) {
+    return audio_io::BufferSide{
+        .m_period_frames = side.internalPeriodSizeInFrames,
+        .m_periods = side.internalPeriods,
+        .m_sample_rate = side.internalSampleRate,
+    };
+}
+
+/// The late-callback timing of @p role's device: its buffer and the callbacks' rate, or none
+/// when the role did not open.
+audio_io::RoleTiming role_timing(bool opened,
+                                 const ma_device& device,
+                                 AudioDeviceManager::DeviceRole role) {
+    if (!opened) { return {}; }
+    return audio_io::RoleTiming{
+        .m_late_after_ns = audio_io::late_after_ns(role,
+                                                   buffer_side(device.playback),
+                                                   buffer_side(device.capture)),
+        .m_sample_rate = device.sampleRate,
+    };
 }
 
 DeviceType to_device_type(ma_device_type type) {
@@ -306,6 +337,13 @@ AudioDeviceManager::AudioDeviceManager(std::span<const AudioBackend> backends)
                                              &ctx_config,
                                              &m_impl->m_context);
     m_impl->m_context_initialised = (result == MA_SUCCESS);
+
+    // Registered for the context's lifetime, so xruns are counted whether or not a log
+    // callback is set (set_log_callback() registers and unregisters only its own).
+    if (m_impl->m_context_initialised && m_impl->m_context.backend == ma_backend_alsa) {
+        audio_io::register_alsa_xrun_counter(*ma_context_get_log(&m_impl->m_context),
+                                             m_impl->m_xruns);
+    }
 }
 
 AudioDeviceManager::~AudioDeviceManager() {
@@ -818,6 +856,19 @@ bool AudioDeviceManager::initialise(const AudioDeviceInfo* input_device,
                               share_mode);
     }
 
+    // The counts from 0 and each opened role's timing, before any of the devices starts.
+    m_impl->m_xruns.reset({
+        role_timing(m_impl->m_playback_device_initialised,
+                    m_impl->m_playback_device,
+                    DeviceRole::Playback),
+        role_timing(m_impl->m_capture_device_initialised,
+                    m_impl->m_capture_device,
+                    DeviceRole::Capture),
+        role_timing(m_impl->m_duplex_device_initialised,
+                    m_impl->m_duplex_device,
+                    DeviceRole::Duplex),
+    });
+
     const DeviceRoles opened_roles = open_device_roles();
     thl::Logger::logf(opened_roles == DeviceRoles::None ? thl::Logger::LogLevel::Warning
                                                         : thl::Logger::LogLevel::Info,
@@ -984,6 +1035,14 @@ void AudioDeviceManager::shutdown() {
     m_impl->m_input_device_name.clear();
 }
 
+AudioDeviceManager::XrunCounts AudioDeviceManager::xrun_counts(DeviceRole role) const {
+    return m_impl->m_xruns.xruns(role);
+}
+
+uint64_t AudioDeviceManager::late_callback_count(DeviceRole role) const {
+    return m_impl->m_xruns.late_callbacks(role);
+}
+
 AudioDeviceManager::DeviceRoles AudioDeviceManager::open_device_roles() const {
     DeviceRoles roles = DeviceRoles::None;
     if (m_impl->m_playback_device_initialised) { roles = roles | DeviceRoles::Playback; }
@@ -998,6 +1057,7 @@ bool AudioDeviceManager::start_playback() {
         return false;
     }
 
+    m_impl->m_xruns.restart(DeviceRole::Playback);  // its first callback is never late
     ma_result const result = ma_device_start(&m_impl->m_playback_device);
     if (result != MA_SUCCESS) { return false; }
 
@@ -1028,6 +1088,7 @@ bool AudioDeviceManager::start_capture() {
     m_impl->m_capture_total_frames.store(0, std::memory_order_relaxed);
     m_impl->m_capture_measured_rate.store(0, std::memory_order_relaxed);
 
+    m_impl->m_xruns.restart(DeviceRole::Capture);  // its first callback is never late
     ma_result const result = ma_device_start(&m_impl->m_capture_device);
     if (result != MA_SUCCESS) { return false; }
 
@@ -1052,6 +1113,7 @@ bool AudioDeviceManager::start_duplex() {
         return false;
     }
 
+    m_impl->m_xruns.restart(DeviceRole::Duplex);  // its first callback is never late
     ma_result const result = ma_device_start(&m_impl->m_duplex_device);
     if (result != MA_SUCCESS) { return false; }
 
@@ -1543,6 +1605,9 @@ void AudioDeviceManager::process_callbacks(DeviceRole role,
     auto* device = static_cast<ma_device*>(device_ptr);
     if (!device) { return; }
 
+    // First, so that the time between two callbacks is the time between their starts.
+    m_impl->m_xruns.callback_started(role, core::uptime_ns(), frame_count);
+
     // Select per-role state.
     RCU<std::vector<AudioIODeviceCallback*>> const* callbacks = nullptr;
     std::atomic<bool>* audio_thread_registered = nullptr;
@@ -1778,6 +1843,19 @@ void AudioDeviceManager::notification_callback(const void* p_notification_void) 
                                 : impl->m_duplex_render_clock);
     }
 #endif
+
+    // On ALSA the device's own thread, before its first read or write: an xrun the backend
+    // logs on this thread is this role's.
+    audio_io::XrunMonitor& xruns = user_data->m_manager->m_impl->m_xruns;
+    if (p_notification->type == ma_device_notification_type_started) {
+        xruns.device_started(user_data->m_role);
+    }
+    // A stream the backend started again itself, or anew: its first callback is no late one.
+    if (p_notification->type == ma_device_notification_type_started ||
+        p_notification->type == ma_device_notification_type_rerouted ||
+        p_notification->type == ma_device_notification_type_interruption_ended) {
+        xruns.restart(user_data->m_role);
+    }
 
     auto cb = atomic_load(user_data->m_manager->m_notification_callback);
     if (cb) { (*cb)(to_notification_type(p_notification->type)); }

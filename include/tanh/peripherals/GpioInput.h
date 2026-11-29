@@ -34,12 +34,31 @@ struct GpioInputSettings {
 /// kernel until wait_for_edge() reads it. Levels are logical: `true` is the active level of
 /// GpioInputSettings::m_active_low. Only on Linux: elsewhere the constructor throws.
 /// Not real-time safe (system calls); a GpioInput is used from one thread at a time.
+///
+/// The constructor requests the line in two steps, because the kernel's software debouncer
+/// starts from the level it reads when the debounce is set up, and a line requested with a new
+/// bias and the debounce at once can still be at the level of its old bias then (on a
+/// Raspberry Pi 5 after a cold boot, the power-on pull-down of a line asked to be pulled up):
+/// the edge to the new level is missed, and read() and the edges report the old level until
+/// the line next changes. So the line is first requested as a plain input with its bias (no
+/// edge detection, no debounce), left for k_bias_settle_time, and only then given both edges
+/// and the debounce on the same request (`GPIO_V2_LINE_SET_CONFIG_IOCTL`, which sets the
+/// debouncer up again from the settled level); the line is never released in between.
 class TANH_API GpioInput {
 public:
-    /// Requests @p line of the GPIO chip at @p chip_path as an input.
+    /// How long the constructor leaves the line at its bias before it enables edge detection
+    /// and the debounce. The GPIO uAPI gives no time for a bias to take effect, and it depends
+    /// on the controller and the wiring; a pull resistor of tens of kΩ charges a cable's
+    /// capacitance in microseconds, and 10 ms is what the phonograph's workaround on a
+    /// Raspberry Pi 5 waited (faressc/phonograph-mim#42). The constructor blocks this long.
+    static constexpr std::chrono::milliseconds k_bias_settle_time{10};
+
+    /// Requests @p line of the GPIO chip at @p chip_path as an input with the bias of
+    /// @p settings, waits k_bias_settle_time, then enables both edges and the debounce.
     /// @throws std::system_error (a std::runtime_error, with the errno as its code) if the chip
-    /// cannot be opened or the line not be requested (missing device, line in use, no
-    /// permission); std::runtime_error on every platform other than Linux.
+    /// cannot be opened, the line not be requested (missing device, line in use, no
+    /// permission) or its edge detection not be enabled; std::runtime_error on every platform
+    /// other than Linux.
     GpioInput(const std::string& chip_path, unsigned line, const GpioInputSettings& settings = {});
     ~GpioInput();  ///< Releases the line.
 

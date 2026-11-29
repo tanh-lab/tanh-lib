@@ -137,6 +137,34 @@ position, then waits for edge events on a thread of its own. `is_on()` is a lock
 from any thread. The callback runs on the thread that made the change and only when the
 position changed (not for the starting position, not for the same value set twice).
 
+### The bias settles before the debounce starts
+
+`GpioInput` requests its line in two steps. When the kernel sets up its software debouncer
+for a line, it reads the line's level once and from then on follows the edges (Linux 6.12,
+`drivers/gpio/gpiolib-cdev.c`, `debounce_setup()`: the level is read before the interrupt
+that reports the edges is requested); `read()` and the edge events report that debounced
+level. Requested with a new bias and the debounce in one go, a line can still be at the level
+of its old bias when the debouncer reads it: on the phonograph's Raspberry Pi 5, after a cold
+boot, GPIO21 still had its power-on pull-down, so a switch that was open read as on until it
+was next flipped (faressc/phonograph-mim#42; a restart of the program read it correctly).
+The Pi 5's GPIO controller, the RP1, has no debounce of its own (`pinctrl-rp1.c` handles no
+`PIN_CONFIG_INPUT_DEBOUNCE`), so the software debouncer is what runs there.
+
+So the constructor first requests the line as a plain input with its bias, no edge detection
+and no debounce, leaves it for `GpioInput::k_bias_settle_time` (10 ms; the constructor blocks
+that long), and then enables both edges and the debounce on the same request
+(`GPIO_V2_LINE_SET_CONFIG_IOCTL`), which sets the debouncer up from the settled level. The
+line stays requested in between, so no other process can take it, and nothing depends on
+whether a controller keeps a bias after a line is released. The two configurations are
+`src/peripherals/GpioLineConfig.h` (`GpioLineConfig.*` checks them);
+`PeripheralsDevice.GpioInputReadsTheLevelOfItsBiasNotOfTheOneBefore` pulls a line down and
+requests it with the pull-up straight after, on a device, with its switch open (closed, it
+skips). To see that test fail without the two steps, build it on the Pi against the single
+request of eeccf49, `git checkout eeccf49 -- include/tanh/peripherals/GpioInput.h
+src/peripherals/GpioInput.cpp`, run it, and check the two files out from `HEAD` again. It is a
+race: the old request should read the switch as on, as after the cold boot, but need not on
+every run.
+
 ## Angle, motion and speed
 
 `AngleTracker::update(raw, time_s)` takes a raw angle (0 .. 4095 for the AS5600) and its
@@ -235,7 +263,7 @@ environment variables name a device:
 
 | Variable | Device |
 |---|---|
-| `TANH_TEST_GPIO_CHIP`, `TANH_TEST_GPIO_LINE` | a GPIO line with a switch (or a jumper) to ground, e.g. `/dev/gpiochip0` and `21` |
+| `TANH_TEST_GPIO_CHIP`, `TANH_TEST_GPIO_LINE` | a GPIO line with a switch (or a jumper) to ground, e.g. `/dev/gpiochip0` and `21`; open the switch for `GpioInputReadsTheLevelOfItsBiasNotOfTheOneBefore`, which skips on a line held at ground |
 | `TANH_TEST_GPIO_INTERACTIVE=1` | also the test that asks you to flip that switch, twice, within 15 s each |
 | `TANH_TEST_I2C_BUS` | an I2C bus with an AS5600 at 0x36, e.g. `/dev/i2c-1` |
 

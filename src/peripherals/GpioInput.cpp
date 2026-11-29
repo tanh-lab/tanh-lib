@@ -19,6 +19,8 @@
 #include <cstring>
 #include <system_error>
 #include <thread>
+
+#include "GpioLineConfig.h"
 #endif
 
 namespace thl::inline THL_ABI_NAMESPACE::peripherals {
@@ -37,27 +39,14 @@ GpioInput::GpioInput(const std::string& chip_path,
                                 "GpioInput: could not open " + chip_path);
     }
 
+    // First the line as a plain input with its bias: no edge detection and no debounce, which
+    // would sample the level the line had before the bias (a power-on pull-down, say) and
+    // miss the edge to the new one.
     gpio_v2_line_request request{};
     request.offsets[0] = line;
     request.num_lines = 1;
-    // Both edges, so wait_for_edge() sees every change; with ACTIVE_LOW the kernel reports
-    // levels and edges in logical terms (rising = became active).
-    request.config.flags =
-        GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_EDGE_RISING | GPIO_V2_LINE_FLAG_EDGE_FALLING;
-    if (settings.m_active_low) { request.config.flags |= GPIO_V2_LINE_FLAG_ACTIVE_LOW; }
-    switch (settings.m_bias) {
-        case Bias::None: request.config.flags |= GPIO_V2_LINE_FLAG_BIAS_DISABLED; break;
-        case Bias::PullUp: request.config.flags |= GPIO_V2_LINE_FLAG_BIAS_PULL_UP; break;
-        case Bias::PullDown: request.config.flags |= GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN; break;
-    }
-    if (settings.m_debounce_us > 0) {
-        request.config.num_attrs = 1;
-        request.config.attrs[0].attr.id = GPIO_V2_LINE_ATTR_ID_DEBOUNCE;
-        request.config.attrs[0].attr.debounce_period_us = settings.m_debounce_us;
-        request.config.attrs[0].mask = 1;  // the request's only line
-    }
+    request.config = detail::bias_only_config(settings);
     std::strncpy(request.consumer, "tanh", sizeof(request.consumer) - 1);
-
     if (::ioctl(chip.get(), GPIO_V2_GET_LINE_IOCTL, &request) < 0) {
         const int error = errno;
         throw std::system_error(
@@ -66,6 +55,18 @@ GpioInput::GpioInput(const std::string& chip_path,
             "GpioInput: could not request line " + std::to_string(line) + " of " + chip_path);
     }
     m_fd.reset(request.fd);
+
+    // Then, on the same request (the line is never released in between), both edges and the
+    // debounce, from the level the bias has settled at.
+    std::this_thread::sleep_for(k_bias_settle_time);
+    gpio_v2_line_config config = detail::edge_config(settings);
+    if (::ioctl(m_fd.get(), GPIO_V2_LINE_SET_CONFIG_IOCTL, &config) < 0) {
+        const int error = errno;
+        throw std::system_error(error,
+                                std::generic_category(),
+                                "GpioInput: could not enable edge detection on line " +
+                                    std::to_string(line) + " of " + chip_path);
+    }
 }
 
 bool GpioInput::read() const {

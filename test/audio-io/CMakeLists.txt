@@ -4,9 +4,21 @@ project (${PROJECT_NAME} VERSION ${PROJECT_VERSION})
 add_executable(${PROJECT_NAME})
 
 target_sources(${PROJECT_NAME} PRIVATE
+	test_AlsaXrunLog.cpp
 	test_AudioIO.cpp
 	test_Recorder.cpp
+	test_XrunMonitor.cpp
 )
+
+# The xrun counts and the ALSA log hook are headers private to tanh::AudioIO (src/audio-io).
+target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../src/audio-io)
+
+# test_AlsaXrunLog.cpp drives a ma_log of its own. A static tanh_audio_io brings miniaudio's
+# functions along; a shared one hides them, so the test compiles miniaudio's core itself.
+get_target_property(_audio_io_type tanh::AudioIO TYPE)
+if(_audio_io_type STREQUAL "SHARED_LIBRARY")
+	target_sources(${PROJECT_NAME} PRIVATE miniaudio_core.cpp)
+endif()
 
 target_link_libraries(${PROJECT_NAME}
 	PRIVATE

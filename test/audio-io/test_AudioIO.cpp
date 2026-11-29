@@ -400,6 +400,35 @@ public:
     void release_resources() override {}
 };
 
+/// Holds the audio thread once, in its first block, for longer than a device's buffer: the
+/// device overruns (capture) or runs dry (playback) meanwhile. Counts its calls as above.
+class StallingCallback : public AudioIODeviceCallback {
+public:
+    explicit StallingCallback(std::chrono::milliseconds stall) : m_stall(stall) {}
+
+    std::atomic<int> m_process_calls{0};
+
+    void prepare_to_play(uint32_t /*sample_rate*/, uint32_t /*buffer_size*/) override {}
+
+    void process(float* output_buffer,
+                 const float* /*input_buffer*/,
+                 uint32_t frame_count,
+                 uint32_t /*num_input_channels*/,
+                 uint32_t num_output_channels) override {
+        if (output_buffer != nullptr) {
+            std::fill_n(output_buffer, frame_count * num_output_channels, 0.0f);
+        }
+        if (m_process_calls.fetch_add(1, std::memory_order_relaxed) == 0) {
+            std::this_thread::sleep_for(m_stall);
+        }
+    }
+
+    void release_resources() override {}
+
+private:
+    std::chrono::milliseconds m_stall;
+};
+
 /// Waits until @p callback has processed a block, for at most five seconds.
 bool wait_for_process(const CountingCallback& callback) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -626,6 +655,76 @@ TEST(AudioDeviceManager, ExclusiveFailsWhereTheBackendHasNoExclusiveMode) {
 }
 
 // =============================================================================
+// Xrun Tests
+// =============================================================================
+
+// Only ALSA's xruns are counted (XrunMonitor.* drives the counting itself): on the null backend
+// every role reads 0, open or not, running or stopped.
+TEST_F(AudioDeviceManagerRoles, NoXrunsAreReportedOnTheNullBackend) {
+    using XrunCounts = AudioDeviceManager::XrunCounts;
+    using Role = AudioDeviceManager::DeviceRole;
+    constexpr std::array k_roles{Role::Playback, Role::Capture, Role::Duplex};
+    for (const Role role : k_roles) { EXPECT_EQ(m_manager.xrun_counts(role), XrunCounts{}); }
+
+    CountingCallback duplex;
+    m_manager.add_duplex_callback(&duplex);
+    ASSERT_TRUE(m_manager.initialise(&m_input,
+                                     &m_output,
+                                     k_sample_rate,
+                                     k_buffer_size,
+                                     k_channels,
+                                     k_channels,
+                                     DeviceRoles::Duplex));
+    ASSERT_TRUE(m_manager.start_duplex());
+    EXPECT_TRUE(wait_for_process(duplex));
+    for (const Role role : k_roles) { EXPECT_EQ(m_manager.xrun_counts(role), XrunCounts{}); }
+    m_manager.stop_duplex();
+    m_manager.remove_duplex_callback(&duplex);
+    for (const Role role : k_roles) { EXPECT_EQ(m_manager.xrun_counts(role), XrunCounts{}); }
+}
+
+// The null backend keeps time (it waits out each period), so a block held for 200 ms, far past
+// its buffer of 256-frame periods at 48 kHz, makes the next callback late. Only the lower bound
+// is checked: a loaded runner may make more callbacks late.
+TEST_F(AudioDeviceManagerRoles, ACallbackHeldPastTheBufferMakesTheNextOneLate) {
+    using Role = AudioDeviceManager::DeviceRole;
+    StallingCallback duplex(std::chrono::milliseconds(200));
+    m_manager.add_duplex_callback(&duplex);
+    ASSERT_TRUE(m_manager.initialise(&m_input,
+                                     &m_output,
+                                     k_sample_rate,
+                                     k_buffer_size,
+                                     k_channels,
+                                     k_channels,
+                                     DeviceRoles::Duplex));
+    EXPECT_EQ(m_manager.late_callback_count(Role::Duplex), 0u);
+    ASSERT_TRUE(m_manager.start_duplex());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (duplex.m_process_calls.load(std::memory_order_relaxed) < 3 &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    m_manager.stop_duplex();
+    m_manager.remove_duplex_callback(&duplex);
+
+    ASSERT_GE(duplex.m_process_calls.load(), 3) << "the callbacks did not resume after the hold";
+    EXPECT_GE(m_manager.late_callback_count(Role::Duplex), 1u);
+    EXPECT_EQ(m_manager.late_callback_count(Role::Playback), 0u);  // not open
+    EXPECT_EQ(m_manager.late_callback_count(Role::Capture), 0u);
+    EXPECT_EQ(m_manager.xrun_counts(Role::Duplex), AudioDeviceManager::XrunCounts{});
+
+    // Kept after a stop; the next initialise() starts from 0.
+    ASSERT_TRUE(m_manager.initialise(&m_input,
+                                     &m_output,
+                                     k_sample_rate,
+                                     k_buffer_size,
+                                     k_channels,
+                                     k_channels,
+                                     DeviceRoles::Duplex));
+    EXPECT_EQ(m_manager.late_callback_count(Role::Duplex), 0u);
+}
+
+// =============================================================================
 // Bluetooth Buffer Size Clamping Tests
 // =============================================================================
 
@@ -824,6 +923,42 @@ TEST(HardwareTests, DISABLED_FullDuplex) {
 
     std::cout << "Duplex process calls: " << callback.m_process_call_count << "\n";
     EXPECT_GT(callback.m_process_call_count, 0);
+}
+
+// The whole path of an ALSA xrun, which no backend in CI can give: the first ALSA capture
+// device, its thread held for 500 ms in the first block (far past a 256-frame buffer), must
+// overrun, and miniaudio's recovery must reach xrun_counts(). Captures only; nothing plays.
+// On a Raspberry Pi without a sound server, or wherever an ALSA capture device opens:
+//   test_audio_io --gtest_also_run_disabled_tests
+//       --gtest_filter='HardwareTests.DISABLED_AlsaCaptureOverrunIsCounted'
+TEST(HardwareTests, DISABLED_AlsaCaptureOverrunIsCounted) {
+    using Role = AudioDeviceManager::DeviceRole;
+    const std::array backends{AudioBackend::Alsa};
+    AudioDeviceManager manager(backends);
+    if (!manager.backend()) { GTEST_SKIP() << "ALSA did not initialise"; }
+    const auto inputs = manager.enumerate_input_devices();
+    if (inputs.empty()) { GTEST_SKIP() << "no ALSA capture device"; }
+    std::cout << "\nUsing input device: " << inputs[0].m_name << "\n";
+
+    StallingCallback capture(std::chrono::milliseconds(500));
+    manager.add_capture_callback(&capture);
+    ASSERT_TRUE(manager.initialise(&inputs[0],
+                                   nullptr,
+                                   48000,
+                                   256,
+                                   1,
+                                   0,
+                                   AudioDeviceManager::DeviceRoles::Capture));
+    ASSERT_TRUE(manager.start_capture());
+    std::this_thread::sleep_for(std::chrono::seconds(1));  // the stall and some blocks after it
+    manager.stop_capture();
+    manager.remove_capture_callback(&capture);
+
+    const AudioDeviceManager::XrunCounts counts = manager.xrun_counts(Role::Capture);
+    std::cout << "Capture: " << capture.m_process_calls.load() << " blocks, " << counts.m_overruns
+              << " overruns\n";
+    EXPECT_GE(counts.m_overruns, 1u);
+    EXPECT_EQ(counts.m_underruns, 0u);
 }
 
 // =============================================================================

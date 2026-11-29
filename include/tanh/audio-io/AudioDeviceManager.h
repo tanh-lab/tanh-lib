@@ -211,6 +211,20 @@ public:
     };
 
     /**
+     * @brief The xruns the backend reported for one device role.
+     *
+     * @see xrun_counts()
+     */
+    struct XrunCounts {
+        /// Playback side: the device ran out of frames to play.
+        uint64_t m_underruns = 0;
+        /// Capture side: captured frames were lost, the device was not read in time.
+        uint64_t m_overruns = 0;
+
+        friend constexpr bool operator==(const XrunCounts&, const XrunCounts&) = default;
+    };
+
+    /**
      * @brief Callback type for device notification events.
      *
      * This callback is invoked when device events occur, such as the device
@@ -490,6 +504,59 @@ public:
      * @return true if duplex is actively processing audio, false otherwise.
      */
     bool is_duplex_running() const { return m_duplex_running.load(std::memory_order_relaxed); }
+
+    /**
+     * @brief The under- and overruns the backend reported for a device role since the last
+     *        initialise().
+     *
+     * Counted from what miniaudio 0.11.24 reports, which depends on the backend:
+     * - ALSA: each `-EPIPE` miniaudio recovers from, a capture overrun or a playback xrun the
+     *   driver raised. A playback ring that runs dry is not reported (late_callback_count()
+     *   shows it).
+     * - Every other backend: nothing, the counts stay 0.
+     *
+     * Why, backend by backend: audio_io.md, "Counting xruns".
+     *
+     * The playback role only has underruns, the capture role only overruns, the duplex role
+     * both. A role the last initialise() did not open reads 0. The counts go on through stop
+     * and start and keep their values after shutdown(); initialise() sets them to 0.
+     *
+     * Lock-free, from any thread. The audio thread counts with a relaxed atomic increment.
+     *
+     * @param role The device role to query.
+     * @return The counts of that role.
+     */
+    [[nodiscard]] XrunCounts xrun_counts(DeviceRole role) const;
+
+    /**
+     * @brief How often the callbacks of a device role fell a whole buffer behind the device,
+     *        since the last initialise().
+     *
+     * Each callback's start (core::uptime_ns()) is compared with what the previous callback's
+     * frames last at the device's rate. The time the callbacks fall behind adds up, an early
+     * callback paying it back (never below 0), with 0.1 % of each block allowed for the
+     * device's clock running apart from uptime_ns(). Each time the sum passes the device's
+     * buffer, one late callback is counted and the sum starts again from 0: a single callback
+     * counts when it starts more than the buffer plus the previous block after the previous
+     * one, callbacks that keep running slower than the device count once per buffer they fall
+     * behind, jitter that evens out counts nothing. The buffer is
+     * `internalPeriodSizeInFrames` × `internalPeriods` of the open device, at least two
+     * periods, of a duplex device the shorter of its two. The first callback after a start,
+     * or after the backend restarted the stream itself, is never late. A role the last
+     * initialise() did not open reads 0; the count goes on through stop and start and keeps
+     * its value after shutdown().
+     *
+     * A timing measurement on every backend, not an xrun the backend reported
+     * (xrun_counts()). On ALSA, falling a buffer behind means the hardware ring ran dry
+     * (playback) or overflowed (capture). What it means elsewhere, and what the buffer is on
+     * ALSA: audio_io.md, "Counting xruns".
+     *
+     * Lock-free, from any thread. The audio thread reads the clock once per callback.
+     *
+     * @param role The device role to query.
+     * @return The late callbacks of that role.
+     */
+    [[nodiscard]] uint64_t late_callback_count(DeviceRole role) const;
 
     /**
      * @brief Registers a playback audio callback to receive audio data.
