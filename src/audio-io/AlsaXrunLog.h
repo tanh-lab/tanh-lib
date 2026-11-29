@@ -15,6 +15,7 @@
 
 // alsa_xrun_from_log() matches the two messages miniaudio 0.11.24's ALSA backend logs for an
 // xrun (miniaudio.h:29871, 29926). Check them again in the new version before moving to it.
+// NOLINTNEXTLINE(misc-redundant-expression): the MA_VERSION_* macros expand to literals.
 static_assert(MA_VERSION_MAJOR == 0 && MA_VERSION_MINOR == 11 && MA_VERSION_REVISION == 24,
               "the xrun count reads miniaudio 0.11.24's ALSA log messages: check them");
 
