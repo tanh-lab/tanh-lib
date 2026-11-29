@@ -78,7 +78,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   HTTP), with `tanh/net.h` for what is built. `Sha256` is always built with Net. With OSC and
   State built, Net links State. Net's headers are now installed. UDP (`thl::net`, not
   under Emscripten): `UdpReceiver` (own thread, fixed 64 KiB buffer) and `UdpSender` over POSIX
-  sockets or Winsock, `Endpoint`, `resolve_endpoint()`. OSC (`thl::net::osc`) without liblo:
+  sockets or Winsock, both a `DatagramSender`, `Endpoint`, `resolve_endpoint()`.
+  `UdpReceiver::send()` sends from the listening socket, so a reply comes from the address and
+  port the request went to: a client behind a stateful firewall (firewalld, for one) or a NAT
+  drops a datagram from any other port, such as a `UdpSender`'s ephemeral one, and over
+  loopback the difference does not show. It is thread-safe while the receiver thread runs; a
+  dual-stack (`"::"`) receiver reaches IPv4 clients at their IPv4-mapped address, an IPv4 one
+  refuses IPv6, and a full send buffer is waited on for up to `k_send_timeout_ms`. Both senders
+  repeat a send that a signal interrupted (EINTR), and on Windows an ICMP port unreachable for
+  an earlier datagram no longer fails a socket's next receive or send (`SIO_UDP_CONNRESET` off).
+  OSC (`thl::net::osc`) without liblo:
   `MessageView::parse()` checks a message once and reads it without allocating (every
   type of the specification is read), `for_each_message()` walks bundles and checks the whole
   packet before the first callback, `MessageBuilder` writes into a caller's buffer,
@@ -86,24 +95,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   hands each message to the handlers whose pattern matches. `StateOscBridge` (with State) sets parameters by address (`/param/crank/normal_rpm 80` sets
   `crank.normal_rpm`, in the parameter's type, range-checked, read-only paths refused) and
   answers `/param/get`, `/param/dump` and `/param/subscribe` with `/param/value`, anything wrong
-  with `/param/error <path> <reason>`. Tests: `OscMessage.*`, `OscBundle.*`, `OscPattern.*`,
-  `OscRouter.*`, `NetUdp.*`, `StateOscBridgeTest.*`, `OscAllocation.*` (its own executable,
-  `test_net_osc_allocation`). Docs: `net.md`.
-- `thl::net::UdpReceiver::send()`: sends from the receiver's own socket, so a reply comes from
-  the address and port the request went to. A client behind a stateful firewall (firewalld,
-  for one) or a NAT drops a reply from any other port, such as a `UdpSender`'s ephemeral one,
-  as a new incoming datagram; over loopback the difference does not show. Thread-safe while
-  the receiver thread runs; a dual-stack (`"::"`) receiver answers IPv4 clients at their
-  IPv4-mapped address, an IPv4 one refuses IPv6; a full send buffer is waited on for up to one
-  poll interval. `DatagramSender` (new) is what `UdpReceiver` and `UdpSender` share, and
-  `StateOscBridge` now takes one: pass the receiver, and replies and subscription
-  notifications leave from the listening port (a `UdpSender` still works). Tests:
-  `NetUdp.RepliesFromTheListeningPort`,
-  `NetUdp.SendsFromSeveralThreadsWhileItsThreadReceivesAndReplies`,
-  `NetUdp.RepliesToIpv4FromADualStackSocket`,
-  `StateOscBridgeTest.RepliesFromThePortTheRequestWentTo`,
-  `StateOscBridgeTest.NotifiesSubscribersFromThePortTheyWentTo`. Docs: `net.md`, "Replying
-  from the listening port".
+  with `/param/error <path> <reason>`. It sends through a `DatagramSender`: given the
+  `UdpReceiver` the requests come to, its replies and subscription notifications leave from
+  the listening port. Tests: `OscMessage.*`, `OscBundle.*`, `OscPattern.*`, `OscRouter.*`,
+  `NetUdp.*` (the reply's source port: `RepliesFromTheListeningPort`,
+  `SendsFromItsPortWhetherItsThreadRunsOrNot`, `RepliesToIpv4FromADualStackSocket`; and sending:
+  `SendsFromSeveralThreadsWhileItsThreadReceivesAndReplies`, `AnIpv4ReceiverCannotSendToIpv6`,
+  `ABurstAtAPeerThatDoesNotReadNeverBlocksForLong`), `StateOscBridgeTest.*` (with
+  `RepliesFromThePortTheRequestWentTo`, `NotifiesSubscribersFromThePortTheyWentTo`),
+  `OscAllocation.*` (its own executable, `test_net_osc_allocation`). Docs: `net.md` (with
+  "Replying from the listening port").
 - `tanh::Peripherals` (`TANH_BUILD_PERIPHERALS`, off by default, depends on Core): the
   physical controls of an installation on Linux. `GpioInput` (one line over the GPIO uAPI v2
   character device, bias, active low, kernel debounce, edge events) and `I2cDevice`
