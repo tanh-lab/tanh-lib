@@ -155,7 +155,10 @@ public:
     /// The calling thread runs @p role's device. Called from miniaudio's started notification,
     /// which miniaudio posts on the device's own thread before its first read or write for a
     /// backend it runs on a thread of its own, ALSA among them (miniaudio.h:42808); that thread
-    /// lives until the device is uninitialised, through every stop and start.
+    /// lives until the device is uninitialised, through every stop and start. An asynchronous
+    /// backend (Core Audio, AAudio, ...) posts it on the thread that called ma_device_start()
+    /// (44283 to 44294), so no xrun is attributed to its devices; harmless, as the log hook that
+    /// counts them is registered on ALSA contexts alone.
     void device_started(DeviceRole role) noexcept {
         at(role).m_thread.store(std::this_thread::get_id(), std::memory_order_relaxed);
     }

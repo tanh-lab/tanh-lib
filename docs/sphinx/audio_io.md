@@ -113,7 +113,7 @@ began and ended, and unlocked, none of them an xrun.
 | Backend | Counted |
 |---|---|
 | ALSA | Capture overruns, and playback xruns the driver raises itself. Not a playback ring that runs dry (below). |
-| WASAPI | Nothing. miniaudio sees a capture discontinuity (`AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY`) but logs it only when miniaudio itself is built with `MA_DEBUG_OUTPUT`. |
+| WASAPI | Nothing. miniaudio sees a capture discontinuity (`AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY`) and logs it as such only when miniaudio itself is built with `MA_DEBUG_OUTPUT` (`miniaudio.h`, 24782 to 24791). A duplex device also logs its recovery from one ("Data discontinuity recovery: ..."), without that define, when it empties the buffer or fails (24826 to 24851), not for every discontinuity. Neither is counted: the log callback is registered on ALSA contexts alone. |
 | Every other backend | Nothing. miniaudio queries none of the native counters (AAudio's `AAudioStream_getXRunCount()`, JACK's xrun callback, PulseAudio's underflow callback, Core Audio's processor overload) and reports nothing. |
 
 On ALSA, miniaudio's device thread recovers from an xrun by itself. When `snd_pcm_readi()` or
@@ -123,10 +123,14 @@ reads or writes on (`miniaudio.h`, 29870 to 29886 and 29925 to 29948). That log 
 only trace. So on an ALSA context the manager registers a log callback that counts those two
 lines, for the role whose device runs on the thread that logged them: miniaudio sends the
 started notification on the device's own thread before its first read or write (42808), and
-the manager notes the thread there. The callback does a string comparison and an atomic
-increment; miniaudio holds its log's mutex while it calls its log callbacks, as for every
-message it logs. The two messages are miniaudio 0.11.24's: a `static_assert` on the version
-stops the build at another one until they have been checked again.
+the manager notes the thread there (`src/audio-io/AlsaXrunLog.h`, tested on a log of its own
+in `AlsaXrunHook.*`). A backend that miniaudio does not run on a thread of its own sends the
+started notification on the thread that called `ma_device_start()` instead (44283 to 44294);
+no xrun is attributed there, which does not matter while only ALSA's are counted. The
+callback does a string comparison and an atomic increment; miniaudio holds its log's mutex
+while it calls its log callbacks, as for every message it logs. The two messages are
+miniaudio 0.11.24's: a `static_assert` on the version stops the build at another one until
+they have been checked again.
 
 A capture PCM keeps alsa-lib's default stop threshold, the buffer size
 (`snd_pcm_sw_params_default()`), so an overrun stops it in `SND_PCM_STATE_XRUN`, the next
@@ -143,19 +147,45 @@ returning `SNDRV_PCM_POS_XRUN`), and that is counted as an underrun.
 
 ### Timing the callbacks: `late_callback_count()`
 
-`late_callback_count()` measures the callbacks' timing instead, on every backend. A callback
-is late when it starts more than the device's buffer after the previous callback of the same
-device: the period size times the periods miniaudio reports for the device, at least two
-periods (of a duplex device, the shorter of its two buffers), at the device's rate, on
-`core::uptime_ns()`. The first callback after each start is never late.
+`late_callback_count()` times the callbacks instead, on every backend: it counts how often the
+callbacks fell a whole buffer behind the device. Each callback's start (`core::uptime_ns()`)
+is compared with what the previous callback's frames last at the device's rate. The time it
+comes later than that adds to a lag; a callback that comes earlier pays the lag back, never
+below 0. Each time the lag passes the device's buffer, one late callback is counted and the
+lag starts again from 0. So:
 
-Between two callbacks further apart than that, the device played or recorded more than its
-buffer holds while one block was handed over. Where that buffer is all there is (ALSA's
-hardware buffer) a late callback is a strong sign that the device ran dry or overflowed; on
-ALSA it is the one measure of a playback ring that ran dry. On backends that buffer further on
-their own (a sound server, Core Audio, AAudio) it is a weaker sign, and on any backend a
-glitch need not make a callback late. It is not an xrun the backend reported, and
-`xrun_counts()` does not include it.
+- a single callback counts when it starts more than the buffer plus the previous block after
+  the previous one;
+- callbacks that keep running slower than the device count once per buffer they fall behind,
+  although no gap between two of them comes near the buffer (blocks that each take 1.3 of their
+  own length, against three periods, count every eleventh block);
+- jitter that evens out counts nothing, because the lag of a callback that is late only by its
+  wake-up delay is paid back by the next one.
+
+Each block may take 0.1 % longer than its frames last before it adds to the lag: the device's
+clock and `uptime_ns()` run apart by their crystals' tolerance (tens of ppm; NTP slews
+`CLOCK_MONOTONIC` by at most 500 ppm), and the drift would add up otherwise, 50 ppm into a
+late callback every 160 s against an 8 ms buffer. Callbacks slower than the device by less
+than that are not counted. The first callback after a start, and after the backend restarts
+the stream itself (miniaudio's rerouted and interruption-ended notifications), is never late.
+
+The buffer is the period size times the periods the device opened with,
+`internalPeriodSizeInFrames` × `internalPeriods`, at its rate, at least two periods, and of a
+duplex device the shorter of its two. On ALSA those are what the card granted.
+`AudioDeviceManager` asks miniaudio for no number of periods on Linux, so miniaudio asks for
+its default, `MA_DEFAULT_PERIODS`, 3 (43726 to 43749): it requests 3 periods with
+`snd_pcm_hw_params_set_periods_near()`, then a buffer of 3 requested periods with
+`snd_pcm_hw_params_set_buffer_size_near()`, and takes the granted buffer over the granted
+periods as the period (29399 to 29427). The card may round both. With the phonograph's
+128-frame periods that is 3 × 128 = 384 frames, 8 ms at 48 kHz, if the card grants them as
+asked.
+
+Where the device's buffer is all the buffering (ALSA's hardware ring), falling a buffer behind
+means that the ring ran dry (playback) or overflowed (capture): this is how a playback ring
+that runs dry, which nothing else reports, shows. Not every glitch is one: a ring that was not
+full the last time the callbacks were on time runs dry sooner. On backends that buffer further
+on their own (a sound server, Core Audio, AAudio) a late callback is a weaker sign. It is not
+an xrun the backend reported, and `xrun_counts()` does not include it.
 
 ### Choosing a buffer size
 

@@ -258,20 +258,20 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   refuse it, so the device does not open. sndio and the null backend ignore it. The share mode
   is logged with the roles. Tests: `AudioDeviceManagerShareMode.*`,
   `AudioDeviceManager.ExclusiveFailsWhereTheBackendHasNoExclusiveMode`. Docs: `audio_io.md`.
-- `AudioDeviceManager::xrun_counts(DeviceRole)`: the under- and overruns the backend reported
-  for a device role since the last `initialise()` (`AudioDeviceManager::XrunCounts`),
-  lock-free from any thread, counted on the audio thread with a relaxed atomic increment.
-  Through miniaudio 0.11.24 only ALSA reports any: a capture overrun and a playback xrun the
-  driver raises, each a `-EPIPE` that miniaudio recovers from and logs on the device's thread,
-  where a log callback counts it for the role started on that thread. A playback ring that
-  runs dry is not reported (miniaudio sets the playback stop threshold to the boundary, so the
-  ring plays on), and no other backend reports xruns. `late_callback_count(DeviceRole)` times
-  the callbacks instead, on every backend: a callback that starts more than the device's
-  buffer (period times periods, at least two) after the previous one is late, on ALSA the one
-  sign of a playback ring that ran dry. For choosing a buffer size by measurement. Tests:
-  `XrunMonitor.*`, `AlsaXrunLog.*`, `AudioDeviceManagerRoles.NoXrunsAreReportedOnTheNullBackend`,
+- `AudioDeviceManager::xrun_counts(DeviceRole)` and `late_callback_count(DeviceRole)`, for
+  choosing a buffer size by measurement; both lock-free from any thread and counted since the
+  last `initialise()`. `xrun_counts()` (`AudioDeviceManager::XrunCounts`) has the under- and
+  overruns the backend reported: through miniaudio 0.11.24 only ALSA reports any, a capture
+  overrun or a playback xrun the driver raises, which miniaudio logs and a log callback counts
+  for the role whose device runs on the logging thread; a playback ring that runs dry is not
+  reported. `late_callback_count()` times the callbacks on every backend: how often they fell
+  a whole buffer (period × periods, at least two) behind the frames they delivered, the lag
+  adding up from callback to callback, so a sustained overload counts as well as one long gap.
+  Why, backend by backend, and what the buffer is on ALSA: `audio_io.md`, "Counting xruns".
+  Tests: `XrunMonitor.*`, `LateCallbackBuffer.*`, `AlsaXrunLog.*`, `AlsaXrunHook.*` (the hook
+  on a `ma_log` of the test's own), `AudioDeviceManagerRoles.NoXrunsAreReportedOnTheNullBackend`,
   `AudioDeviceManagerRoles.ACallbackHeldPastTheBufferMakesTheNextOneLate`, and the opt-in
-  `HardwareTests.DISABLED_AlsaCaptureOverrunIsCounted`. Docs: `audio_io.md`.
+  `HardwareTests.DISABLED_AlsaCaptureOverrunIsCounted`.
 - MIDI as notes, controllers and modulation sources, on top of the packets. `midi::EventStream`
   turns a block's packets into `midi::Event`s once per block: `EventDecoder` gives MIDI 1.0 and
   MIDI 2.0 one float form (7 to 32 bits scaled to 0 to 1, pitch bend to -1 to 1, an RPN / NRPN

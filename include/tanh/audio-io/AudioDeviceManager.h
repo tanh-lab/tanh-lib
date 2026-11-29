@@ -509,14 +509,13 @@ public:
      * @brief The under- and overruns the backend reported for a device role since the last
      *        initialise().
      *
-     * Counted from what miniaudio reports, which depends on the backend (miniaudio 0.11.24):
-     * - ALSA: each -EPIPE miniaudio recovers from. `snd_pcm_readi()` failing with -EPIPE is a
-     *   capture overrun. `snd_pcm_writei()` failing with -EPIPE is a playback xrun the driver
-     *   raised itself; an underrun of the playback ring is not seen, because miniaudio sets the
-     *   playback stop threshold to the boundary, so the kernel lets the ring play on instead
-     *   of stopping it with an xrun (late_callback_count() measures what it can of those).
-     * - Every other backend: not detected, the counts stay 0. miniaudio sends no notification
-     *   for an xrun and logs none outside debug builds of miniaudio itself.
+     * Counted from what miniaudio 0.11.24 reports, which depends on the backend:
+     * - ALSA: each `-EPIPE` miniaudio recovers from, a capture overrun or a playback xrun the
+     *   driver raised. A playback ring that runs dry is not reported (late_callback_count()
+     *   shows it).
+     * - Every other backend: nothing, the counts stay 0.
+     *
+     * Why, backend by backend: audio_io.md, "Counting xruns".
      *
      * The playback role only has underruns, the capture role only overruns, the duplex role
      * both. A role the last initialise() did not open reads 0. The counts go on through stop
@@ -533,25 +532,24 @@ public:
      * @brief How often the callbacks of a device role fell a whole buffer behind the device,
      *        since the last initialise().
      *
-     * Each callback's start (core::uptime_ns()) is compared with the frames the callbacks
-     * before it delivered at the device's rate. The time they fall behind adds up from
-     * callback to callback; an early callback pays it back, never below 0, and 0.1 % of each
-     * block is allowed for the device's clock running apart from uptime_ns(). Each time the
-     * sum exceeds the device's buffer, one late callback is counted and the sum starts again
-     * from 0. So a single callback counts when it starts more than the buffer plus the
-     * previous block after the previous one, callbacks that keep running slower than the
-     * device (by more than 0.1 %) count once per buffer they fall behind, and jitter that
-     * evens out counts nothing. The buffer is the period size times the periods the device
-     * was opened with, at least two periods, of a duplex device the shorter of its two.
-     * The first callback after each start is never late. A role the last initialise() did not
-     * open reads 0; the count goes on through stop and start and keeps its value after
-     * shutdown().
+     * Each callback's start (core::uptime_ns()) is compared with what the previous callback's
+     * frames last at the device's rate. The time the callbacks fall behind adds up, an early
+     * callback paying it back (never below 0), with 0.1 % of each block allowed for the
+     * device's clock running apart from uptime_ns(). Each time the sum passes the device's
+     * buffer, one late callback is counted and the sum starts again from 0: a single callback
+     * counts when it starts more than the buffer plus the previous block after the previous
+     * one, callbacks that keep running slower than the device count once per buffer they fall
+     * behind, jitter that evens out counts nothing. The buffer is
+     * `internalPeriodSizeInFrames` × `internalPeriods` of the open device, at least two
+     * periods, of a duplex device the shorter of its two. The first callback after a start,
+     * or after the backend restarted the stream itself, is never late. A role the last
+     * initialise() did not open reads 0; the count goes on through stop and start and keeps
+     * its value after shutdown().
      *
-     * This times the callbacks on every backend; it is not an xrun the backend reported
-     * (xrun_counts()). On ALSA, whose hardware ring is all the buffering, falling a buffer
-     * behind means that the ring ran dry (playback) or overflowed (capture); it is how a
-     * playback ring that runs dry, which miniaudio does not report, shows. What it means
-     * elsewhere, and the ALSA buffer, are in audio_io.md, "Counting xruns".
+     * A timing measurement on every backend, not an xrun the backend reported
+     * (xrun_counts()). On ALSA, falling a buffer behind means the hardware ring ran dry
+     * (playback) or overflowed (capture). What it means elsewhere, and what the buffer is on
+     * ALSA: audio_io.md, "Counting xruns".
      *
      * Lock-free, from any thread. The audio thread reads the clock once per callback.
      *
