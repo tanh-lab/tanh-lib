@@ -728,10 +728,11 @@ bool AudioDeviceManager::try_initialise_device(DeviceRole role,
     }
 #endif
 
-    // A callback later than one buffer after the previous one is late (late_callback_count()).
-    m_impl->m_xruns.set_late_threshold(
+    // Callbacks a buffer behind the frames they delivered are late (late_callback_count()).
+    m_impl->m_xruns.set_timing(
         role,
-        audio_io::late_after_ns(role, buffer_side(device->playback), buffer_side(device->capture)));
+        audio_io::late_after_ns(role, buffer_side(device->playback), buffer_side(device->capture)),
+        device->sampleRate);
 
     // --- Resolve actual period size ---
     uint32_t resolved_period_size = 0;
@@ -1602,7 +1603,7 @@ void AudioDeviceManager::process_callbacks(DeviceRole role,
     if (!device) { return; }
 
     // First, so that the time between two callbacks is the time between their starts.
-    m_impl->m_xruns.callback_started(role, core::uptime_ns());
+    m_impl->m_xruns.callback_started(role, core::uptime_ns(), frame_count);
 
     // Select per-role state.
     RCU<std::vector<AudioIODeviceCallback*>> const* callbacks = nullptr;

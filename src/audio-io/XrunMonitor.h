@@ -74,7 +74,8 @@ inline int64_t late_after_ns(AudioDeviceManager::DeviceRole role,
 /// Lock-free xrun counts per device role. A backend reports an xrun on the thread of the device
 /// it happened to (ALSA: the device's own thread, which miniaudio runs it on), so count() counts
 /// it for the role whose device was started on the calling thread. Beside them, per role, the
-/// callbacks that started more than a threshold (the device's buffer) after the previous one.
+/// late callbacks: the times the callbacks fell a threshold (the device's buffer) behind the
+/// frames they delivered.
 class XrunMonitor {
 public:
     using DeviceRole = AudioDeviceManager::DeviceRole;
@@ -88,34 +89,63 @@ public:
             role.m_underruns.store(0, std::memory_order_relaxed);
             role.m_overruns.store(0, std::memory_order_relaxed);
             role.m_late_after_ns.store(0, std::memory_order_relaxed);
-            role.m_previous_callback_ns.store(k_no_callback, std::memory_order_relaxed);
+            role.m_sample_rate.store(0, std::memory_order_relaxed);
+            role.m_previous_start_ns.store(k_no_callback, std::memory_order_relaxed);
+            role.m_previous_frames.store(0, std::memory_order_relaxed);
+            role.m_lag_ns.store(0, std::memory_order_relaxed);
             role.m_late_callbacks.store(0, std::memory_order_relaxed);
         }
     }
 
-    /// A callback of @p role that starts more than @p late_after_ns after the previous one is
-    /// late; 0 counts none. Control thread, while the role's device is stopped.
-    void set_late_threshold(DeviceRole role, int64_t late_after_ns) noexcept {
+    /// @p role's callbacks are late once they fall more than @p late_after_ns behind the frames
+    /// they deliver at @p sample_rate (callback_started()); 0 for either counts none. Control
+    /// thread, while the role's device is stopped.
+    void set_timing(DeviceRole role, int64_t late_after_ns, uint32_t sample_rate) noexcept {
         at(role).m_late_after_ns.store(late_after_ns, std::memory_order_relaxed);
+        at(role).m_sample_rate.store(sample_rate, std::memory_order_relaxed);
     }
 
     /// The next callback of @p role is its first, never late. Control thread, before the role's
     /// device starts.
     void restart(DeviceRole role) noexcept {
-        at(role).m_previous_callback_ns.store(k_no_callback, std::memory_order_relaxed);
+        at(role).m_previous_start_ns.store(k_no_callback, std::memory_order_relaxed);
     }
 
-    /// A callback of @p role starts at @p now_ns (core::uptime_ns()). The role's audio thread,
-    /// the only one that calls it while the device runs. Real-time safe: lock-free loads and
-    /// stores and at most one relaxed increment.
-    void callback_started(DeviceRole role, int64_t now_ns) noexcept TANH_NONBLOCKING_FUNCTION {
+    /// A callback of @p role that delivers @p frames starts at @p now_ns (core::uptime_ns()).
+    /// The time since the previous callback started, less what the previous callback's frames
+    /// last at the rate (and k_clock_tolerance_ppm of that), adds to the role's lag, which an
+    /// early callback pays back but never below 0. Once the lag exceeds the threshold, one late
+    /// callback is counted and the lag starts again from 0, so falling one buffer behind counts
+    /// once: a single gap counts when it exceeds the buffer plus the previous block, callbacks
+    /// that keep running slower than the device count once per buffer they fall behind, and
+    /// jitter that evens out counts nothing. The role's audio thread, the only one that calls it
+    /// while the device runs. Real-time safe: lock-free loads and stores, integer arithmetic and
+    /// at most one relaxed increment.
+    void callback_started(DeviceRole role,
+                          int64_t now_ns,
+                          uint32_t frames) noexcept TANH_NONBLOCKING_FUNCTION {
         Role& timing = at(role);
-        const int64_t previous = timing.m_previous_callback_ns.load(std::memory_order_relaxed);
-        timing.m_previous_callback_ns.store(now_ns, std::memory_order_relaxed);
+        const int64_t previous_start = timing.m_previous_start_ns.load(std::memory_order_relaxed);
+        const uint32_t previous_frames = timing.m_previous_frames.load(std::memory_order_relaxed);
+        timing.m_previous_start_ns.store(now_ns, std::memory_order_relaxed);
+        timing.m_previous_frames.store(frames, std::memory_order_relaxed);
         const int64_t late_after = timing.m_late_after_ns.load(std::memory_order_relaxed);
-        if (previous != k_no_callback && late_after > 0 && now_ns - previous > late_after) {
-            timing.m_late_callbacks.fetch_add(1, std::memory_order_relaxed);
+        const uint32_t sample_rate = timing.m_sample_rate.load(std::memory_order_relaxed);
+        if (previous_start == k_no_callback || late_after <= 0 || sample_rate == 0) {
+            timing.m_lag_ns.store(0, std::memory_order_relaxed);
+            return;
         }
+        const auto delivered_ns =
+            static_cast<int64_t>(uint64_t{previous_frames} * 1'000'000'000ULL / sample_rate);
+        const int64_t allowed_ns = delivered_ns + delivered_ns * k_clock_tolerance_ppm / 1'000'000;
+        int64_t lag_ns = timing.m_lag_ns.load(std::memory_order_relaxed) +
+                         (now_ns - previous_start) - allowed_ns;
+        if (lag_ns < 0) { lag_ns = 0; }
+        if (lag_ns > late_after) {
+            timing.m_late_callbacks.fetch_add(1, std::memory_order_relaxed);
+            lag_ns = 0;
+        }
+        timing.m_lag_ns.store(lag_ns, std::memory_order_relaxed);
     }
 
     /// The late callbacks of @p role since the last reset(). Any thread.
@@ -153,8 +183,16 @@ public:
         };
     }
 
+    /// How much longer than its frames last a block may take, as the device's clock and
+    /// core::uptime_ns() run at rates apart by their crystals' tolerance (tens of ppm; NTP slews
+    /// CLOCK_MONOTONIC by at most 500 ppm). Without it the drift would add up in the lag: a
+    /// device 50 ppm slower than the clock would gain 50 us a second and count a late callback
+    /// every 160 s against an 8 ms buffer. The price: callbacks that run slower than the
+    /// device by less than 0.1 % are not counted.
+    static constexpr int64_t k_clock_tolerance_ppm = 1000;
+
 private:
-    // m_previous_callback_ns before a role's first callback.
+    // m_previous_start_ns before a role's first callback.
     static constexpr int64_t k_no_callback = std::numeric_limits<int64_t>::min();
 
     struct Role {
@@ -164,7 +202,10 @@ private:
         // Atomic, though only one thread at a time writes each: the control thread before the
         // device starts, the audio thread while it runs.
         std::atomic<int64_t> m_late_after_ns{0};
-        std::atomic<int64_t> m_previous_callback_ns{k_no_callback};
+        std::atomic<uint32_t> m_sample_rate{0};
+        std::atomic<int64_t> m_previous_start_ns{k_no_callback};
+        std::atomic<uint32_t> m_previous_frames{0};
+        std::atomic<int64_t> m_lag_ns{0};
         std::atomic<uint64_t> m_late_callbacks{0};
     };
     static_assert(std::atomic<std::thread::id>::is_always_lock_free,

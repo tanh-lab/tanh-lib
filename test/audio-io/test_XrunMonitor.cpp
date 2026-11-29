@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <optional>
 #include <thread>
+#include <utility>
 
 #include "XrunMonitor.h"
 
@@ -151,56 +152,145 @@ TEST(LateCallbackBuffer, ADuplexSideWithoutADurationLeavesTheOther) {
     EXPECT_EQ(late_after_ns(DeviceRole::Playback, eight_ms, BufferSide{}), 8 * k_ms);
 }
 
-TEST(XrunMonitor, ACallbackMoreThanTheThresholdAfterThePreviousIsLate) {
-    XrunMonitor monitor;
-    monitor.set_late_threshold(DeviceRole::Duplex, 10 * k_ms);
-    monitor.restart(DeviceRole::Duplex);
-    monitor.callback_started(DeviceRole::Duplex, 1000 * k_ms);  // the first: never late
-    monitor.callback_started(DeviceRole::Duplex, 1005 * k_ms);
-    monitor.callback_started(DeviceRole::Duplex, 1015 * k_ms);  // exactly the threshold: on time
-    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Duplex), 0u);
-    monitor.callback_started(DeviceRole::Duplex, 1026 * k_ms);  // 11 ms
-    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Duplex), 1u);
-    monitor.callback_started(DeviceRole::Duplex, 1030 * k_ms);
-    monitor.callback_started(DeviceRole::Duplex, 1100 * k_ms);  // 70 ms: one late callback
-    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Duplex), 2u);
-    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Playback), 0u);
-    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Capture), 0u);
-    // Timing is not an xrun the backend reported.
-    EXPECT_EQ(monitor.xruns(DeviceRole::Duplex), XrunCounts{});
+// The lag, on 480-frame blocks at 48 kHz (10 ms each) against a 30 ms buffer. A block may take
+// 10.01 ms (k_clock_tolerance_ppm) before it adds to the lag.
+namespace {
+
+constexpr uint32_t k_rate = 48000;
+constexpr uint32_t k_block = 480;
+constexpr int64_t k_block_ns = 10 * k_ms;
+constexpr int64_t k_buffer_ns = 30 * k_ms;
+
+/// A monitor timing the duplex role, and a clock that its callbacks start on.
+struct Timed {
+    Timed() {
+        m_monitor.set_timing(DeviceRole::Duplex, k_buffer_ns, k_rate);
+        m_monitor.restart(DeviceRole::Duplex);
+    }
+
+    /// A callback of one block, @p gap_ns after the previous one (the first: at 0).
+    void callback_after(int64_t gap_ns) {
+        m_now_ns += gap_ns;
+        m_monitor.callback_started(DeviceRole::Duplex, m_now_ns, k_block);
+    }
+
+    [[nodiscard]] uint64_t late() const { return m_monitor.late_callbacks(DeviceRole::Duplex); }
+
+    XrunMonitor m_monitor;
+    int64_t m_now_ns = 0;
+};
+
+}  // namespace
+
+TEST(XrunMonitor, BlocksThatTakeLongerThanTheyLastAddUpToALateCallback) {
+    // Each block takes 1.3 of its own length, 2.99 ms more than it may: the ring drains by that
+    // much a block, and after 11 gaps (32.89 ms) it is more than a buffer behind. No single gap
+    // comes near the buffer.
+    Timed timed;
+    timed.callback_after(0);
+    for (int gap = 1; gap <= 10; ++gap) { timed.callback_after(13 * k_ms); }
+    EXPECT_EQ(timed.late(), 0u);
+    timed.callback_after(13 * k_ms);
+    EXPECT_EQ(timed.late(), 1u);
+    // Counted once, then from 0 again: the next after another 11.
+    for (int gap = 1; gap <= 10; ++gap) { timed.callback_after(13 * k_ms); }
+    EXPECT_EQ(timed.late(), 1u);
+    timed.callback_after(13 * k_ms);
+    EXPECT_EQ(timed.late(), 2u);
+}
+
+TEST(XrunMonitor, JitterThatEvensOutIsNeverLate) {
+    // Half a block early, half a block late, by turns: the lag never passes 5 ms.
+    Timed timed;
+    timed.callback_after(0);
+    for (int pair = 0; pair < 10000; ++pair) {
+        timed.callback_after(5 * k_ms);
+        timed.callback_after(15 * k_ms);
+    }
+    EXPECT_EQ(timed.late(), 0u);
+}
+
+TEST(XrunMonitor, OneLongGapIsOneLateCallback) {
+    Timed timed;
+    timed.callback_after(0);
+    for (int gap = 0; gap < 100; ++gap) { timed.callback_after(k_block_ns); }
+    timed.callback_after(50 * k_ms);  // 39.99 ms behind
+    EXPECT_EQ(timed.late(), 1u);
+    // The blocks it held back come in a burst, then the device's pace again: nothing more.
+    for (int gap = 0; gap < 4; ++gap) { timed.callback_after(0); }
+    for (int gap = 0; gap < 100; ++gap) { timed.callback_after(k_block_ns); }
+    EXPECT_EQ(timed.late(), 1u);
+}
+
+TEST(XrunMonitor, ASingleGapCountsPastTheBufferPlusThePreviousBlock) {
+    const int64_t allowed_ns = k_block_ns + k_block_ns / 1000;  // 10.01 ms
+    {
+        Timed timed;
+        timed.callback_after(0);
+        timed.callback_after(k_buffer_ns + allowed_ns);  // exactly a buffer behind: on time
+        EXPECT_EQ(timed.late(), 0u);
+    }
+    {
+        Timed timed;
+        timed.callback_after(0);
+        timed.callback_after(k_buffer_ns + allowed_ns + 1);
+        EXPECT_EQ(timed.late(), 1u);
+    }
+}
+
+TEST(XrunMonitor, ClockDriftWithinTheToleranceAddsNoLag) {
+    // A device 500 ppm slower than the clock (NTP's largest slew), for 100000 blocks (17 min).
+    Timed timed;
+    timed.callback_after(0);
+    for (int gap = 0; gap < 100000; ++gap) { timed.callback_after(k_block_ns + 5'000); }
+    EXPECT_EQ(timed.late(), 0u);
+}
+
+TEST(XrunMonitor, AnOverloadPastTheToleranceIsCountedInTheEnd) {
+    // Blocks 0.2 % slower than they last: 10 us of lag each past the tolerance, a buffer after
+    // 3001 blocks.
+    Timed timed;
+    timed.callback_after(0);
+    for (int gap = 0; gap < 3000; ++gap) { timed.callback_after(k_block_ns + 20'000); }
+    EXPECT_EQ(timed.late(), 0u);
+    timed.callback_after(k_block_ns + 20'000);
+    EXPECT_EQ(timed.late(), 1u);
 }
 
 TEST(XrunMonitor, TheFirstCallbackAfterAStartIsNeverLate) {
-    XrunMonitor monitor;
-    monitor.set_late_threshold(DeviceRole::Playback, 10 * k_ms);
-    monitor.restart(DeviceRole::Playback);
-    monitor.callback_started(DeviceRole::Playback, 0);
-    monitor.callback_started(DeviceRole::Playback, 5 * k_ms);
-    monitor.restart(DeviceRole::Playback);  // stopped for a second and started again
-    monitor.callback_started(DeviceRole::Playback, 1005 * k_ms);
-    monitor.callback_started(DeviceRole::Playback, 1010 * k_ms);
-    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Playback), 0u);
+    Timed timed;
+    timed.callback_after(0);
+    for (int gap = 0; gap < 8; ++gap) { timed.callback_after(13 * k_ms); }  // 26.91 ms behind
+    timed.m_monitor.restart(DeviceRole::Duplex);  // stopped for a second and started again
+    timed.callback_after(1000 * k_ms);
+    timed.callback_after(13 * k_ms);  // the lag starts from 0 again
+    EXPECT_EQ(timed.late(), 0u);
 }
 
-TEST(XrunMonitor, NoThresholdCountsNoLateCallback) {
-    XrunMonitor monitor;
-    monitor.restart(DeviceRole::Capture);
-    monitor.callback_started(DeviceRole::Capture, 0);
-    monitor.callback_started(DeviceRole::Capture, 1000 * k_ms);
-    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Capture), 0u);
+TEST(XrunMonitor, NoTimingCountsNoLateCallback) {
+    for (const auto& [late_after_ns, sample_rate] :
+         {std::pair<int64_t, uint32_t>{0, k_rate}, std::pair<int64_t, uint32_t>{k_buffer_ns, 0}}) {
+        XrunMonitor monitor;
+        monitor.set_timing(DeviceRole::Capture, late_after_ns, sample_rate);
+        monitor.restart(DeviceRole::Capture);
+        monitor.callback_started(DeviceRole::Capture, 0, k_block);
+        monitor.callback_started(DeviceRole::Capture, 1000 * k_ms, k_block);
+        EXPECT_EQ(monitor.late_callbacks(DeviceRole::Capture), 0u);
+    }
 }
 
-TEST(XrunMonitor, ResetClearsTheLateCallbacksAndTheThreshold) {
-    XrunMonitor monitor;
-    monitor.set_late_threshold(DeviceRole::Capture, 10 * k_ms);
-    monitor.restart(DeviceRole::Capture);
-    monitor.callback_started(DeviceRole::Capture, 0);
-    monitor.callback_started(DeviceRole::Capture, 100 * k_ms);
-    ASSERT_EQ(monitor.late_callbacks(DeviceRole::Capture), 1u);
+TEST(XrunMonitor, ResetClearsTheLateCallbacksAndTheTiming) {
+    Timed timed;
+    timed.callback_after(0);
+    timed.callback_after(100 * k_ms);
+    ASSERT_EQ(timed.late(), 1u);
+    for (int gap = 0; gap < 8; ++gap) { timed.callback_after(13 * k_ms); }  // some lag again
 
-    monitor.reset();
-    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Capture), 0u);
-    monitor.callback_started(DeviceRole::Capture, 200 * k_ms);  // a first callback again
-    monitor.callback_started(DeviceRole::Capture, 300 * k_ms);  // and no threshold
-    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Capture), 0u);
+    timed.m_monitor.reset();
+    EXPECT_EQ(timed.late(), 0u);
+    timed.callback_after(0);           // a first callback again
+    timed.callback_after(100 * k_ms);  // and no timing
+    EXPECT_EQ(timed.late(), 0u);
+    EXPECT_EQ(timed.m_monitor.late_callbacks(DeviceRole::Playback), 0u);
+    EXPECT_EQ(timed.m_monitor.late_callbacks(DeviceRole::Capture), 0u);
 }

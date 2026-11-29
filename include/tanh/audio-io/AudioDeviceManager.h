@@ -530,23 +530,28 @@ public:
     [[nodiscard]] XrunCounts xrun_counts(DeviceRole role) const;
 
     /**
-     * @brief The callbacks of a device role that started late, since the last initialise().
+     * @brief How often the callbacks of a device role fell a whole buffer behind the device,
+     *        since the last initialise().
      *
-     * A callback is late when it starts more than the device's buffer after the previous
-     * callback of the same device started: the period size times the number of periods
-     * miniaudio reports for the device, at least two periods (of a duplex device, the shorter
-     * of its two buffers), at the device's rate. The clock is core::uptime_ns(); the first
-     * callback after each start is never late. A role the last initialise() did not open
-     * reads 0; the count goes on through stop and start and keeps its value after shutdown().
+     * Each callback's start (core::uptime_ns()) is compared with the frames the callbacks
+     * before it delivered at the device's rate. The time they fall behind adds up from
+     * callback to callback; an early callback pays it back, never below 0, and 0.1 % of each
+     * block is allowed for the device's clock running apart from uptime_ns(). Each time the
+     * sum exceeds the device's buffer, one late callback is counted and the sum starts again
+     * from 0. So a single callback counts when it starts more than the buffer plus the
+     * previous block after the previous one, callbacks that keep running slower than the
+     * device (by more than 0.1 %) count once per buffer they fall behind, and jitter that
+     * evens out counts nothing. The buffer is the period size times the periods the device
+     * was opened with, at least two periods, of a duplex device the shorter of its two.
+     * The first callback after each start is never late. A role the last initialise() did not
+     * open reads 0; the count goes on through stop and start and keeps its value after
+     * shutdown().
      *
-     * This measures the callback timing; it is not an xrun the backend reported
-     * (xrun_counts()), and it works on every backend. Between two callbacks more than a
-     * buffer apart the device has played or recorded more than its buffer holds while one
-     * block was handed over, so where that buffer is all there is (ALSA's hardware buffer) a
-     * late callback is a strong sign that the device ran dry or overflowed. On backends that
-     * buffer further on their own (a sound server, Core Audio, AAudio) it is a weaker sign,
-     * and a glitch need not make a callback late either. On ALSA it is the one measure of a
-     * playback ring that ran dry, which miniaudio does not report.
+     * This times the callbacks on every backend; it is not an xrun the backend reported
+     * (xrun_counts()). On ALSA, whose hardware ring is all the buffering, falling a buffer
+     * behind means that the ring ran dry (playback) or overflowed (capture); it is how a
+     * playback ring that runs dry, which miniaudio does not report, shows. What it means
+     * elsewhere, and the ALSA buffer, are in audio_io.md, "Counting xruns".
      *
      * Lock-free, from any thread. The audio thread reads the clock once per callback.
      *
