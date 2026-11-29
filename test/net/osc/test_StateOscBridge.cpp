@@ -1,6 +1,7 @@
 // StateOscBridge over a real State. Requests are dispatched on the test thread with a UDP
 // client's endpoint as the sender, so every reply travels over the loopback interface to that
-// client; one test sends its request through a UdpReceiver, as an application does.
+// client. The last tests send their requests to a UdpReceiver, as an application does, and
+// check that replies and notifications come back from the port the requests went to.
 
 #include <gtest/gtest.h>
 #include <tanh/net/Endpoint.h>
@@ -485,4 +486,92 @@ TEST_F(StateOscBridgeTest, HandlesRequestsOnTheReceiverThread) {
     }
     EXPECT_DOUBLE_EQ(m_state.get<double>("crank.normal_rpm"), 77.0);
     server.stop();
+}
+
+namespace {
+
+/// A bridge as an application sets it up: requests come to a UdpReceiver, whose thread
+/// dispatches them, and the bridge answers through that receiver.
+class ListeningBridge {
+public:
+    explicit ListeningBridge(State& state) : m_bridge(state, m_receiver) {
+        m_bridge.attach(m_router);
+        m_receiver.start([this](std::span<const std::byte> packet, const Endpoint& from) {
+            m_router.dispatch(packet, from);
+        });
+    }
+    /// Stops the receiver before the bridge and the router go.
+    ~ListeningBridge() { m_receiver.stop(); }
+
+    ListeningBridge(const ListeningBridge&) = delete;
+    ListeningBridge& operator=(const ListeningBridge&) = delete;
+    ListeningBridge(ListeningBridge&&) = delete;
+    ListeningBridge& operator=(ListeningBridge&&) = delete;
+
+    [[nodiscard]] Endpoint endpoint() const {
+        return Endpoint::ipv4(127, 0, 0, 1, m_receiver.port());
+    }
+    [[nodiscard]] size_t subscriber_count() const { return m_bridge.subscriber_count(); }
+
+private:
+    UdpReceiver m_receiver{0, "127.0.0.1"};  // first: outlives the bridge that sends through it
+    Router m_router;
+    StateOscBridge m_bridge;
+};
+
+}  // namespace
+
+TEST_F(StateOscBridgeTest, RepliesFromThePortTheRequestWentTo) {
+    const ListeningBridge server(m_state);
+    const Endpoint to = server.endpoint();
+
+    ASSERT_TRUE(m_client.send(to, build([](MessageBuilder& b) {
+                                  b.address("/param/get").add("crank.normal_rpm");
+                              })));
+    auto packet = m_inbox.pop();
+    ASSERT_TRUE(packet.has_value());
+    EXPECT_EQ(packet->second, to);
+    EXPECT_EQ(MessageView::parse(packet->first)->address(), "/param/value");
+
+    ASSERT_TRUE(
+        m_client.send(to, build([](MessageBuilder& b) { b.address("/param/no/such").add(1.0); })));
+    packet = m_inbox.pop();
+    ASSERT_TRUE(packet.has_value());
+    EXPECT_EQ(packet->second, to);
+    EXPECT_EQ(MessageView::parse(packet->first)->address(), "/param/error");
+
+    ASSERT_TRUE(m_client.send(to, build([](MessageBuilder& b) { b.address("/param/dump"); })));
+    for (size_t i = 0; i < 7; ++i) {  // one /param/value per parameter of the fixture
+        packet = m_inbox.pop();
+        ASSERT_TRUE(packet.has_value()) << "after " << i << " values";
+        EXPECT_EQ(packet->second, to);
+    }
+    EXPECT_TRUE(m_inbox.stays_empty());
+}
+
+TEST_F(StateOscBridgeTest, NotifiesSubscribersFromThePortTheyWentTo) {
+    const ListeningBridge server(m_state);
+    const Endpoint to = server.endpoint();
+    ASSERT_TRUE(m_client.send(to, build([](MessageBuilder& b) { b.address("/param/subscribe"); })));
+    const auto deadline = std::chrono::steady_clock::now() + Inbox::k_timeout;
+    while (server.subscriber_count() == 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_EQ(server.subscriber_count(), 1u);
+
+    // A change on the application's thread (here the test's) ...
+    m_state.set("crank.normal_rpm", 120.0);
+    auto packet = m_inbox.pop();
+    ASSERT_TRUE(packet.has_value());
+    EXPECT_EQ(packet->second, to);
+    EXPECT_EQ(MessageView::parse(packet->first)->float64(1), 120.0);
+
+    // ... and one over OSC, told from the receiver thread.
+    ASSERT_TRUE(m_client.send(to, build([](MessageBuilder& b) {
+                                  b.address("/param/crank/mode").add("speed");
+                              })));
+    packet = m_inbox.pop();
+    ASSERT_TRUE(packet.has_value());
+    EXPECT_EQ(packet->second, to);
+    EXPECT_EQ(MessageView::parse(packet->first)->string(1), "speed");
 }
