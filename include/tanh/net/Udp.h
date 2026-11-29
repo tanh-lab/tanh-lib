@@ -65,6 +65,8 @@ public:
     static constexpr size_t k_buffer_size = 65536;
     /// How often the receiver thread looks at its stop flag while no datagram arrives.
     static constexpr int k_poll_interval_ms = 50;
+    /// How long send() waits for room when the socket's send buffer is full.
+    static constexpr int k_send_timeout_ms = 50;
 
     /// Opens a socket bound to @p bind_address : @p port. @p port 0 binds any free port (see
     /// port()). @p bind_address is a numeric address: "0.0.0.0" is every IPv4 interface,
@@ -100,7 +102,7 @@ public:
     /// when it was not sent whole: an endpoint of the other family (an IPv6 one from an IPv4
     /// socket; an IPv4 one from an IPv6 socket that does not take IPv4, which a "::" socket
     /// does where the system allows it), no route, a datagram too large, or a send buffer
-    /// still full after about k_poll_interval_ms. UDP gives no word on delivery.
+    /// still full after k_send_timeout_ms. UDP gives no word on delivery.
     ///
     /// Thread-safe, whether the receiver thread runs or not: a reply from a handler and a
     /// notification from another thread may go out at the same time. Does not allocate; a

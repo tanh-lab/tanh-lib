@@ -67,17 +67,17 @@ const std::error_category& error_category() noexcept {
 void close_socket(NativeSocket socket) noexcept {
     closesocket(socket);
 }
-bool is_transient(int error) noexcept {
-    // WSAEWOULDBLOCK: nothing to read after all; WSAECONNRESET: an ICMP "port unreachable" for
-    // an earlier datagram; WSAEMSGSIZE: a datagram larger than the buffer, dropped.
-    return error == WSAEINTR || error == WSAEWOULDBLOCK || error == WSAECONNRESET ||
-           error == WSAEMSGSIZE;
-}
 bool is_interrupted(int error) noexcept {
     return error == WSAEINTR;
 }
 bool would_block(int error) noexcept {
     return error == WSAEWOULDBLOCK;
+}
+bool is_transient(int error) noexcept {
+    // Would block: nothing to read after all; WSAECONNRESET: an ICMP "port unreachable" for
+    // an earlier datagram; WSAEMSGSIZE: a datagram larger than the buffer, dropped.
+    return is_interrupted(error) || would_block(error) || error == WSAECONNRESET ||
+           error == WSAEMSGSIZE;
 }
 
 /// Winsock is initialised per user (reference-counted by the system).
@@ -202,16 +202,6 @@ const std::error_category& error_category() noexcept {
 void close_socket(NativeSocket socket) noexcept {
     ::close(socket);
 }
-bool is_transient(int error) noexcept {
-    // EAGAIN: nothing to read after all (poll() may report a datagram the kernel then drops,
-    // one with a bad checksum); ECONNREFUSED: an ICMP "port unreachable" for an earlier
-    // datagram.
-    if (error == EINTR || error == EAGAIN || error == ECONNREFUSED) { return true; }
-#if EWOULDBLOCK != EAGAIN
-    if (error == EWOULDBLOCK) { return true; }
-#endif
-    return false;
-}
 bool is_interrupted(int error) noexcept {
     return error == EINTR;
 }
@@ -220,6 +210,12 @@ bool would_block(int error) noexcept {
     if (error == EWOULDBLOCK) { return true; }
 #endif
     return error == EAGAIN;
+}
+bool is_transient(int error) noexcept {
+    // Would block: nothing to read after all (poll() may report a datagram the kernel then
+    // drops, one with a bad checksum); ECONNREFUSED: an ICMP "port unreachable" for an earlier
+    // datagram.
+    return is_interrupted(error) || would_block(error) || error == ECONNREFUSED;
 }
 
 /// POSIX sockets need no initialisation.
@@ -339,21 +335,21 @@ AddressLength to_socket_address(const Endpoint& endpoint, sockaddr_storage& stor
 /// a dual-stack socket reaches IPv4 (and in which IPv4 datagrams arrive on it); returns its
 /// length.
 AddressLength to_ipv4_mapped_address(const Endpoint& endpoint, sockaddr_storage& storage) noexcept {
-    storage = {};
-    sockaddr_in6 address{};
-    address.sin6_family = AF_INET6;
-    address.sin6_port = htons(endpoint.m_port);
-    std::array<uint8_t, 16> bytes{};
-    std::memcpy(bytes.data(), k_ipv4_mapped_prefix.data(), k_ipv4_mapped_prefix.size());
-    std::memcpy(bytes.data() + k_ipv4_mapped_prefix.size(), endpoint.m_address.data(), 4);
-    std::memcpy(&address.sin6_addr, bytes.data(), bytes.size());
-    std::memcpy(&storage, &address, sizeof(address));
-    return static_cast<AddressLength>(sizeof(address));
+    Endpoint mapped;
+    std::memcpy(mapped.m_address.data(), k_ipv4_mapped_prefix.data(), k_ipv4_mapped_prefix.size());
+    std::memcpy(mapped.m_address.data() + k_ipv4_mapped_prefix.size(),
+                endpoint.m_address.data(),
+                4);
+    mapped.m_port = endpoint.m_port;
+    mapped.m_ipv6 = true;
+    return to_socket_address(mapped, storage);
 }
 
 /// Sends @p packet whole to @p to on @p socket. A non-blocking socket (a UdpReceiver's)
-/// reports a full send buffer instead of waiting: wait for room once, up to one poll
-/// interval, rather than drop the datagram or wait for ever.
+/// reports a full send buffer instead of waiting: wait for room once, up to
+/// UdpReceiver::k_send_timeout_ms, rather than drop the datagram or wait for ever. A send
+/// interrupted by a signal is repeated; no test can raise one at that moment, so that branch
+/// is untested.
 bool send_whole(NativeSocket socket,
                 std::span<const std::byte> packet,
                 const sockaddr_storage& to,
@@ -366,7 +362,7 @@ bool send_whole(NativeSocket socket,
         if (is_interrupted(error)) { continue; }
         if (waited || !would_block(error)) { return false; }
         waited = true;
-        if (!wait_writable(socket, UdpReceiver::k_poll_interval_ms)) { return false; }
+        if (!wait_writable(socket, UdpReceiver::k_send_timeout_ms)) { return false; }
     }
 }
 

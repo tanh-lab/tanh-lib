@@ -58,7 +58,7 @@ Notifications to a subscriber are replies too: they go out from the port it subs
   as IPv4, and are reached at their IPv4-mapped address); an IPv4 receiver cannot send to
   IPv6, and `send()` returns false.
 - The receiver's socket does not block, so `send()` waits for room in a full send buffer (a
-  burst such as a `dump`) for up to `UdpReceiver::k_poll_interval_ms`, then gives up and
+  burst such as a `dump`) for up to `UdpReceiver::k_send_timeout_ms` (50), then gives up and
   returns false.
 
 ## OSC
