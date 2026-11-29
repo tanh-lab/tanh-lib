@@ -89,6 +89,21 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   with `/param/error <path> <reason>`. Tests: `OscMessage.*`, `OscBundle.*`, `OscPattern.*`,
   `OscRouter.*`, `NetUdp.*`, `StateOscBridgeTest.*`, `OscAllocation.*` (its own executable,
   `test_net_osc_allocation`). Docs: `net.md`.
+- `thl::net::UdpReceiver::send()`: sends from the receiver's own socket, so a reply comes from
+  the address and port the request went to. A client behind a stateful firewall (firewalld,
+  for one) or a NAT drops a reply from any other port, such as a `UdpSender`'s ephemeral one,
+  as a new incoming datagram; over loopback the difference does not show. Thread-safe while
+  the receiver thread runs; a dual-stack (`"::"`) receiver answers IPv4 clients at their
+  IPv4-mapped address, an IPv4 one refuses IPv6; a full send buffer is waited on for up to one
+  poll interval. `DatagramSender` (new) is what `UdpReceiver` and `UdpSender` share, and
+  `StateOscBridge` now takes one: pass the receiver, and replies and subscription
+  notifications leave from the listening port (a `UdpSender` still works). Tests:
+  `NetUdp.RepliesFromTheListeningPort`,
+  `NetUdp.SendsFromSeveralThreadsWhileItsThreadReceivesAndReplies`,
+  `NetUdp.RepliesToIpv4FromADualStackSocket`,
+  `StateOscBridgeTest.RepliesFromThePortTheRequestWentTo`,
+  `StateOscBridgeTest.NotifiesSubscribersFromThePortTheyWentTo`. Docs: `net.md`, "Replying
+  from the listening port".
 - `tanh::Peripherals` (`TANH_BUILD_PERIPHERALS`, off by default, depends on Core): the
   physical controls of an installation on Linux. `GpioInput` (one line over the GPIO uAPI v2
   character device, bias, active low, kernel debounce, edge events) and `I2cDevice`
