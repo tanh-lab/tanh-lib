@@ -73,6 +73,12 @@ bool is_transient(int error) noexcept {
     return error == WSAEINTR || error == WSAEWOULDBLOCK || error == WSAECONNRESET ||
            error == WSAEMSGSIZE;
 }
+bool is_interrupted(int error) noexcept {
+    return error == WSAEINTR;
+}
+bool would_block(int error) noexcept {
+    return error == WSAEWOULDBLOCK;
+}
 
 /// Winsock is initialised per user (reference-counted by the system).
 class Network {
@@ -116,6 +122,14 @@ bool wait_readable(NativeSocket socket, int timeout_ms) noexcept {
     WSAPOLLFD descriptor{};
     descriptor.fd = socket;
     descriptor.events = POLLRDNORM;
+    return WSAPoll(&descriptor, 1, timeout_ms) > 0;
+}
+
+/// Waits until @p socket can send or @p timeout_ms has passed.
+bool wait_writable(NativeSocket socket, int timeout_ms) noexcept {
+    WSAPOLLFD descriptor{};
+    descriptor.fd = socket;
+    descriptor.events = POLLWRNORM;
     return WSAPoll(&descriptor, 1, timeout_ms) > 0;
 }
 
@@ -171,6 +185,15 @@ bool is_transient(int error) noexcept {
 #endif
     return false;
 }
+bool is_interrupted(int error) noexcept {
+    return error == EINTR;
+}
+bool would_block(int error) noexcept {
+#if EWOULDBLOCK != EAGAIN
+    if (error == EWOULDBLOCK) { return true; }
+#endif
+    return error == EAGAIN;
+}
 
 /// POSIX sockets need no initialisation.
 class Network {
@@ -200,6 +223,14 @@ bool wait_readable(NativeSocket socket, int timeout_ms) noexcept {
     pollfd descriptor{};
     descriptor.fd = socket;
     descriptor.events = POLLIN;
+    return ::poll(&descriptor, 1, timeout_ms) > 0;
+}
+
+/// Waits until @p socket can send or @p timeout_ms has passed.
+bool wait_writable(NativeSocket socket, int timeout_ms) noexcept {
+    pollfd descriptor{};
+    descriptor.fd = socket;
+    descriptor.events = POLLOUT;
     return ::poll(&descriptor, 1, timeout_ms) > 0;
 }
 
@@ -275,6 +306,41 @@ AddressLength to_socket_address(const Endpoint& endpoint, sockaddr_storage& stor
     std::memcpy(&address.sin_addr, endpoint.m_address.data(), 4);
     std::memcpy(&storage, &address, sizeof(address));
     return static_cast<AddressLength>(sizeof(address));
+}
+
+/// The IPv4 @p endpoint at its IPv4-mapped IPv6 address (`::ffff:a.b.c.d`), the form in which
+/// a dual-stack socket reaches IPv4 (and in which IPv4 datagrams arrive on it); returns its
+/// length.
+AddressLength to_ipv4_mapped_address(const Endpoint& endpoint, sockaddr_storage& storage) noexcept {
+    storage = {};
+    sockaddr_in6 address{};
+    address.sin6_family = AF_INET6;
+    address.sin6_port = htons(endpoint.m_port);
+    std::array<uint8_t, 16> bytes{};
+    std::memcpy(bytes.data(), k_ipv4_mapped_prefix.data(), k_ipv4_mapped_prefix.size());
+    std::memcpy(bytes.data() + k_ipv4_mapped_prefix.size(), endpoint.m_address.data(), 4);
+    std::memcpy(&address.sin6_addr, bytes.data(), bytes.size());
+    std::memcpy(&storage, &address, sizeof(address));
+    return static_cast<AddressLength>(sizeof(address));
+}
+
+/// Sends @p packet whole to @p to on @p socket. A non-blocking socket (a UdpReceiver's)
+/// reports a full send buffer instead of waiting: wait for room once, up to one poll
+/// interval, rather than drop the datagram or wait for ever.
+bool send_whole(NativeSocket socket,
+                std::span<const std::byte> packet,
+                const sockaddr_storage& to,
+                AddressLength length) noexcept {
+    bool waited = false;
+    while (true) {
+        const std::ptrdiff_t sent = send_to(socket, packet, to, length);
+        if (sent >= 0) { return static_cast<size_t>(sent) == packet.size(); }
+        const int error = last_error();
+        if (is_interrupted(error)) { continue; }
+        if (waited || !would_block(error)) { return false; }
+        waited = true;
+        if (!wait_writable(socket, UdpReceiver::k_poll_interval_ms)) { return false; }
+    }
 }
 
 /// A numeric IPv4 or IPv6 address and @p port as a socket address; nullopt when @p text is
@@ -360,6 +426,7 @@ std::string to_string(const Endpoint& endpoint) {
 struct UdpReceiver::Impl {
     Network m_network;  // first: initialised before the socket, released after it
     NativeSocket m_socket = k_invalid_socket;
+    int m_family = AF_UNSPEC;  // AF_INET or AF_INET6, as bound
     uint16_t m_port = 0;
     std::vector<std::byte> m_buffer;
     Handler m_handler;
@@ -428,14 +495,15 @@ UdpReceiver::UdpReceiver(uint16_t port, const std::string& bind_address)
     }
     const auto& [storage, length] = *address;
 
-    m_impl->m_socket = open_socket(storage.ss_family);
+    m_impl->m_family = static_cast<int>(storage.ss_family);
+    m_impl->m_socket = open_socket(m_impl->m_family);
     if (m_impl->m_socket == k_invalid_socket) {
         throw_socket_error(last_error(), "UdpReceiver: cannot open a socket");
     }
     if (!set_non_blocking(m_impl->m_socket)) {
         throw_socket_error(last_error(), "UdpReceiver: cannot make the socket non-blocking");
     }
-    if (storage.ss_family == AF_INET6) {
+    if (m_impl->m_family == AF_INET6) {
         // "::" takes IPv4 as well where the system allows it (Windows defaults to IPv6 only).
         set_option(m_impl->m_socket, IPPROTO_IPV6, IPV6_V6ONLY, 0);
     }
@@ -479,6 +547,24 @@ bool UdpReceiver::is_running() const noexcept {
 
 uint16_t UdpReceiver::port() const noexcept {
     return m_impl->m_port;
+}
+
+bool UdpReceiver::send(const Endpoint& to, std::span<const std::byte> packet) noexcept {
+    // The socket, its family and the port are fixed after the constructor, so this reads
+    // nothing the receiver thread writes; the system serialises datagrams on one socket.
+    sockaddr_storage storage{};
+    AddressLength length = 0;
+    if (m_impl->m_family == AF_INET6 && !to.m_ipv6) {
+        // An IPv4 endpoint arrives on a dual-stack socket as IPv4-mapped (endpoint_from()
+        // strips the mapping); it is reached the same way. A socket that is IPv6 only
+        // refuses it.
+        length = to_ipv4_mapped_address(to, storage);
+    } else if (m_impl->m_family == AF_INET && to.m_ipv6) {
+        return false;
+    } else {
+        length = to_socket_address(to, storage);
+    }
+    return send_whole(m_impl->m_socket, packet, storage, length);
 }
 
 // ── UdpSender ───────────────────────────────────────────────────────────────
@@ -526,8 +612,7 @@ bool UdpSender::send(const Endpoint& to, std::span<const std::byte> packet) noex
     if (socket == k_invalid_socket) { return false; }
     sockaddr_storage storage{};
     const AddressLength length = to_socket_address(to, storage);
-    const std::ptrdiff_t sent = send_to(socket, packet, storage, length);
-    return sent >= 0 && static_cast<size_t>(sent) == packet.size();
+    return send_whole(socket, packet, storage, length);
 }
 
 }  // namespace thl::inline THL_ABI_NAMESPACE::net
