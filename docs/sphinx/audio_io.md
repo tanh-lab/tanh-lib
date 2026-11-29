@@ -1,4 +1,4 @@
-# AudioIO: backends, device roles, share mode and Android notes
+# AudioIO: backends, device roles, share mode, xruns and Android notes
 
 ## Choosing the backends
 
@@ -85,6 +85,86 @@ each backend does with `Exclusive` (miniaudio 0.11.24):
 A device that does not open logs miniaudio's reason, and `initialise()` returns false as for
 any role that did not open. miniaudio leaves the fallback to the caller: to accept shared
 mode where exclusive is refused, call `initialise()` again with `ShareMode::Shared`.
+
+## Counting xruns
+
+To choose a buffer size by measurement instead of by ear, run the devices under the load
+they will have and read two counters per device role, from any thread:
+
+```cpp
+using Role = thl::AudioDeviceManager::DeviceRole;
+const thl::AudioDeviceManager::XrunCounts xruns = manager.xrun_counts(Role::Duplex);
+const uint64_t late = manager.late_callback_count(Role::Duplex);
+// xruns.m_underruns (playback), xruns.m_overruns (capture), late
+```
+
+Both are lock-free. The audio thread pays a relaxed atomic increment per event and, for the
+late callbacks, one clock read per callback. Both count from the last `initialise()`, go on
+through stop and start and keep their values after `shutdown()`; a role the last
+`initialise()` did not open reads 0. The difference between two readings is what the time in
+between gave.
+
+### What the backend reports: `xrun_counts()`
+
+`xrun_counts()` counts what miniaudio reports, and miniaudio 0.11.24 reports little: its
+notifications (`ma_device_notification_type`) are started, stopped, rerouted, interruption
+began and ended, and unlocked, none of them an xrun.
+
+| Backend | Counted |
+|---|---|
+| ALSA | Capture overruns, and playback xruns the driver raises itself. Not a playback ring that runs dry (below). |
+| WASAPI | Nothing. miniaudio sees a capture discontinuity (`AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY`) but logs it only when miniaudio itself is built with `MA_DEBUG_OUTPUT`. |
+| Every other backend | Nothing. miniaudio queries none of the native counters (AAudio's `AAudioStream_getXRunCount()`, JACK's xrun callback, PulseAudio's underflow callback, Core Audio's processor overload) and reports nothing. |
+
+On ALSA, miniaudio's device thread recovers from an xrun by itself. When `snd_pcm_readi()` or
+`snd_pcm_writei()` fails with `-EPIPE` it logs `EPIPE (read)` or `EPIPE (write)` at debug
+level, calls `snd_pcm_recover()` (which prepares the PCM again) and `snd_pcm_start()`, and
+reads or writes on (`miniaudio.h`, 29870 to 29886 and 29925 to 29948). That log line is the
+only trace. So on an ALSA context the manager registers a log callback that counts those two
+lines, for the role whose device runs on the thread that logged them: miniaudio sends the
+started notification on the device's own thread before its first read or write (42808), and
+the manager notes the thread there. The callback does a string comparison and an atomic
+increment; miniaudio holds its log's mutex while it calls its log callbacks, as for every
+message it logs. The two messages are miniaudio 0.11.24's: a `static_assert` on the version
+stops the build at another one until they have been checked again.
+
+A capture PCM keeps alsa-lib's default stop threshold, the buffer size
+(`snd_pcm_sw_params_default()`), so an overrun stops it in `SND_PCM_STATE_XRUN`, the next
+read fails with `-EPIPE`, and every overrun is counted. A playback PCM is another matter.
+miniaudio sets its stop threshold to the boundary, "to loop instead of stop in the event of an
+xrun" (29484; every ALSA PCM of miniaudio 0.11.24 is in read and write mode, its mmap mode
+compiled out at 29273), which alsa-lib documents as disabling the automatic stop: the "device
+will do the endless loop in the ring buffer". The kernel's underrun check
+(`snd_pcm_update_state()`, Linux 6.12: avail at or above the stop threshold, where avail is
+always below the boundary) then never fires, so a playback ring that runs dry plays on with
+what it held before, and nothing reports it. What still reaches `snd_pcm_writei()` as
+`-EPIPE` is an xrun the driver raises itself (`snd_pcm_stop_xrun()`, or its pointer callback
+returning `SNDRV_PCM_POS_XRUN`), and that is counted as an underrun.
+
+### Timing the callbacks: `late_callback_count()`
+
+`late_callback_count()` measures the callbacks' timing instead, on every backend. A callback
+is late when it starts more than the device's buffer after the previous callback of the same
+device: the period size times the periods miniaudio reports for the device, at least two
+periods (of a duplex device, the shorter of its two buffers), at the device's rate, on
+`core::uptime_ns()`. The first callback after each start is never late.
+
+Between two callbacks further apart than that, the device played or recorded more than its
+buffer holds while one block was handed over. Where that buffer is all there is (ALSA's
+hardware buffer) a late callback is a strong sign that the device ran dry or overflowed; on
+ALSA it is the one measure of a playback ring that ran dry. On backends that buffer further on
+their own (a sound server, Core Audio, AAudio) it is a weaker sign, and on any backend a
+glitch need not make a callback late. It is not an xrun the backend reported, and
+`xrun_counts()` does not include it.
+
+### Choosing a buffer size
+
+Run each candidate size (on the phonograph's Pi: 64, 128 and 256 frames, on raw ALSA with
+`ShareMode::Exclusive`) as long as the installation's load needs to show itself, and take the
+smallest at which the underruns, the overruns and the late callbacks all stay at 0.
+`HardwareTests.DISABLED_AlsaCaptureOverrunIsCounted` (`test_audio_io
+--gtest_also_run_disabled_tests`) checks the whole ALSA path on a machine with an ALSA
+capture device: it holds the first capture device's thread for 500 ms and expects an overrun.
 
 ## Android Bluetooth SCO (HFP) Notes
 
