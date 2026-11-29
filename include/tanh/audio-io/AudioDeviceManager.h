@@ -519,8 +519,8 @@ public:
      *   for an xrun and logs none outside debug builds of miniaudio itself.
      *
      * The playback role only has underruns, the capture role only overruns, the duplex role
-     * both. A role that is not open reads 0. The counts go on through stop and start and keep
-     * their values after shutdown(); initialise() sets them to 0.
+     * both. A role the last initialise() did not open reads 0. The counts go on through stop
+     * and start and keep their values after shutdown(); initialise() sets them to 0.
      *
      * Lock-free, from any thread. The audio thread counts with a relaxed atomic increment.
      *
