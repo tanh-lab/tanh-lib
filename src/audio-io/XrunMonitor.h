@@ -8,6 +8,7 @@
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/utils/RealtimeSanitizer.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -35,6 +36,39 @@ inline std::optional<XrunSide> alsa_xrun_from_log(const char* message) noexcept
     if (std::strcmp(message, "EPIPE (write)\n") == 0) { return XrunSide::Playback; }
     if (std::strcmp(message, "EPIPE (read)\n") == 0) { return XrunSide::Capture; }
     return std::nullopt;
+}
+
+/// One side (playback or capture) of a device, as miniaudio reports it once the device is open.
+struct BufferSide {
+    uint32_t m_period_frames = 0;  ///< `internalPeriodSizeInFrames`
+    uint32_t m_periods = 0;        ///< `internalPeriods`
+    uint32_t m_sample_rate = 0;    ///< `internalSampleRate`
+};
+
+/// How long @p side's buffer plays or holds: the period times the periods, at least two, at the
+/// side's rate; 0 without a period or a rate.
+inline int64_t buffer_duration_ns(const BufferSide& side) noexcept {
+    if (side.m_period_frames == 0 || side.m_sample_rate == 0) { return 0; }
+    const uint64_t frames = uint64_t{side.m_period_frames} * std::max<uint64_t>(side.m_periods, 2);
+    return static_cast<int64_t>(frames * 1'000'000'000ULL / side.m_sample_rate);
+}
+
+/// The buffer a callback of @p role is late against (AudioDeviceManager::late_callback_count()):
+/// the role's side, of a duplex device the shorter of its two, or the one side that has a
+/// duration; 0 when none has.
+inline int64_t late_after_ns(AudioDeviceManager::DeviceRole role,
+                             const BufferSide& playback,
+                             const BufferSide& capture) noexcept {
+    const int64_t playback_ns = buffer_duration_ns(playback);
+    const int64_t capture_ns = buffer_duration_ns(capture);
+    switch (role) {
+        case AudioDeviceManager::DeviceRole::Playback: return playback_ns;
+        case AudioDeviceManager::DeviceRole::Capture: return capture_ns;
+        case AudioDeviceManager::DeviceRole::Duplex:
+            if (playback_ns == 0 || capture_ns == 0) { return std::max(playback_ns, capture_ns); }
+            return std::min(playback_ns, capture_ns);
+    }
+    return 0;
 }
 
 /// Lock-free xrun counts per device role. A backend reports an xrun on the thread of the device

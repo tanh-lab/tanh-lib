@@ -102,6 +102,55 @@ namespace {
 constexpr int64_t k_ms = 1'000'000;
 }  // namespace
 
+// The buffer they are late against.
+using thl::audio_io::buffer_duration_ns;
+using thl::audio_io::BufferSide;
+using thl::audio_io::late_after_ns;
+
+TEST(LateCallbackBuffer, IsThePeriodTimesThePeriodsAtTheRate) {
+    // The Pi's request: 128-frame periods, miniaudio's default of 3, at 48 kHz.
+    EXPECT_EQ(buffer_duration_ns({.m_period_frames = 128, .m_periods = 3, .m_sample_rate = 48000}),
+              8 * k_ms);
+    EXPECT_EQ(buffer_duration_ns({.m_period_frames = 480, .m_periods = 4, .m_sample_rate = 48000}),
+              40 * k_ms);
+}
+
+TEST(LateCallbackBuffer, HasAtLeastTwoPeriods) {
+    const BufferSide two{.m_period_frames = 480, .m_periods = 2, .m_sample_rate = 48000};
+    EXPECT_EQ(buffer_duration_ns(two), 20 * k_ms);
+    for (const uint32_t periods : {0u, 1u}) {
+        BufferSide fewer = two;
+        fewer.m_periods = periods;
+        EXPECT_EQ(buffer_duration_ns(fewer), 20 * k_ms) << periods << " periods";
+    }
+}
+
+TEST(LateCallbackBuffer, IsZeroWithoutAPeriodOrARate) {
+    EXPECT_EQ(buffer_duration_ns({.m_period_frames = 0, .m_periods = 3, .m_sample_rate = 48000}),
+              0);
+    EXPECT_EQ(buffer_duration_ns({.m_period_frames = 128, .m_periods = 3, .m_sample_rate = 0}), 0);
+    EXPECT_EQ(buffer_duration_ns(BufferSide{}), 0);
+}
+
+TEST(LateCallbackBuffer, IsTheRolesSideAndOfADuplexDeviceTheShorter) {
+    const BufferSide eight_ms{.m_period_frames = 128, .m_periods = 3, .m_sample_rate = 48000};
+    const BufferSide forty_ms{.m_period_frames = 480, .m_periods = 4, .m_sample_rate = 48000};
+    EXPECT_EQ(late_after_ns(DeviceRole::Playback, forty_ms, eight_ms), 40 * k_ms);
+    EXPECT_EQ(late_after_ns(DeviceRole::Capture, forty_ms, eight_ms), 8 * k_ms);
+    EXPECT_EQ(late_after_ns(DeviceRole::Duplex, forty_ms, eight_ms), 8 * k_ms);
+    EXPECT_EQ(late_after_ns(DeviceRole::Duplex, eight_ms, forty_ms), 8 * k_ms);
+}
+
+TEST(LateCallbackBuffer, ADuplexSideWithoutADurationLeavesTheOther) {
+    const BufferSide eight_ms{.m_period_frames = 128, .m_periods = 3, .m_sample_rate = 48000};
+    const BufferSide no_rate{.m_period_frames = 128, .m_periods = 3, .m_sample_rate = 0};
+    EXPECT_EQ(late_after_ns(DeviceRole::Duplex, eight_ms, no_rate), 8 * k_ms);
+    EXPECT_EQ(late_after_ns(DeviceRole::Duplex, no_rate, eight_ms), 8 * k_ms);
+    EXPECT_EQ(late_after_ns(DeviceRole::Duplex, no_rate, no_rate), 0);
+    // A playback device has no capture side: miniaudio leaves it zeroed.
+    EXPECT_EQ(late_after_ns(DeviceRole::Playback, eight_ms, BufferSide{}), 8 * k_ms);
+}
+
 TEST(XrunMonitor, ACallbackMoreThanTheThresholdAfterThePreviousIsLate) {
     XrunMonitor monitor;
     monitor.set_late_threshold(DeviceRole::Duplex, 10 * k_ms);
