@@ -107,7 +107,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   "Replying from the listening port").
 - `tanh::Peripherals` (`TANH_BUILD_PERIPHERALS`, off by default, depends on Core): the
   physical controls of an installation on Linux. `GpioInput` (one line over the GPIO uAPI v2
-  character device, bias, active low, kernel debounce, edge events) and `I2cDevice`
+  character device, bias, active low, kernel debounce, edge events; requested first as a plain
+  input with its bias and given the edges and the debounce `k_bias_settle_time`, 10 ms, later
+  on the same request, so that the kernel's debouncer does not start from the level of the old
+  bias, which read a Pi 5's open switch as on after a cold boot) and `I2cDevice`
   (register access on i2c-dev, an `I2cRegisters`) need no library; `As5600` reads the
   magnetic angle sensor's RAW ANGLE and magnet STATUS and sets its filters in the volatile
   CONF register with `configure_filters()`: the slow filter (`SlowFilter`, 16× to 2×, a step
@@ -131,7 +134,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.0006 turns; errors up to about 45° are fitted). The controls are read on Core's
   `thl::core::ControlLoop` (below). The desktop presets build the component.
   Tests: `AngleTracker.*`, `As5600Registers.*`, `ToggleSwitch.*`, `PeripheralsHardware.*`,
-  `FileDescriptor.*`, `PeripheralsDevice.*`. Docs: `peripherals.md`.
+  `FileDescriptor.*`, `GpioLineConfig.*`, `PeripheralsDevice.*`. Docs: `peripherals.md`.
 - `thl::core::ControlLoop` (`core/ControlLoop.h`): a fixed-rate loop for control code (reading
   sensors, running a state machine) on the calling thread. It calls a tick on absolute
   deadlines, so the rate does not drift with the tick's duration or the wake-up latency; a tick
