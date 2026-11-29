@@ -8,6 +8,7 @@
 #include <cmath>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -23,6 +24,10 @@
 #ifndef _WIN32
 #include <stdlib.h>
 #include <sys/resource.h>
+#endif
+
+#if defined(THL_PLATFORM_LINUX)
+#include <unistd.h>  // getpid(): the playback stream of this process in /proc/asound
 #endif
 
 #include "tanh/audio-io/AudioBackend.h"
@@ -959,6 +964,147 @@ TEST(HardwareTests, DISABLED_AlsaCaptureOverrunIsCounted) {
               << " overruns\n";
     EXPECT_GE(counts.m_overruns, 1u);
     EXPECT_EQ(counts.m_underruns, 0u);
+}
+
+#if defined(THL_PLATFORM_LINUX)
+namespace {
+
+/// A field of a /proc/asound status or hw_params file ("hw_ptr      : 10566594",
+/// "buffer_size: 192"), if the file has it.
+std::optional<int64_t> proc_asound_field(const std::filesystem::path& file, std::string_view name) {
+    std::ifstream in(file);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind(name, 0) != 0) { continue; }
+        const size_t colon = line.find(':');
+        if (colon == std::string::npos) { continue; }
+        try {
+            return std::stoll(line.substr(colon + 1));
+        } catch (const std::exception&) { return std::nullopt; }
+    }
+    return std::nullopt;
+}
+
+/// The status file of the playback stream this process runs on an ALSA card, and its ring.
+struct ProcPlaybackStream {
+    std::filesystem::path m_status;
+    int64_t m_ring = 0;
+};
+
+std::optional<ProcPlaybackStream> running_playback_stream() {
+    const auto pid = static_cast<int64_t>(getpid());
+    std::error_code error;
+    for (const auto& card : std::filesystem::directory_iterator("/proc/asound", error)) {
+        if (card.path().filename().string().rfind("card", 0) != 0) { continue; }
+        for (const auto& pcm : std::filesystem::directory_iterator(card.path(), error)) {
+            const std::string name = pcm.path().filename().string();
+            if (name.rfind("pcm", 0) != 0 || name.back() != 'p') { continue; }
+            for (const auto& sub : std::filesystem::directory_iterator(pcm.path(), error)) {
+                const std::filesystem::path status = sub.path() / "status";
+                std::ifstream in(status);
+                const std::string text((std::istreambuf_iterator<char>(in)),
+                                       std::istreambuf_iterator<char>());
+                if (text.find("state: RUNNING") == std::string::npos ||
+                    proc_asound_field(status, "owner_pid") != pid) {
+                    continue;
+                }
+                const auto ring = proc_asound_field(sub.path() / "hw_params", "buffer_size");
+                if (ring) { return ProcPlaybackStream{.m_status = status, .m_ring = *ring}; }
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+#endif
+
+// The playback lead (#156) on a real ALSA card. miniaudio starts the playback PCM on an empty
+// ring and never stops it, so without the lead the writes stay behind the hardware for the whole
+// run (appl_ptr below hw_ptr in /proc/asound) and it plays stale frames; with it they are ahead,
+// and the start's correction is no underrun. A playback and a duplex device in turn, raw hw:
+// (exclusive) at 64-frame periods, playing silence. Wherever an ALSA card opens exclusive (the
+// phonograph's Pi with its service stopped); TANH_TEST_ALSA_DEVICE picks the card by a part of
+// its name, else the first:
+//   TANH_TEST_ALSA_DEVICE=Scarlett test_audio_io --gtest_also_run_disabled_tests
+//       --gtest_filter='HardwareTests.DISABLED_AlsaPlaybackWritesStayAheadOfTheHardware'
+TEST(HardwareTests, DISABLED_AlsaPlaybackWritesStayAheadOfTheHardware) {
+#if !defined(THL_PLATFORM_LINUX)
+    GTEST_SKIP() << "ALSA and /proc/asound are Linux's";
+#else
+    using Role = AudioDeviceManager::DeviceRole;
+    using Roles = AudioDeviceManager::DeviceRoles;
+    const std::array backends{AudioBackend::Alsa};
+    AudioDeviceManager manager(backends);
+    if (!manager.backend()) { GTEST_SKIP() << "ALSA did not initialise"; }
+    const char* const wanted = std::getenv("TANH_TEST_ALSA_DEVICE");
+    const auto pick = [wanted](const std::vector<AudioDeviceInfo>& devices) {
+        const auto it = std::find_if(devices.begin(), devices.end(), [wanted](const auto& d) {
+            return wanted == nullptr || d.m_name.find(wanted) != std::string::npos;
+        });
+        return it == devices.end() ? std::optional<AudioDeviceInfo>{} : std::optional(*it);
+    };
+    const auto output = pick(manager.enumerate_output_devices());
+    if (!output) {
+        GTEST_SKIP() << "no ALSA playback device" << (wanted ? " like " : "")
+                     << (wanted ? wanted : "");
+    }
+    const auto input = pick(manager.enumerate_input_devices());
+    std::cout << "\nUsing output device: " << output->m_name << "\n";
+
+    for (const Role role : {Role::Playback, Role::Duplex}) {
+        const bool duplex = role == Role::Duplex;
+        if (duplex && !input) {
+            std::cout << "No matching capture device: no duplex\n";
+            continue;
+        }
+        SCOPED_TRACE(duplex ? "duplex" : "playback");
+        CountingCallback callback;
+        if (duplex) {
+            manager.add_duplex_callback(&callback);
+        } else {
+            manager.add_playback_callback(&callback);
+        }
+        ASSERT_TRUE(manager.initialise(duplex ? &*input : nullptr,
+                                       &*output,
+                                       48000,
+                                       64,
+                                       duplex ? 2 : 0,
+                                       2,
+                                       duplex ? Roles::Duplex : Roles::Playback,
+                                       AudioDeviceManager::ShareMode::Exclusive));
+        ASSERT_TRUE(duplex ? manager.start_duplex() : manager.start_playback());
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));  // past the start
+
+        const std::optional<ProcPlaybackStream> stream = running_playback_stream();
+        int64_t lowest = std::numeric_limits<int64_t>::max();
+        int64_t highest = std::numeric_limits<int64_t>::min();
+        int samples = 0;
+        for (int i = 0; stream && i < 2000; ++i) {
+            const auto hw = proc_asound_field(stream->m_status, "hw_ptr");
+            const auto appl = proc_asound_field(stream->m_status, "appl_ptr");
+            if (!hw || !appl) { continue; }
+            lowest = std::min(lowest, *appl - *hw);
+            highest = std::max(highest, *appl - *hw);
+            ++samples;
+        }
+        const AudioDeviceManager::XrunCounts counts = manager.xrun_counts(role);
+        if (duplex) {
+            manager.stop_duplex();
+            manager.remove_duplex_callback(&callback);
+        } else {
+            manager.stop_playback();
+            manager.remove_playback_callback(&callback);
+        }
+        ASSERT_TRUE(stream) << "no running playback stream of this process in /proc/asound";
+        ASSERT_GT(samples, 0);
+        std::cout << (duplex ? "Duplex" : "Playback") << ": ring " << stream->m_ring
+                  << ", appl_ptr - hw_ptr " << lowest << " ... " << highest << " over " << samples
+                  << " samples, " << counts.m_underruns << " underruns\n";
+        EXPECT_GT(lowest, 0) << "the writes fell behind the hardware";
+        EXPECT_EQ(counts.m_underruns, 0u) << "the start's correction counted as an underrun";
+    }
+#endif
 }
 
 // =============================================================================
