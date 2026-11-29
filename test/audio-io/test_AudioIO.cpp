@@ -683,6 +683,47 @@ TEST_F(AudioDeviceManagerRoles, NoXrunsAreReportedOnTheNullBackend) {
     for (const Role role : k_roles) { EXPECT_EQ(m_manager.xrun_counts(role), XrunCounts{}); }
 }
 
+// The null backend keeps time (it waits out each period), so a block held for 200 ms, far past
+// its buffer of 256-frame periods at 48 kHz, makes the next callback late. Only the lower bound
+// is checked: a loaded runner may make more callbacks late.
+TEST_F(AudioDeviceManagerRoles, ACallbackHeldPastTheBufferMakesTheNextOneLate) {
+    using Role = AudioDeviceManager::DeviceRole;
+    StallingCallback duplex(std::chrono::milliseconds(200));
+    m_manager.add_duplex_callback(&duplex);
+    ASSERT_TRUE(m_manager.initialise(&m_input,
+                                     &m_output,
+                                     k_sample_rate,
+                                     k_buffer_size,
+                                     k_channels,
+                                     k_channels,
+                                     DeviceRoles::Duplex));
+    EXPECT_EQ(m_manager.late_callback_count(Role::Duplex), 0u);
+    ASSERT_TRUE(m_manager.start_duplex());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (duplex.m_process_calls.load(std::memory_order_relaxed) < 3 &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    m_manager.stop_duplex();
+    m_manager.remove_duplex_callback(&duplex);
+
+    ASSERT_GE(duplex.m_process_calls.load(), 3) << "the callbacks did not resume after the hold";
+    EXPECT_GE(m_manager.late_callback_count(Role::Duplex), 1u);
+    EXPECT_EQ(m_manager.late_callback_count(Role::Playback), 0u);  // not open
+    EXPECT_EQ(m_manager.late_callback_count(Role::Capture), 0u);
+    EXPECT_EQ(m_manager.xrun_counts(Role::Duplex), AudioDeviceManager::XrunCounts{});
+
+    // Kept after a stop; the next initialise() starts from 0.
+    ASSERT_TRUE(m_manager.initialise(&m_input,
+                                     &m_output,
+                                     k_sample_rate,
+                                     k_buffer_size,
+                                     k_channels,
+                                     k_channels,
+                                     DeviceRoles::Duplex));
+    EXPECT_EQ(m_manager.late_callback_count(Role::Duplex), 0u);
+}
+
 // =============================================================================
 // Bluetooth Buffer Size Clamping Tests
 // =============================================================================

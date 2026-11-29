@@ -1,10 +1,11 @@
 // The xrun counts behind AudioDeviceManager::xrun_counts() (src/audio-io/XrunMonitor.h): which
 // of miniaudio's ALSA log messages are xruns, and that an xrun is counted for the role whose
 // device runs on the thread that reports it. No backend here xruns on demand, so the threads
-// stand in for the devices' threads.
+// stand in for the devices' threads. Then the late callbacks behind late_callback_count().
 #include <gtest/gtest.h>
 #include <tanh/audio-io/AudioDeviceManager.h>
 
+#include <cstdint>
 #include <optional>
 #include <thread>
 
@@ -94,4 +95,63 @@ TEST(XrunMonitor, ResetClearsTheCountsAndTheThreads) {
     EXPECT_EQ(monitor.xruns(DeviceRole::Playback), XrunCounts{});
     monitor.count(XrunSide::Playback);  // no device runs on this thread any more
     EXPECT_EQ(monitor.xruns(DeviceRole::Playback), XrunCounts{});
+}
+
+// The late callbacks, on a clock of the test's own (nanoseconds).
+namespace {
+constexpr int64_t k_ms = 1'000'000;
+}  // namespace
+
+TEST(XrunMonitor, ACallbackMoreThanTheThresholdAfterThePreviousIsLate) {
+    XrunMonitor monitor;
+    monitor.set_late_threshold(DeviceRole::Duplex, 10 * k_ms);
+    monitor.restart(DeviceRole::Duplex);
+    monitor.callback_started(DeviceRole::Duplex, 1000 * k_ms);  // the first: never late
+    monitor.callback_started(DeviceRole::Duplex, 1005 * k_ms);
+    monitor.callback_started(DeviceRole::Duplex, 1015 * k_ms);  // exactly the threshold: on time
+    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Duplex), 0u);
+    monitor.callback_started(DeviceRole::Duplex, 1026 * k_ms);  // 11 ms
+    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Duplex), 1u);
+    monitor.callback_started(DeviceRole::Duplex, 1030 * k_ms);
+    monitor.callback_started(DeviceRole::Duplex, 1100 * k_ms);  // 70 ms: one late callback
+    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Duplex), 2u);
+    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Playback), 0u);
+    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Capture), 0u);
+    // Timing is not an xrun the backend reported.
+    EXPECT_EQ(monitor.xruns(DeviceRole::Duplex), XrunCounts{});
+}
+
+TEST(XrunMonitor, TheFirstCallbackAfterAStartIsNeverLate) {
+    XrunMonitor monitor;
+    monitor.set_late_threshold(DeviceRole::Playback, 10 * k_ms);
+    monitor.restart(DeviceRole::Playback);
+    monitor.callback_started(DeviceRole::Playback, 0);
+    monitor.callback_started(DeviceRole::Playback, 5 * k_ms);
+    monitor.restart(DeviceRole::Playback);  // stopped for a second and started again
+    monitor.callback_started(DeviceRole::Playback, 1005 * k_ms);
+    monitor.callback_started(DeviceRole::Playback, 1010 * k_ms);
+    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Playback), 0u);
+}
+
+TEST(XrunMonitor, NoThresholdCountsNoLateCallback) {
+    XrunMonitor monitor;
+    monitor.restart(DeviceRole::Capture);
+    monitor.callback_started(DeviceRole::Capture, 0);
+    monitor.callback_started(DeviceRole::Capture, 1000 * k_ms);
+    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Capture), 0u);
+}
+
+TEST(XrunMonitor, ResetClearsTheLateCallbacksAndTheThreshold) {
+    XrunMonitor monitor;
+    monitor.set_late_threshold(DeviceRole::Capture, 10 * k_ms);
+    monitor.restart(DeviceRole::Capture);
+    monitor.callback_started(DeviceRole::Capture, 0);
+    monitor.callback_started(DeviceRole::Capture, 100 * k_ms);
+    ASSERT_EQ(monitor.late_callbacks(DeviceRole::Capture), 1u);
+
+    monitor.reset();
+    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Capture), 0u);
+    monitor.callback_started(DeviceRole::Capture, 200 * k_ms);  // a first callback again
+    monitor.callback_started(DeviceRole::Capture, 300 * k_ms);  // and no threshold
+    EXPECT_EQ(monitor.late_callbacks(DeviceRole::Capture), 0u);
 }

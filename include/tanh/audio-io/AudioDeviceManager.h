@@ -514,7 +514,7 @@ public:
      *   capture overrun. `snd_pcm_writei()` failing with -EPIPE is a playback xrun the driver
      *   raised itself; an underrun of the playback ring is not seen, because miniaudio sets the
      *   playback stop threshold to the boundary, so the kernel lets the ring play on instead
-     *   of stopping it with an xrun.
+     *   of stopping it with an xrun (late_callback_count() measures what it can of those).
      * - Every other backend: not detected, the counts stay 0. miniaudio sends no notification
      *   for an xrun and logs none outside debug builds of miniaudio itself.
      *
@@ -528,6 +528,32 @@ public:
      * @return The counts of that role.
      */
     [[nodiscard]] XrunCounts xrun_counts(DeviceRole role) const;
+
+    /**
+     * @brief The callbacks of a device role that started late, since the last initialise().
+     *
+     * A callback is late when it starts more than the device's buffer after the previous
+     * callback of the same device started: the period size times the number of periods
+     * miniaudio reports for the device, at least two periods (of a duplex device, the shorter
+     * of its two buffers), at the device's rate. The clock is core::uptime_ns(); the first
+     * callback after each start is never late. A role the last initialise() did not open
+     * reads 0; the count goes on through stop and start and keeps its value after shutdown().
+     *
+     * This measures the callback timing; it is not an xrun the backend reported
+     * (xrun_counts()), and it works on every backend. Between two callbacks more than a
+     * buffer apart the device has played or recorded more than its buffer holds while one
+     * block was handed over, so where that buffer is all there is (ALSA's hardware buffer) a
+     * late callback is a strong sign that the device ran dry or overflowed. On backends that
+     * buffer further on their own (a sound server, Core Audio, AAudio) it is a weaker sign,
+     * and a glitch need not make a callback late either. On ALSA it is the one measure of a
+     * playback ring that ran dry, which miniaudio does not report.
+     *
+     * Lock-free, from any thread. The audio thread reads the clock once per callback.
+     *
+     * @param role The device role to query.
+     * @return The late callbacks of that role.
+     */
+    [[nodiscard]] uint64_t late_callback_count(DeviceRole role) const;
 
     /**
      * @brief Registers a playback audio callback to receive audio data.

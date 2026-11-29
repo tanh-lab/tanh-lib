@@ -20,6 +20,7 @@
 #include "tanh/audio-io/AudioDeviceInfo.h"
 #include "tanh/audio-io/AudioIODeviceCallback.h"
 #include "tanh/core/AtomicSharedPtr.h"
+#include "tanh/core/Clock.h"
 #include "tanh/core/Logger.h"
 #include "tanh/core/threading/RCU.h"
 #include "tanh/utils/RealtimeSanitizer.h"
@@ -187,6 +188,33 @@ DeviceNotificationType to_notification_type(ma_device_notification_type type) {
         case ma_device_notification_type_unlocked: return DeviceNotificationType::Unlocked;
     }
     return DeviceNotificationType::Stopped;
+}
+
+/// How long one side of a device plays or holds its buffer: the period times the periods, at
+/// least two, at the device's rate; 0 when miniaudio reports no period or no rate.
+int64_t buffer_duration_ns(uint32_t period_frames, uint32_t periods, uint32_t sample_rate) {
+    if (period_frames == 0 || sample_rate == 0) { return 0; }
+    const uint64_t frames = uint64_t{period_frames} * std::max<uint64_t>(periods, 2);
+    return static_cast<int64_t>(frames * 1'000'000'000ULL / sample_rate);
+}
+
+/// After how long a callback of @p device is late (late_callback_count()): its buffer, of a
+/// duplex device the shorter of the two.
+int64_t late_after_ns(const ma_device& device, AudioDeviceManager::DeviceRole role) {
+    const int64_t playback = buffer_duration_ns(device.playback.internalPeriodSizeInFrames,
+                                                device.playback.internalPeriods,
+                                                device.playback.internalSampleRate);
+    const int64_t capture = buffer_duration_ns(device.capture.internalPeriodSizeInFrames,
+                                               device.capture.internalPeriods,
+                                               device.capture.internalSampleRate);
+    switch (role) {
+        case AudioDeviceManager::DeviceRole::Playback: return playback;
+        case AudioDeviceManager::DeviceRole::Capture: return capture;
+        case AudioDeviceManager::DeviceRole::Duplex:
+            if (playback == 0 || capture == 0) { return std::max(playback, capture); }
+            return std::min(playback, capture);
+    }
+    return 0;
 }
 
 DeviceType to_device_type(ma_device_type type) {
@@ -716,6 +744,9 @@ bool AudioDeviceManager::try_initialise_device(DeviceRole role,
     }
 #endif
 
+    // A callback later than one buffer after the previous one is late (late_callback_count()).
+    m_impl->m_xruns.set_late_threshold(role, late_after_ns(*device, role));
+
     // --- Resolve actual period size ---
     uint32_t resolved_period_size = 0;
 #if defined(THL_PLATFORM_ANDROID)
@@ -1018,6 +1049,10 @@ AudioDeviceManager::XrunCounts AudioDeviceManager::xrun_counts(DeviceRole role) 
     return m_impl->m_xruns.xruns(role);
 }
 
+uint64_t AudioDeviceManager::late_callback_count(DeviceRole role) const {
+    return m_impl->m_xruns.late_callbacks(role);
+}
+
 AudioDeviceManager::DeviceRoles AudioDeviceManager::open_device_roles() const {
     DeviceRoles roles = DeviceRoles::None;
     if (m_impl->m_playback_device_initialised) { roles = roles | DeviceRoles::Playback; }
@@ -1032,6 +1067,7 @@ bool AudioDeviceManager::start_playback() {
         return false;
     }
 
+    m_impl->m_xruns.restart(DeviceRole::Playback);  // its first callback is never late
     ma_result const result = ma_device_start(&m_impl->m_playback_device);
     if (result != MA_SUCCESS) { return false; }
 
@@ -1062,6 +1098,7 @@ bool AudioDeviceManager::start_capture() {
     m_impl->m_capture_total_frames.store(0, std::memory_order_relaxed);
     m_impl->m_capture_measured_rate.store(0, std::memory_order_relaxed);
 
+    m_impl->m_xruns.restart(DeviceRole::Capture);  // its first callback is never late
     ma_result const result = ma_device_start(&m_impl->m_capture_device);
     if (result != MA_SUCCESS) { return false; }
 
@@ -1086,6 +1123,7 @@ bool AudioDeviceManager::start_duplex() {
         return false;
     }
 
+    m_impl->m_xruns.restart(DeviceRole::Duplex);  // its first callback is never late
     ma_result const result = ma_device_start(&m_impl->m_duplex_device);
     if (result != MA_SUCCESS) { return false; }
 
@@ -1576,6 +1614,9 @@ void AudioDeviceManager::process_callbacks(DeviceRole role,
                                            uint32_t frame_count) {
     auto* device = static_cast<ma_device*>(device_ptr);
     if (!device) { return; }
+
+    // First, so that the time between two callbacks is the time between their starts.
+    m_impl->m_xruns.callback_started(role, core::uptime_ns());
 
     // Select per-role state.
     RCU<std::vector<AudioIODeviceCallback*>> const* callbacks = nullptr;

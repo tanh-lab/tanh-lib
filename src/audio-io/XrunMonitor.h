@@ -1,7 +1,8 @@
 #pragma once
 
-// The xrun counts of an AudioDeviceManager's devices (AudioDeviceManager::xrun_counts()).
-// Header-only and free of miniaudio, so the tests drive it without a backend that xruns.
+// The xrun counts and the late callbacks of an AudioDeviceManager's devices
+// (AudioDeviceManager::xrun_counts(), late_callback_count()). Header-only and free of
+// miniaudio, so the tests drive it without a backend that xruns and on a clock of their own.
 
 #include <tanh/audio-io/AudioDeviceManager.h>
 #include <tanh/core/AbiNamespace.h>
@@ -12,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <thread>
 
@@ -37,19 +39,54 @@ inline std::optional<XrunSide> alsa_xrun_from_log(const char* message) noexcept
 
 /// Lock-free xrun counts per device role. A backend reports an xrun on the thread of the device
 /// it happened to (ALSA: the device's own thread, which miniaudio runs it on), so count() counts
-/// it for the role whose device was started on the calling thread.
+/// it for the role whose device was started on the calling thread. Beside them, per role, the
+/// callbacks that started more than a threshold (the device's buffer) after the previous one.
 class XrunMonitor {
 public:
     using DeviceRole = AudioDeviceManager::DeviceRole;
     using XrunCounts = AudioDeviceManager::XrunCounts;
 
-    /// Every count to 0 and no device on any thread. Control thread, while no device runs.
+    /// Every count to 0, no device on any thread and no callback late. Control thread, while no
+    /// device runs.
     void reset() noexcept {
         for (Role& role : m_roles) {
             role.m_thread.store(std::thread::id{}, std::memory_order_relaxed);
             role.m_underruns.store(0, std::memory_order_relaxed);
             role.m_overruns.store(0, std::memory_order_relaxed);
+            role.m_late_after_ns.store(0, std::memory_order_relaxed);
+            role.m_previous_callback_ns.store(k_no_callback, std::memory_order_relaxed);
+            role.m_late_callbacks.store(0, std::memory_order_relaxed);
         }
+    }
+
+    /// A callback of @p role that starts more than @p late_after_ns after the previous one is
+    /// late; 0 counts none. Control thread, while the role's device is stopped.
+    void set_late_threshold(DeviceRole role, int64_t late_after_ns) noexcept {
+        at(role).m_late_after_ns.store(late_after_ns, std::memory_order_relaxed);
+    }
+
+    /// The next callback of @p role is its first, never late. Control thread, before the role's
+    /// device starts.
+    void restart(DeviceRole role) noexcept {
+        at(role).m_previous_callback_ns.store(k_no_callback, std::memory_order_relaxed);
+    }
+
+    /// A callback of @p role starts at @p now_ns (core::uptime_ns()). The role's audio thread,
+    /// the only one that calls it while the device runs. Real-time safe: lock-free loads and
+    /// stores and at most one relaxed increment.
+    void callback_started(DeviceRole role, int64_t now_ns) noexcept TANH_NONBLOCKING_FUNCTION {
+        Role& timing = at(role);
+        const int64_t previous = timing.m_previous_callback_ns.load(std::memory_order_relaxed);
+        timing.m_previous_callback_ns.store(now_ns, std::memory_order_relaxed);
+        const int64_t late_after = timing.m_late_after_ns.load(std::memory_order_relaxed);
+        if (previous != k_no_callback && late_after > 0 && now_ns - previous > late_after) {
+            timing.m_late_callbacks.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    /// The late callbacks of @p role since the last reset(). Any thread.
+    [[nodiscard]] uint64_t late_callbacks(DeviceRole role) const noexcept {
+        return at(role).m_late_callbacks.load(std::memory_order_relaxed);
     }
 
     /// The calling thread runs @p role's device. Called from miniaudio's started notification,
@@ -83,10 +120,18 @@ public:
     }
 
 private:
+    // m_previous_callback_ns before a role's first callback.
+    static constexpr int64_t k_no_callback = std::numeric_limits<int64_t>::min();
+
     struct Role {
         std::atomic<std::thread::id> m_thread{};
         std::atomic<uint64_t> m_underruns{0};
         std::atomic<uint64_t> m_overruns{0};
+        // Atomic, though only one thread at a time writes each: the control thread before the
+        // device starts, the audio thread while it runs.
+        std::atomic<int64_t> m_late_after_ns{0};
+        std::atomic<int64_t> m_previous_callback_ns{k_no_callback};
+        std::atomic<uint64_t> m_late_callbacks{0};
     };
     static_assert(std::atomic<std::thread::id>::is_always_lock_free,
                   "count() runs on the audio thread: the thread ids must be lock-free");
