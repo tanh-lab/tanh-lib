@@ -158,7 +158,12 @@ line stays requested in between, so no other process can take it, and nothing de
 whether a controller keeps a bias after a line is released. The two configurations are
 `src/peripherals/GpioLineConfig.h` (`GpioLineConfig.*` checks them);
 `PeripheralsDevice.GpioInputReadsTheLevelOfItsBiasNotOfTheOneBefore` pulls a line down and
-requests it with the pull-up straight after, on a device.
+requests it with the pull-up straight after, on a device, with its switch open (closed, it
+skips). To see that test fail without the two steps, build it on the Pi against the single
+request of eeccf49, `git checkout eeccf49 -- include/tanh/peripherals/GpioInput.h
+src/peripherals/GpioInput.cpp`, run it, and check the two files out from `HEAD` again. It is a
+race: the old request should read the switch as on, as after the cold boot, but need not on
+every run.
 
 ## Angle, motion and speed
 
@@ -258,7 +263,7 @@ environment variables name a device:
 
 | Variable | Device |
 |---|---|
-| `TANH_TEST_GPIO_CHIP`, `TANH_TEST_GPIO_LINE` | a GPIO line with a switch (or a jumper) to ground, e.g. `/dev/gpiochip0` and `21`; open the switch for `GpioInputReadsTheLevelOfItsBiasNotOfTheOneBefore`, which shows nothing on a line held at ground |
+| `TANH_TEST_GPIO_CHIP`, `TANH_TEST_GPIO_LINE` | a GPIO line with a switch (or a jumper) to ground, e.g. `/dev/gpiochip0` and `21`; open the switch for `GpioInputReadsTheLevelOfItsBiasNotOfTheOneBefore`, which skips on a line held at ground |
 | `TANH_TEST_GPIO_INTERACTIVE=1` | also the test that asks you to flip that switch, twice, within 15 s each |
 | `TANH_TEST_I2C_BUS` | an I2C bus with an AS5600 at 0x36, e.g. `/dev/i2c-1` |
 
