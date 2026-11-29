@@ -5,6 +5,7 @@
 #include <tanh/net/Endpoint.h>
 #include <tanh/net/Udp.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -345,4 +346,26 @@ TEST(NetUdp, AnIpv4ReceiverCannotSendToIpv6) {
     ASSERT_TRUE(ipv6.has_value());
     ASSERT_TRUE(ipv6->m_ipv6);
     EXPECT_FALSE(receiver.send(*ipv6, message("/six", 6)));
+}
+
+// The wait for room in a full send buffer (send_whole() in src/net/Udp.cpp) is not forced
+// here: Linux loopback delivers or drops each datagram within sendto(), so the send buffer
+// never stays full and no burst makes a send block deterministically. This only checks the
+// bound the wait keeps: every send() of a burst at a peer that never reads comes back within
+// k_send_timeout_ms (with room for a loaded machine), true or false. The retry after EINTR is
+// not tested either: no test can deliver a signal at that moment.
+TEST(NetUdp, ABurstAtAPeerThatDoesNotReadNeverBlocksForLong) {
+    UdpReceiver deaf(0, "127.0.0.1");  // bound and never started: nothing reads its socket
+    UdpReceiver server(0, "127.0.0.1");
+    const Endpoint to = Endpoint::ipv4(127, 0, 0, 1, deaf.port());
+    const Bytes datagram(8 * 1024, std::byte{0x5A});  // under macOS's 9216-byte UDP maximum
+    auto slowest = std::chrono::steady_clock::duration::zero();
+    int sent = 0;
+    for (int i = 0; i < 128; ++i) {
+        const auto before = std::chrono::steady_clock::now();
+        if (server.send(to, datagram)) { ++sent; }
+        slowest = std::max(slowest, std::chrono::steady_clock::now() - before);
+    }
+    EXPECT_LT(slowest, std::chrono::milliseconds(20 * UdpReceiver::k_send_timeout_ms));
+    EXPECT_GT(sent, 0);  // the first ones fit into the peer's receive buffer at least
 }
