@@ -137,13 +137,16 @@ struct Observed {
 Observed observe(const ThreadOptions& options) {
     Observed observed;
     Thread thread;
-    EXPECT_TRUE(thread.start(options, [&](const Thread&) {
+    // (the body is not written inside EXPECT_TRUE: a preprocessor directive in a macro's
+    // arguments is not portable)
+    const auto body = [&](const Thread&) {
         observed.m_state = Thread::current_realtime_state();
 #if defined(__APPLE__)
         observed.m_qos = static_cast<unsigned>(qos_class_self());
 #endif
         observed.m_ran = true;
-    }));
+    };
+    EXPECT_TRUE(thread.start(options, body));
     thread.join();
     return observed;
 }

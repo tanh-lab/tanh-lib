@@ -12,7 +12,6 @@
 #include <atomic>
 #include <cerrno>
 #include <cmath>
-#include <cstdint>
 #include <cstring>
 #include <exception>
 #include <memory>
@@ -40,6 +39,8 @@
 #include <pthread.h>
 #include <pthread/qos.h>
 #include <sys/qos.h>
+
+#include <cstdint>
 #elif defined(__linux__)
 #include <pthread.h>
 #include <sched.h>
