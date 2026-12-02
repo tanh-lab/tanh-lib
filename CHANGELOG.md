@@ -9,6 +9,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Added
 
+- `ThreadOptions::m_realtime` (`RealtimeConstraint`: computation, constraint, period in
+  milliseconds, and `m_enabled`): on macOS and iOS a `ThreadPriority::RealTime` thread now
+  asks for the Mach time-constraint policy (`THREAD_TIME_CONSTRAINT_POLICY`), defaults
+  computation 5 ms, constraint 10 ms, aperiodic. Values outside the kernel's ranges are
+  refused, not clamped; a refused request leaves the thread at `QOS_CLASS_USER_INTERACTIVE`
+  and logs a warning under `thl.thread`. `m_enabled = false` keeps the QoS-only behaviour.
+  Windows, Linux and Android ignore the group.
+- `Thread::current_realtime_state()` (`RealtimeState`): whether the calling thread has the
+  time-constraint policy, its values as the kernel holds them, and whether it runs in the
+  real-time band right now (false while the kernel's fail-safe has demoted it).
+- `Thread::set_current_priority(ThreadPriority, const RealtimeConstraint&)`.
 - `thl::dsp::utils::Resampler`: streaming sample-rate conversion, any ratio (windowed sinc
   from a polyphase table), real-time safe after `prepare()`. Tests: `Resampler.*`.
 - DSP is licensed per file: `BaseProcessor` and `utils/Resampler` are Apache-2.0 (their SPDX
@@ -400,6 +411,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- `ThreadPriority::RealTime` on Apple platforms: the time-constraint policy above instead of
+  `QOS_CLASS_USER_INTERACTIVE` alone. A RealTime thread must block regularly: the kernel
+  demotes one that runs about a second without blocking (see `RealtimeConstraint`).
 - `AudioFileSink::process()` no longer writes to the file: it copies the block into a buffer
   and a thread of the sink writes it, so the sink is real-time safe. The file is written
   under a temporary name and appears at its path when `close_file()` has finished it
