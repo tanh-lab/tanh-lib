@@ -30,6 +30,23 @@ TEST(StateTests, HandleBasicLoadStore) {
     EXPECT_DOUBLE_EQ(0.5, handle.load());
 }
 
+TEST(StateTests, HandleStoreAsHostChangeBumpsTheChangeStamp) {
+    State state;
+    state.create("cutoff", 0.5f);
+    auto handle = state.get_handle<float>("cutoff");
+    const ParameterRecord* record = state.find_record("cutoff");
+    ASSERT_NE(record, nullptr);
+
+    const uint64_t before = record->m_change_stamp.load();
+    handle.store(0.6f);  // silent: no host change
+    EXPECT_EQ(record->m_change_stamp.load(), before);
+
+    handle.store_as_host_change(0.7f);
+    EXPECT_FLOAT_EQ(handle.load(), 0.7f);
+    EXPECT_FLOAT_EQ(state.get<float>("cutoff"), 0.7f);
+    EXPECT_EQ(record->m_change_stamp.load(), before + 1);
+}
+
 TEST(StateTests, HandleAllNumericTypes) {
     State state;
     state.create("d_param", 3.14);

@@ -9,6 +9,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Added
 
+- `thl::Persistence` on `ParameterDefinition` (`.persistence(...)`): where a parameter's value
+  is saved, `Preset` (default), `Session`, `Application` or `Transient`. `State::values_to_json()`
+  and `State::from_json()` take a `PersistenceSet` of the scopes to write or read (default: all,
+  as before); `from_json()` lists the keys it left out in `JsonReadReport::m_excluded`. Definitions
+  in `to_json()` carry `"persistence"`. Tests: `StatePersistence.*`.
+- `ParameterHandle::store_as_host_change()`: `store()` plus the change stamp a write through
+  State bumps, so a ModulationMatrix sees host automation written on the audio thread. Test:
+  `StateTests.HandleStoreAsHostChangeBumpsTheChangeStamp`.
 - `ThreadOptions::m_realtime` (`RealtimeConstraint`: computation, constraint, period in
   milliseconds, and `m_enabled`): on macOS and iOS a `ThreadPriority::RealTime` thread now
   asks for the Mach time-constraint policy (`THREAD_TIME_CONSTRAINT_POLICY`), defaults

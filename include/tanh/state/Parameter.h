@@ -160,6 +160,21 @@ public:
         }
     }
 
+    /**
+     * @brief store() as a change from outside the engine: a write a ModulationMatrix over
+     * the State treats like one through State::set() (it bumps the record's change stamp,
+     * so a ReplaceHold routing lets go of the target, for instance).
+     *
+     * For host automation arriving on the audio thread. Like store() it runs no listeners;
+     * notify them later off the audio thread (Parameter::notify()).
+     */
+    void store_as_host_change(T value) TANH_NONBLOCKING_FUNCTION {
+        store(value);
+        // After the value, with release: a reader that sees the new stamp (acquire) sees
+        // the new value, as for State::write_value().
+        m_record->m_change_stamp.fetch_add(1, std::memory_order_release);
+    }
+
     [[nodiscard]] bool is_valid() const TANH_NONBLOCKING_FUNCTION { return m_record != nullptr; }
 
     // ── Metadata accessors (RT-safe — all immutable after construction) ──

@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -48,6 +49,71 @@ constexpr uint32_t k_automatable = 1u << 0;
 constexpr uint32_t k_modulatable = 1u << 1;
 constexpr uint32_t k_default = k_automatable;
 }  // namespace ParameterFlags
+
+// ── Persistence ────────────────────────────────────────────────────────────
+
+/**
+ * @brief Where a parameter's value is saved.
+ *
+ * The State only tags parameters and filters by the tag (State::values_to_json(),
+ * State::from_json()); what each scope means on disk is the application's business.
+ */
+enum class Persistence : uint8_t {
+    Preset,       ///< In presets and in sessions: the sound.
+    Session,      ///< In sessions only (a DAW project, an app's last session), never in a preset.
+    Application,  ///< Once per machine, shared by every instance; never in a preset or session.
+    Transient     ///< Never saved: back to its default on every start.
+};
+
+/// The name of @p persistence as State::to_json() writes it ("preset", "session", ...).
+[[nodiscard]] constexpr const char* persistence_name(Persistence persistence) {
+    switch (persistence) {
+        case Persistence::Preset: return "preset";
+        case Persistence::Session: return "session";
+        case Persistence::Application: return "application";
+        case Persistence::Transient: return "transient";
+    }
+    return "preset";
+}
+
+/**
+ * @brief A set of Persistence scopes: which parameters a save writes or a load reads.
+ *
+ * @code
+ * state.values_to_json("", {Persistence::Preset});                        // a preset
+ * state.values_to_json("", {Persistence::Preset, Persistence::Session});  // a session
+ * @endcode
+ */
+class PersistenceSet {
+public:
+    /// The empty set.
+    constexpr PersistenceSet() = default;
+    // NOLINTNEXTLINE(google-explicit-constructor) — a braced list of scopes is the intended form
+    constexpr PersistenceSet(std::initializer_list<Persistence> scopes) {
+        for (const Persistence scope : scopes) { m_bits |= bit(scope); }
+    }
+
+    /// Every scope, Transient included: what a call without a filter selects.
+    [[nodiscard]] static constexpr PersistenceSet all() {
+        return {Persistence::Preset,
+                Persistence::Session,
+                Persistence::Application,
+                Persistence::Transient};
+    }
+
+    [[nodiscard]] constexpr bool contains(Persistence scope) const {
+        return (m_bits & bit(scope)) != 0;
+    }
+
+    [[nodiscard]] constexpr bool operator==(const PersistenceSet&) const = default;
+
+private:
+    [[nodiscard]] static constexpr uint8_t bit(Persistence scope) {
+        return static_cast<uint8_t>(1u << static_cast<uint8_t>(scope));
+    }
+
+    uint8_t m_bits = 0;
+};
 
 // ── Normalization curve ────────────────────────────────────────────────────
 
@@ -208,6 +274,8 @@ struct ParameterDefinition {
     std::string m_unit;
     std::string m_short_name;
     std::vector<std::string> m_choices;
+    /// Where the value is saved; see Persistence. The default keeps a parameter in presets.
+    Persistence m_persistence = Persistence::Preset;
 
     // Modulation scope handle. Default is k_global_scope (id 0,
     // empty name). Non-global values must come from
@@ -280,6 +348,10 @@ struct ParameterDefinition {
         } else {
             m_flags &= ~ParameterFlags::k_modulatable;
         }
+        return *this;
+    }
+    ParameterDefinition& persistence(Persistence p) {
+        m_persistence = p;
         return *this;
     }
     ParameterDefinition& param_id(uint32_t i) {
