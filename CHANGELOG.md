@@ -9,6 +9,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Added
 
+- `thl::Persistence` on `ParameterDefinition` (`.persistence(...)`): where a parameter's value
+  is saved, `Preset` (default), `Session`, `Application` or `Transient`. `State::values_to_json()`
+  and `State::from_json()` take a `PersistenceSet` of the scopes to write or read (default: all,
+  as before); `from_json()` lists the keys it left out in `JsonReadReport::m_excluded`. Definitions
+  in `to_json()` carry `"persistence"`. Tests: `StatePersistence.*`.
+- `ParameterHandle::store_as_host_change()`: `store()` plus the change stamp a write through
+  State bumps, so a ModulationMatrix sees host automation written on the audio thread. Test:
+  `StateTests.HandleStoreAsHostChangeBumpsTheChangeStamp`.
+
 - `thl::dsp::utils::Resampler`: streaming sample-rate conversion, any ratio (windowed sinc
   from a polyphase table), real-time safe after `prepare()`. Tests: `Resampler.*`.
 - DSP is licensed per file: `BaseProcessor` and `utils/Resampler` are Apache-2.0 (their SPDX

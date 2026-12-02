@@ -118,6 +118,33 @@ a value that does not fit; ``Lenient`` skips those and lists them. JSON text has
 no NaN and no infinity: such a value is written as ``null``, and a ``null``
 leaves its parameter as it is.
 
+Every parameter also says where it is saved, with
+:cpp:enum:`thl::Persistence` on its definition (``.persistence(...)``):
+``Preset`` (the default: presets and sessions), ``Session`` (a DAW project or an
+app's last session, never a preset), ``Application`` (once per machine) or
+``Transient`` (never). The State only tags and filters; what each scope means on
+disk is the application's. ``values_to_json()`` and ``from_json()`` take a
+:cpp:class:`thl::PersistenceSet` of the scopes to write or read (default: all):
+
+.. code-block:: cpp
+
+   state.create("ui.view.tab", thl::ParameterDefinition::make_int("Tab", range, 0)
+                                   .persistence(thl::Persistence::Session));
+
+   const auto preset = state.values_to_json("", {thl::Persistence::Preset});
+   const auto session =
+       state.values_to_json("", {thl::Persistence::Preset, thl::Persistence::Session});
+
+   // Loading a preset leaves session values alone, even if the file has some:
+   const auto report = state.from_json(preset, nullptr, thl::State::JsonMode::Lenient,
+                                       {thl::Persistence::Preset});
+   // report.m_excluded: keys of other scopes, left as they were
+
+For host automation on the audio thread,
+:cpp:func:`thl::ParameterHandle::store_as_host_change` writes like ``store()``
+and also marks the value as changed from outside for a ModulationMatrix, as a
+write through the State does; listeners are notified later, off the audio thread.
+
 DSP
 ---
 
