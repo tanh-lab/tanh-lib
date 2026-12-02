@@ -11,6 +11,8 @@
 #include <array>  // IWYU pragma: keep (Linux thread name)
 #include <atomic>
 #include <cerrno>
+#include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <exception>
 #include <memory>
@@ -27,6 +29,14 @@
 #endif
 #include <windows.h>
 #elif defined(__APPLE__)
+#include <mach/kern_return.h>
+#include <mach/mach_time.h>
+#include <mach/mach_types.h>
+#include <mach/message.h>
+#include <mach/policy.h>
+#include <mach/thread_act.h>
+#include <mach/thread_info.h>
+#include <mach/thread_policy.h>
 #include <pthread.h>
 #include <pthread/qos.h>
 #include <sys/qos.h>
@@ -44,7 +54,7 @@ constexpr const char* k_group = "thl.thread";
 
 #if defined(_WIN32)
 
-bool apply_priority(ThreadPriority priority) noexcept {
+bool apply_priority(ThreadPriority priority, const RealtimeConstraint& /*realtime*/) noexcept {
     if (priority == ThreadPriority::Normal) { return true; }
     if (priority == ThreadPriority::Background) {
         if (SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) != 0) {
@@ -77,9 +87,75 @@ bool apply_name(const char* name) noexcept {
     return SUCCEEDED(SetThreadDescription(GetCurrentThread(), wide));
 }
 
+RealtimeState read_realtime_state() noexcept {
+    return {};
+}
+
 #elif defined(__APPLE__)
 
-bool apply_priority(ThreadPriority priority) noexcept {
+// The kernel's limits on the time-constraint computation (XNU sched_rt.c: min_rt_quantum,
+// max_rt_quantum); see RealtimeConstraint.
+constexpr double k_min_computation_ms = 0.05;
+constexpr double k_max_computation_ms = 50.0;
+
+double ticks_per_ms() noexcept {
+    mach_timebase_info_data_t timebase{};
+    if (mach_timebase_info(&timebase) != KERN_SUCCESS || timebase.numer == 0) { return 0.0; }
+    return 1.0e6 * static_cast<double>(timebase.denom) / static_cast<double>(timebase.numer);
+}
+
+// Milliseconds to Mach absolute time; false when the value does not fit the 32-bit field.
+bool to_ticks(double ms, double ticks_per_ms, uint32_t& ticks) noexcept {
+    const double value = std::round(ms * ticks_per_ms);
+    if (!(value >= 0.0) || value > static_cast<double>(UINT32_MAX)) { return false; }
+    ticks = static_cast<uint32_t>(value);
+    return true;
+}
+
+// The time-constraint policy on the calling thread. Values outside the kernel's ranges are
+// refused here (never clamped), with the same warning as a refusal by the kernel.
+bool apply_time_constraint(const RealtimeConstraint& realtime) noexcept {
+    const double per_ms = ticks_per_ms();
+    thread_time_constraint_policy_data_t policy{};
+    const bool in_range = std::isfinite(realtime.m_period_ms) &&
+                          std::isfinite(realtime.m_computation_ms) &&
+                          std::isfinite(realtime.m_constraint_ms) && realtime.m_period_ms >= 0.0 &&
+                          realtime.m_computation_ms >= k_min_computation_ms &&
+                          realtime.m_computation_ms <= k_max_computation_ms &&
+                          realtime.m_constraint_ms >= realtime.m_computation_ms && per_ms > 0.0 &&
+                          to_ticks(realtime.m_period_ms, per_ms, policy.period) &&
+                          to_ticks(realtime.m_computation_ms, per_ms, policy.computation) &&
+                          to_ticks(realtime.m_constraint_ms, per_ms, policy.constraint);
+    if (!in_range) {
+        THL_LOG_WARNING(k_group,
+                        "time-constraint policy (period %.3f ms, computation %.3f ms, "
+                        "constraint %.3f ms) refused: needs 0.05 ms <= computation <= 50 ms, "
+                        "constraint >= computation, period >= 0 — staying at QoS "
+                        "user-interactive",
+                        realtime.m_period_ms,
+                        realtime.m_computation_ms,
+                        realtime.m_constraint_ms);
+        return false;
+    }
+    policy.preemptible = 1;  // ignored by the kernel
+    // kern_return_t and boolean_t come from the per-architecture <mach/machine/...> headers
+    // NOLINTNEXTLINE(misc-include-cleaner)
+    const kern_return_t ret = thread_policy_set(pthread_mach_thread_np(pthread_self()),
+                                                THREAD_TIME_CONSTRAINT_POLICY,
+                                                reinterpret_cast<thread_policy_t>(&policy),
+                                                THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+    if (ret == KERN_SUCCESS) { return true; }
+    THL_LOG_WARNING(k_group,
+                    "time-constraint policy (period %.3f ms, computation %.3f ms, constraint "
+                    "%.3f ms) refused, error %d — staying at QoS user-interactive",
+                    realtime.m_period_ms,
+                    realtime.m_computation_ms,
+                    realtime.m_constraint_ms,
+                    ret);
+    return false;
+}
+
+bool apply_priority(ThreadPriority priority, const RealtimeConstraint& realtime) noexcept {
     if (priority == ThreadPriority::Normal) { return true; }
     qos_class_t qos = QOS_CLASS_DEFAULT;
     switch (priority) {
@@ -89,14 +165,53 @@ bool apply_priority(ThreadPriority priority) noexcept {
         case ThreadPriority::RealTime: qos = QOS_CLASS_USER_INTERACTIVE; break;
         default: break;
     }
+    // The QoS class first, also for RealTime: it is what the thread keeps when the
+    // time-constraint request below is refused (a refused request leaves it in place).
     const int ret = pthread_set_qos_class_self_np(qos, 0);
-    if (ret == 0) { return true; }
-    THL_LOG_WARNING(k_group, "QoS class %u refused, error %d", static_cast<unsigned>(qos), ret);
-    return false;
+    if (ret != 0) {
+        THL_LOG_WARNING(k_group, "QoS class %u refused, error %d", static_cast<unsigned>(qos), ret);
+    }
+    if (priority == ThreadPriority::RealTime && realtime.m_enabled) {
+        return apply_time_constraint(realtime);
+    }
+    return ret == 0;
 }
 
 bool apply_name(const char* name) noexcept {
     return pthread_setname_np(name) == 0;
+}
+
+RealtimeState read_realtime_state() noexcept {
+    RealtimeState state;
+    const thread_act_t self = pthread_mach_thread_np(pthread_self());
+    thread_time_constraint_policy_data_t policy{};
+    mach_msg_type_number_t count = THREAD_TIME_CONSTRAINT_POLICY_COUNT;
+    // NOLINTNEXTLINE(misc-include-cleaner) see apply_time_constraint
+    boolean_t get_default = 0;
+    if (thread_policy_get(self,
+                          THREAD_TIME_CONSTRAINT_POLICY,
+                          reinterpret_cast<thread_policy_t>(&policy),
+                          &count,
+                          &get_default) == KERN_SUCCESS &&
+        get_default == 0) {
+        // The thread has the policy: the values are its own, not the flavour's defaults.
+        const double per_ms = ticks_per_ms();
+        state.m_policy_set = true;
+        if (per_ms > 0.0) {
+            state.m_period_ms = static_cast<double>(policy.period) / per_ms;
+            state.m_computation_ms = static_cast<double>(policy.computation) / per_ms;
+            state.m_constraint_ms = static_cast<double>(policy.constraint) / per_ms;
+        }
+    }
+    thread_basic_info_data_t info{};
+    mach_msg_type_number_t info_count = THREAD_BASIC_INFO_COUNT;
+    if (thread_info(self, THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&info), &info_count) ==
+        KERN_SUCCESS) {
+        // POLICY_RR is what the kernel reports for a thread in the real-time band; a
+        // fail-safe demotion turns it to POLICY_TIMESHARE while the policy above stays set.
+        state.m_running_realtime = info.policy == POLICY_RR;
+    }
+    return state;
 }
 
 #elif defined(__linux__)
@@ -108,7 +223,7 @@ bool set_nice(int value) noexcept {
     return false;
 }
 
-bool apply_priority(ThreadPriority priority) noexcept {
+bool apply_priority(ThreadPriority priority, const RealtimeConstraint& /*realtime*/) noexcept {
     switch (priority) {
         case ThreadPriority::Normal: return true;
         case ThreadPriority::Low: return set_nice(10);
@@ -146,13 +261,20 @@ bool apply_name(const char* name) noexcept {
     return pthread_setname_np(pthread_self(), truncated.data()) == 0;
 }
 
+RealtimeState read_realtime_state() noexcept {
+    return {};
+}
+
 #else  // Emscripten and anything else: no scheduling control.
 
-bool apply_priority(ThreadPriority) noexcept {
+bool apply_priority(ThreadPriority, const RealtimeConstraint&) noexcept {
     return false;
 }
 bool apply_name(const char*) noexcept {
     return false;
+}
+RealtimeState read_realtime_state() noexcept {
+    return {};
 }
 
 #endif
@@ -179,10 +301,11 @@ bool Thread::start(const ThreadOptions& options, Body body) {
     try {
         const std::string name = options.m_name != nullptr ? options.m_name : "";
         const ThreadPriority priority = options.m_priority;
+        const RealtimeConstraint realtime = options.m_realtime;
         // NOLINTNEXTLINE(bugprone-exception-escape) only the error log itself could throw
-        m_impl->m_thread = std::thread([this, name, priority, body = std::move(body)]() {
+        m_impl->m_thread = std::thread([this, name, priority, realtime, body = std::move(body)]() {
             if (!name.empty()) { apply_name(name.c_str()); }
-            apply_priority(priority);
+            apply_priority(priority, realtime);
             try {
                 body(*this);
             } catch (const std::exception& e) {
@@ -223,7 +346,16 @@ bool Thread::joinable() const noexcept {
 }
 
 bool Thread::set_current_priority(ThreadPriority priority) noexcept {
-    return apply_priority(priority);
+    return apply_priority(priority, RealtimeConstraint{});
+}
+
+bool Thread::set_current_priority(ThreadPriority priority,
+                                  const RealtimeConstraint& realtime) noexcept {
+    return apply_priority(priority, realtime);
+}
+
+RealtimeState Thread::current_realtime_state() noexcept {
+    return read_realtime_state();
 }
 
 bool Thread::set_current_name(const char* name) noexcept {
