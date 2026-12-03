@@ -228,6 +228,7 @@ if(TANH_BUILD_STATE)
         src/state/Parameter.cpp
         src/state/StateGroup.cpp
         src/state/State.cpp
+        src/state/StateHistory.cpp
     )
     
     set_target_properties(${PROJECT_NAME}_state PROPERTIES 

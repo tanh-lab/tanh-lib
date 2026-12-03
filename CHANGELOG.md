@@ -9,6 +9,26 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Added
 
+- `thl::History` (Core): a linear undo / redo history. A step is a name and an ordered list
+  of entries (`History::Entry`, already applied when pushed; or `push(name, undo, redo)` with
+  two functions); undo runs a step in reverse, redo forward, a new step drops the redo side.
+  `begin_step()` / `end_step()` (`History::Scope`) nest into one step, `History::Suspend`
+  drops pushes, a lone push may `merge()` into the lone step before it. Recorders
+  (`History::Recorder`) are flushed before a step opens, before it closes, before an undo or
+  redo and in `mark_clean()`. A clean point (`mark_clean()`, `is_clean()`), limits by steps
+  and bytes (default 200 steps, 16 MiB; the newest step is never dropped),
+  `remove_entries(owner)`, listeners and `generation()`. One control thread, no lock. Tests:
+  `History.*`. Guide: `docs/sphinx/undo.md`.
+- `thl::StateHistory` (State): records the parameter changes of a `State` (by default those
+  of `Persistence::Preset` parameters) as steps of a `History`. A lone write is a step named
+  after the parameter and merges with the next write of the same key within 500 ms
+  (`set_merge_window()`, `set_clock()`); a gesture, also one over several keys (an XY pad),
+  is one step; everything inside a `History::Scope` (a randomize, an undoable preset load) is
+  one entry of that step. Writes from another thread, inside `History::Suspend`, during an
+  undo, of other scopes and of strings above 64 KiB leave no step. Undo and redo write every
+  value of the step silently (a host change for a ModulationMatrix), exactly as stored, then
+  notify each parameter once; a key that is gone or changed its type is skipped and logged
+  (`thl.state.history`). `reset()` after `State::clear()`. Tests: `StateHistory.*`.
 - `thl::Persistence` on `ParameterDefinition` (`.persistence(...)`): where a parameter's value
   is saved, `Preset` (default), `Session`, `Application` or `Transient`. `State::values_to_json()`
   and `State::from_json()` take a `PersistenceSet` of the scopes to write or read (default: all,
@@ -534,6 +554,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Fixed
 
+- `Parameter::notify()` notified only from the group of the first path segment, so a
+  listener on `synth.filter` never heard a `notify()` of `synth.filter.cutoff`. It now takes
+  the route of a write, from the parameter's own group up to the root, and so does
+  `StateGroup::notify_parameter_change()` from any group. Test:
+  `StateTests.ManualNotificationReachesNestedGroup`.
+- `State::create(key, value)` notified listeners with the float default and stored the real
+  value afterwards, so a listener saw a rounded double, a wrong int above 2^24 or an empty
+  string at creation. The value is stored before the notification. Test:
+  `StateTests.CreationNotificationSeesInitialValue`.
 - `AudioDeviceManager::add_playback_callback()`, `add_capture_callback()` and
   `add_duplex_callback()` call `prepare_to_play()` before the callback joins the list the audio
   thread reads, as documented. On a running device the audio thread could call `process()` on a

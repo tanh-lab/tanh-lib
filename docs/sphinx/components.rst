@@ -19,9 +19,9 @@ tanh-lib in one process stay apart; code spells ``thl::`` (see
        node [shape=box, style="rounded,filled", fillcolor="#eef3fb", fontname="Helvetica", fontsize=11];
        edge [color="#5b6b82", arrowsize=0.7];
 
-       core       [label="tanh::Core\nDispatcher, Logger, RCU,\nLockFreeQueue, Buffer, WavReader"];
+       core       [label="tanh::Core\nDispatcher, Logger, RCU,\nLockFreeQueue, Buffer, WavReader,\nHistory"];
        parameters [label="tanh::Parameters\ndefinitions, ranges,\nscopes, lookup errors"];
-       state      [label="tanh::State\nhierarchical parameters,\nRCU reads, JSON"];
+       state      [label="tanh::State\nhierarchical parameters,\nRCU reads, JSON, StateHistory"];
        dsp        [label="tanh::DSP\nprocessors, effects, sampler,\nslicing, granular, Rings resonator"];
        modulation [label="tanh::Modulation\nmodulation matrix,\nchange-point sub-blocking"];
        audio_io   [label="tanh::AudioIO\ndevice I/O over miniaudio"];
@@ -67,6 +67,9 @@ other components build on:
 - ``read_wav`` (``WavReader.h``) — a header-only WAV decoder
 - :cpp:class:`thl::core::Thread` — an OS thread with a requested scheduling
   class
+- :cpp:class:`thl::History` — a linear undo / redo history of steps, for one
+  control thread; entries are pushed after their change happened (see
+  :doc:`undo`)
 
 Core links no platform system library by default; the Linux journald sink is
 opt-in through ``TANH_WITH_JOURNALD``. Allocation failure in the containers
@@ -144,6 +147,11 @@ For host automation on the audio thread,
 :cpp:func:`thl::ParameterHandle::store_as_host_change` writes like ``store()``
 and also marks the value as changed from outside for a ModulationMatrix, as a
 write through the State does; listeners are notified later, off the audio thread.
+
+:cpp:class:`thl::StateHistory` records the parameter changes of a State as
+steps of a :cpp:class:`thl::History`: a lone write, a gesture or everything
+inside a ``History::Scope`` is one step, and an undo writes every value of the
+step before it notifies. :doc:`undo` has the rules.
 
 DSP
 ---
