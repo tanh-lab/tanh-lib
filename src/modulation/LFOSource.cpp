@@ -213,10 +213,20 @@ float LFOSourceImpl::sample_table(float phase, bool interpolate) const {
     if (n == 0) { return 0.0f; }
     const float x = std::clamp(phase, 0.0f, 1.0f) * static_cast<float>(n);
     const auto i = std::min(static_cast<size_t>(x), n - 1);
-    const float a = std::clamp(table_value(i), -1.0f, 1.0f);
-    if (!interpolate) { return a; }
-    const float b = std::clamp(table_value((i + 1) % n), -1.0f, 1.0f);
-    return a + (b - a) * (x - static_cast<float>(i));
+    const auto at = [this, n](size_t k) { return std::clamp(table_value(k % n), -1.0f, 1.0f); };
+    const float p1 = at(i);
+    if (!interpolate) { return p1; }
+    // Catmull-Rom through the entries (wrapping): a smooth curve that passes
+    // through every entry, so a few drawn points read as a rounded shape.
+    const float p0 = at(i + n - 1);
+    const float p2 = at(i + 1);
+    const float p3 = at(i + 2);
+    const float t = x - static_cast<float>(i);
+    const float t2 = t * t;
+    const float v =
+        0.5f * ((2.0f * p1) + (-p0 + p2) * t + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2 +
+                (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t2 * t);
+    return std::clamp(v, -1.0f, 1.0f);
 }
 
 void LFOSourceImpl::process(size_t num_samples, size_t offset) {

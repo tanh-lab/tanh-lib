@@ -117,7 +117,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   change); elsewhere the buffered frames ahead of the callback.
 - `LFOSourceImpl`: three waveforms. `Noise` eases from one random target to the next each
   cycle (smooth, unlike S&H). `Steps` and `Table` read a table the host provides through
-  `table_size()` / `table_value()`: one entry per step, or interpolated and wrapping back to the
+  `table_size()` / `table_value()`: one entry per step, or a Catmull-Rom curve through the entries that wraps back to the
   first entry (a drawn shape). `restart_cycle(phase)` starts a new cycle (a new S&H / Noise value)
   at a phase, e.g. on a note; a new cycle reached through `set_phase()` draws a new Noise target too. Tests: `LFOSource.{StepsHoldsOneTableEntryPerStep,TableInterpolatesAndWrapsToTheFirstEntry,EmptyTableOutputsZero,NoiseIsContinuousAndInRange,SetPhaseJumpsTheCycle,RestartCycleDrawsANewSampleAndHoldValue}`.
 - `GrainEngine::triggered_count()` and `GrainProcessorImpl::grains_triggered()` /

@@ -86,7 +86,7 @@ private:
     T get_parameter(Parameter parameter, uint32_t modulation_offset = 0);
 
     // Steps / Table at `phase` (wrapped to [0, 1)): one entry per step, or a
-    // linear blend of neighbours that wraps from the last entry to the first.
+    // Catmull-Rom curve through the entries that wraps from the last to the first.
     float sample_table(float phase, bool interpolate) const;
 
     virtual float get_parameter_float(Parameter parameter, uint32_t modulation_offset = 0) = 0;
