@@ -373,24 +373,19 @@ ParameterHandle<T> State::make_handle(ParameterRecord* record) const {
     return ParameterHandle<T>(record);
 }
 
-void State::notify_after_write(ParameterRecord* record, ParameterListener* source) {
+void State::notify_parameter(ParameterRecord* record, ParameterListener* source) const {
     // Copy key before notifying (key may point into temp buffer
     // which re-entrant set() calls from listeners would overwrite)
     std::string const key_copy(record->m_key);
     Parameter const param_obj(this, record);
 
     auto [group, param_name] = resolve_path(key_copy);
-
-    if (group) {
-        group->notify_listeners(param_obj, source);
-    } else {
-        const_cast<State*>(this)->notify_listeners(param_obj, source);
-    }
+    group->notify_listeners(param_obj, source);
 }
 
 // ── Parameter creation ──────────────────────────────────────────────────────
 
-void State::create_in_root(std::string_view key, ParameterDefinition def) {
+std::unique_ptr<ParameterRecord> State::make_record(std::string_view key, ParameterDefinition def) {
     // Check if parameter already exists
     if (get_record(key)) { throw ParameterAlreadyExistsException(key); }
 
@@ -405,39 +400,41 @@ void State::create_in_root(std::string_view key, ParameterDefinition def) {
         m_next_auto_id = def.m_id + 1;
     }
 
-    ParameterRecord* record = nullptr;
+    auto record = std::make_unique<ParameterRecord>(std::move(def));
+
+    // Set initial value from the definition's default_value
+    switch (record->m_def.m_type) {
+        case ParameterType::Double:
+            record->m_cache.m_atomic_double.store(
+                static_cast<double>(record->m_def.m_default_value),
+                std::memory_order_relaxed);
+            break;
+        case ParameterType::Float:
+            record->m_cache.m_atomic_float.store(record->m_def.m_default_value,
+                                                 std::memory_order_relaxed);
+            break;
+        case ParameterType::Int:
+            record->m_cache.m_atomic_int.store(static_cast<int>(record->m_def.m_default_value),
+                                               std::memory_order_relaxed);
+            break;
+        case ParameterType::Bool:
+            record->m_cache.m_atomic_bool.store(record->m_def.m_default_value != 0.0f,
+                                                std::memory_order_relaxed);
+            break;
+        case ParameterType::String:
+            // String default: store 0.0 in atomic_double
+            record->m_cache.m_atomic_double.store(0.0, std::memory_order_relaxed);
+            break;
+        default: break;
+    }
+
+    return record;
+}
+
+void State::add_record(std::string_view key, std::unique_ptr<ParameterRecord> new_record) {
+    ParameterRecord* const record = new_record.get();
     {
         std::scoped_lock const lock(m_storage_mutex);
-        auto new_record = std::make_unique<ParameterRecord>(std::move(def));
-
-        // Set initial value from the definition's default_value
-        switch (new_record->m_def.m_type) {
-            case ParameterType::Double:
-                new_record->m_cache.m_atomic_double.store(
-                    static_cast<double>(new_record->m_def.m_default_value),
-                    std::memory_order_relaxed);
-                break;
-            case ParameterType::Float:
-                new_record->m_cache.m_atomic_float.store(new_record->m_def.m_default_value,
-                                                         std::memory_order_relaxed);
-                break;
-            case ParameterType::Int:
-                new_record->m_cache.m_atomic_int.store(
-                    static_cast<int>(new_record->m_def.m_default_value),
-                    std::memory_order_relaxed);
-                break;
-            case ParameterType::Bool:
-                new_record->m_cache.m_atomic_bool.store(new_record->m_def.m_default_value != 0.0f,
-                                                        std::memory_order_relaxed);
-                break;
-            case ParameterType::String:
-                // String default: store 0.0 in atomic_double
-                new_record->m_cache.m_atomic_double.store(0.0, std::memory_order_relaxed);
-                break;
-            default: break;
-        }
-
-        record = new_record.get();
         auto [it, inserted] = m_storage.emplace(std::string(key), std::move(new_record));
         // Set m_key to point into the map node's key (stable for lifetime of entry)
         record->m_key = it->first;
@@ -452,16 +449,11 @@ void State::create_in_root(std::string_view key, ParameterDefinition def) {
         if (!id_inserted) { throw DuplicateParameterIdException(record->m_def.m_id, key); }
     });
 
-    // Notify listeners — copy key before notifying (re-entrant calls may overwrite temp buffers)
-    std::string const key_copy(key);
-    Parameter const param_obj(this, record);
+    notify_parameter(record, nullptr);
+}
 
-    auto [group, param_name] = resolve_path(key_copy);
-    if (group) {
-        group->notify_listeners(param_obj, nullptr);
-    } else {
-        notify_listeners(param_obj, nullptr);
-    }
+void State::create_in_root(std::string_view key, ParameterDefinition def) {
+    add_record(key, make_record(key, std::move(def)));
 }
 
 template <typename T>
@@ -491,23 +483,22 @@ void State::create_in_root(std::string_view key, const T& initial_value) {
     // For value-created params, clear default flags (no name = not a plugin param)
     def.m_flags = 0;
 
-    create_in_root(key, std::move(def));
+    auto record = make_record(key, std::move(def));
 
-    // m_default_value is float — directly store the full-precision initial value
-    // in the atomic cache to avoid truncation for doubles and large ints.
-    auto* record = get_record(key);
-    if (record) {
-        if constexpr (std::is_same_v<T, double>) {
-            record->m_cache.m_atomic_double.store(initial_value, std::memory_order_relaxed);
-        } else if constexpr (std::is_same_v<T, int>) {
-            record->m_cache.m_atomic_int.store(initial_value, std::memory_order_relaxed);
-        } else if constexpr (std::is_same_v<T, std::string>) {
-            std::scoped_lock const lock(m_storage_mutex);
-            record->m_string_value = initial_value;
-            const double d_value = parse_string_as_double(initial_value);
-            record->m_cache.m_atomic_double.store(d_value, std::memory_order_relaxed);
-        }
+    // m_default_value is float — store the full-precision initial value before the
+    // record is published, so the creation notification sees it (doubles, large ints,
+    // strings).
+    if constexpr (std::is_same_v<T, double>) {
+        record->m_cache.m_atomic_double.store(initial_value, std::memory_order_relaxed);
+    } else if constexpr (std::is_same_v<T, int>) {
+        record->m_cache.m_atomic_int.store(initial_value, std::memory_order_relaxed);
+    } else if constexpr (std::is_same_v<T, std::string>) {
+        record->m_string_value = initial_value;
+        record->m_cache.m_atomic_double.store(parse_string_as_double(initial_value),
+                                              std::memory_order_relaxed);
     }
+
+    add_record(key, std::move(record));
 }
 
 void State::create_in_root(std::string_view key, const char* value) {
@@ -521,7 +512,7 @@ void State::set_in_root(std::string_view key, const T& value, ParameterListener*
     auto* record = get_record(key);
     if (!record) { throw StateKeyNotFoundException(key); }
     write_value(record, value);
-    notify_after_write(record, source);
+    notify_parameter(record, source);
 }
 
 void State::set_in_root(std::string_view key, const char* value, ParameterListener* source) {
@@ -582,7 +573,7 @@ template <typename T>
 void State::set_by_id(uint32_t id, const T& value, ParameterListener* source) {
     auto* record = get_record_by_id(id);
     write_value(record, value);
-    notify_after_write(record, source);
+    notify_parameter(record, source);
 }
 
 // ── Gesture ─────────────────────────────────────────────────────────────────
@@ -709,7 +700,7 @@ State::JsonReadReport State::from_json(const nlohmann::json& json_data,
             continue;
         }
         std::visit([&](const auto& value) { write_value(record, value); }, write.m_value);
-        notify_after_write(record, source);
+        notify_parameter(record, source);
         ++report.m_applied;
     }
     return report;
