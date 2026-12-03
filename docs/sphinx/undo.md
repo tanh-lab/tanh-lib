@@ -8,7 +8,9 @@ Two classes, one in each component:
 | `thl::StateHistory` | State | Records the parameter changes of a `State` as steps of a `History` and applies them on undo and redo |
 
 Anything else that can be undone (a sample loaded into a slot, say) pushes its
-own entries into the same `History`, so the application has one undo button.
+own entries into the same `History`, so the application has one undo button. A
+`modulation::MotionRecorder` does that for its lane once it is given the history
+(`set_history()`, see [Motion recording](motion_recording.md)).
 
 ```cpp
 // control thread
@@ -41,7 +43,8 @@ history.push("Load sample", [&] { slot.load(old_file); }, [&] { slot.load(new_fi
   history applies an undo or redo are dropped as well.
 - **Recorders** (`History::Recorder`) hold changes back until a step closes. The history
   calls their `flush()` before a step opens, before the outermost step closes, before an undo
-  or redo and in `mark_clean()`. `StateHistory` is one.
+  or redo and in `mark_clean()`. `StateHistory` is one, a `MotionRecorder` with a history
+  another (its flush publishes the takes handed over so far).
 - **Listeners** (`History::Listener`) are told once at the end of every operation that
   changed the steps, the position or the clean state: the place to update the undo button.
 
