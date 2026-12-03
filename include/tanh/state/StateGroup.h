@@ -227,7 +227,12 @@ public:
 
     /**
      * @brief Manually triggers notifications for a parameter.
-     * @param path The parameter path to notify about
+     *
+     * Notifies the listeners of the parameter's group and of every group above
+     * it, as a write does. A path that names no parameter is ignored.
+     *
+     * @param path The parameter path to notify about, relative to this group
+     * @throws StateGroupNotFoundException if a group on the path does not exist
      * @warning NOT real-time safe - invokes listener callbacks
      */
     void notify_parameter_change(std::string_view path);
