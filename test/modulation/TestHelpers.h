@@ -64,8 +64,12 @@ public:
     thl::modulation::LFOPolarity m_polarity = thl::modulation::LFOPolarity::Bipolar;
     float m_smooth = 0.0f;
     float m_fade_in = 0.0f;
+    std::vector<float> m_table;  // Steps / Table
 
 private:
+    [[nodiscard]] size_t table_size() const override { return m_table.size(); }
+    [[nodiscard]] float table_value(size_t i) const override { return m_table[i]; }
+
     float get_parameter_float(Parameter p, uint32_t) override {
         switch (p) {
             case Frequency: return m_frequency;

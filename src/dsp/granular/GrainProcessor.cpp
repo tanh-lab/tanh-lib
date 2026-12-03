@@ -204,6 +204,7 @@ void GrainProcessorImpl::handle_gate(const VoiceParams& params) {
     // envelope has died on its own — not when a one-shot released it.
     bool const rising = params.m_playing && !m_last_playing_state;
     bool const rearm = params.m_playing && !envelope_active && !m_one_shot_done;
+    if (rising) { ++m_notes_started; }
     if (rising || rearm) {
         m_one_shot_done = false;
         m_envelope.note_on();

@@ -74,6 +74,11 @@ public:
     /// engine's use of it.
     void set_visualizer(GrainVisualizer* visualizer) { m_viz = visualizer; }
 
+    /// Grains started so far, a running count that wraps at 2^32: a host
+    /// compares two reads to see how many fired in between (e.g. to clock a modulator
+    /// from grain triggers). Read on the thread that renders.
+    [[nodiscard]] uint32_t triggered_count() const { return m_triggered_count; }
+
     /// Reseed the jitter generator (reproducible grain streams).
     void seed(uint32_t value) { m_random_generator.seed(value); }
 
@@ -166,6 +171,7 @@ private:
     float apply_temperature_ramp(float temperature, size_t elapsed_samples) const;
 
     GrainVisualizer* m_viz{nullptr};
+    uint32_t m_triggered_count{0};
     const utils::MorphWindow& m_window{utils::MorphWindow::shared()};
     LoopScanHead m_loop_head;
     PositionSprayHead m_position_head;
