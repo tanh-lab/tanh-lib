@@ -87,6 +87,7 @@ function(tanh_add_core_library target)
         ${_src}/src/core/Thread.cpp
         ${_src}/src/core/RCU.cpp
         ${_src}/src/core/Clock.cpp
+        ${_src}/src/core/ControlLoop.cpp
     )
     if(arg_ALIAS)
         add_library(${arg_ALIAS} ALIAS ${target})

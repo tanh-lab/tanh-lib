@@ -19,15 +19,16 @@ tanh-lib in one process stay apart; code spells ``thl::`` (see
        node [shape=box, style="rounded,filled", fillcolor="#eef3fb", fontname="Helvetica", fontsize=11];
        edge [color="#5b6b82", arrowsize=0.7];
 
-       core       [label="tanh::Core\nDispatcher, Logger, RCU,\nLockFreeQueue, Buffer, WavReader"];
+       core       [label="tanh::Core\nDispatcher, Logger, RCU,\nLockFreeQueue, Buffer, WavReader,\nControlLoop"];
        parameters [label="tanh::Parameters\ndefinitions, ranges,\nscopes, lookup errors"];
        state      [label="tanh::State\nhierarchical parameters,\nRCU reads, JSON"];
        dsp        [label="tanh::DSP\nprocessors, effects, sampler,\nslicing, granular, Rings resonator"];
        modulation [label="tanh::Modulation\nmodulation matrix,\nchange-point sub-blocking"];
        audio_io   [label="tanh::AudioIO\ndevice I/O over miniaudio"];
-       net        [label="tanh::Net\nHttpClient, Sha256,\nAssetStore"];
+       net        [label="tanh::Net\nUDP, OSC 1.0, State bridge,\nhttp::Client, http::AssetStore"];
        graph_node [label="tanh::Graph\nprocessor graph,\nlatency compensation"];
        midi       [label="tanh::Midi\nUniversal MIDI Packets,\ndevice input, InputQueue"];
+       peripherals [label="tanh::Peripherals\nGPIO, I2C, AS5600,\nAngleTracker, ToggleSwitch"];
        link       [label="tanh::Link\nLinkSession (Ableton Link)", style="rounded,dashed"];
 
        parameters -> core;
@@ -35,9 +36,11 @@ tanh-lib in one process stay apart; code spells ``thl::`` (see
        dsp -> core;
        audio_io -> core;
        net -> core;
+       net -> state [style=dashed, label="optional", fontsize=9];
        modulation -> parameters;
        modulation -> state [style=dashed, label="optional", fontsize=9];
        midi -> core;
+       peripherals -> core;
        graph_node -> core;
        graph_node -> dsp;
        modulation -> dsp;
@@ -67,10 +70,63 @@ other components build on:
 - ``read_wav`` (``WavReader.h``) — a header-only WAV decoder
 - :cpp:class:`thl::core::Thread` — an OS thread with a requested scheduling
   class
+- :cpp:class:`thl::core::ControlLoop` — a fixed-rate loop for control code on
+  the calling thread (:ref:`core-control-loop`)
 
 Core links no platform system library by default; the Linux journald sink is
 opt-in through ``TANH_WITH_JOURNALD``. Allocation failure in the containers
 throws ``std::bad_alloc``; contract violations ``assert``.
+
+.. _core-control-loop:
+
+The control loop
+~~~~~~~~~~~~~~~~
+
+:cpp:class:`thl::core::ControlLoop` runs control code (reading sensors, running
+a state machine) at a fixed rate on the calling thread and stops from a signal
+handler. It needs nothing but Core's clock, so it is Core's; :doc:`peripherals`
+reads switches and angle sensors on it.
+
+.. code-block:: cpp
+
+   #include <tanh/core/ControlLoop.h>
+
+   #include <csignal>
+
+   namespace {
+   thl::core::ControlLoop* g_loop = nullptr;
+   void on_signal(int) { g_loop->request_stop(); }  // one lock-free store
+   }
+
+   thl::core::ControlLoop loop(std::chrono::milliseconds(4));
+   g_loop = &loop;
+   std::signal(SIGINT, on_signal);
+   std::signal(SIGTERM, on_signal);
+
+   loop.run([&](double now_s) {
+       read_inputs(now_s);  // the sensors, the switches, the state machine
+   });
+
+``run()`` calls the tick on a grid of absolute deadlines (``period`` apart from
+the first tick), so neither the tick's duration nor the scheduler's wake-up
+latency makes the rate drift. ``now_s`` is ``thl::core::uptime_ns()`` in
+seconds. A tick that runs past the next deadline is not made up by ticks in a
+burst: the deadlines it missed are skipped and counted in ``overruns()``.
+``set_period()`` applies from the next tick. ``request_stop()`` is safe in a
+signal handler; ``run()`` returns after the current tick, or within 10 ms when
+it is between ticks.
+
+The loop is as precise as the platform's sleep: well under a millisecond on
+Linux and macOS when the machine is idle. On a loaded machine a wake-up can come
+several periods late (4 to 12 ms behind a 4 ms grid on a busy macOS CI runner);
+the deadlines it misses are skipped and counted as a slow tick's are. Windows sleeps in steps of its 15.6 ms default timer, which
+would turn a 4 ms loop into a 64 Hz one with three overruns per tick, so there
+``run()`` waits on a high-resolution waitable timer (Windows 10 1803 and later,
+about 0.5 ms). That timer leaves the system-wide timer resolution alone, unlike
+``timeBeginPeriod()``; older Windows falls back to the default timer. Under
+Emscripten it builds and runs too, but ``run()`` blocks the thread it is called
+on, as any sleep there does: in a browser, call it from a worker, not from the
+main thread.
 
 Parameters
 ----------
@@ -168,6 +224,11 @@ Sample playback is split into components usable on their own:
   standalone granulator, and ``GrainProcessorImpl``, a voice that composes the
   engine and the player behind a parameter enum
 
+Among the effects, :cpp:class:`thl::dsp::fx::SaturatorImpl` is an asymmetric tanh
+waveshaper, level-compensated, oversampled 2x or 4x through
+:cpp:class:`thl::dsp::utils::Oversampler` and antiderivative anti-aliased (see
+:doc:`saturation`).
+
 Depends on Core; Signalsmith Stretch is fetched and linked privately for the
 pitch banks.
 
@@ -191,7 +252,8 @@ AudioIO
 ``tanh::AudioIO`` (``include/tanh/audio-io/``) is the cross-platform audio
 device layer over miniaudio: device enumeration, playback, capture and duplex
 streams through :cpp:class:`thl::AudioDeviceManager`, with
-platform-specific code for iOS and Android. See :doc:`audio_io` for the Android
+platform-specific code for iOS and Android; the backends it tries can be chosen
+(``thl::AudioBackend``). See :doc:`audio_io` for that and the Android
 Bluetooth notes. It also records: ``audio_io::MultitrackRecorder`` writes several
 tracks to aligned WAV files without file I/O on the audio thread, and the take it
 leaves can be mixed down and exported; see :doc:`recording`. Depends on Core.
@@ -199,13 +261,30 @@ leaves can be mixed down and exported; see :doc:`recording`. Depends on Core.
 Net
 ---
 
-``tanh::Net`` (``include/tanh/net/``) delivers versioned file sets over HTTPS,
-for model or sample packs too large to bundle: :cpp:class:`thl::net::HttpClient`
-(GET to a file or string, ``Range`` resume, progress with cancellation) over the
-platform HTTP stack, :cpp:class:`thl::net::Sha256` for verification and
-:cpp:class:`thl::net::AssetStore` for the verified, atomic install into
-``<root>/<id>/<version>/``. Off by default (``TANH_BUILD_NET``) so nothing that
-embeds ``tanh::Core`` inherits a network stack. Depends on Core.
+``tanh::Net`` (``include/tanh/net/``) is the networking component. Off by default
+(``TANH_BUILD_NET``) so nothing that embeds ``tanh::Core`` inherits a network stack. UDP is
+always part of it; OSC and HTTP are on by default and can be left out one by one:
+
+- UDP, always built with Net (not under Emscripten):
+  :cpp:class:`thl::net::UdpReceiver` and :cpp:class:`thl::net::UdpSender` over POSIX
+  sockets, Winsock on Windows, with :cpp:struct:`thl::net::Endpoint`; and
+  :cpp:class:`thl::net::Sha256`, always built too.
+- OSC 1.0 (``TANH_NET_OSC``), implemented here rather than through liblo:
+  :cpp:class:`thl::net::osc::MessageView` parses a message without allocating,
+  :cpp:func:`thl::net::osc::for_each_message` walks bundles,
+  :cpp:class:`thl::net::osc::MessageBuilder` writes into a caller's buffer, and
+  :cpp:func:`thl::net::osc::pattern_matches` and :cpp:class:`thl::net::osc::Router` route by
+  address pattern. With State, :cpp:class:`thl::net::osc::StateOscBridge` maps State paths
+  onto addresses (``/param/crank/normal_rpm 80``), answers ``get`` and ``dump`` and sends
+  changes to subscribers.
+- HTTPS asset delivery (``TANH_NET_HTTP``, ``thl::net::http``):
+  :cpp:class:`thl::net::http::Client` (GET to a file or string, ``Range`` resume, progress
+  with cancellation) over the platform HTTP stack and
+  :cpp:class:`thl::net::http::AssetStore` for the install, verified with ``Sha256``
+  and atomic, into ``<root>/<id>/<version>/``. ``TANH_NET_ENABLED`` alone no longer implies
+  it: ``TANH_NET_HTTP_ENABLED`` does.
+
+See :doc:`net`. Depends on Core; on State when OSC and State are built.
 
 Link
 ----
@@ -246,6 +325,22 @@ is the engine interface a host calls with a block's audio and its events, and
 :cpp:class:`thl::AudioMidiCallback` is that host for an app: it runs an engine from the
 audio device and the MIDI inputs, the events aligned with the audio to the sample. See
 :doc:`midi`. Depends on Core.
+
+Peripherals
+-----------
+
+``tanh::Peripherals`` (``include/tanh/peripherals/``) reads the physical controls
+of an installation on Linux: :cpp:class:`thl::peripherals::GpioInput` and
+:cpp:class:`thl::peripherals::I2cDevice` over the GPIO and i2c-dev character
+devices, :cpp:class:`thl::peripherals::As5600` (a magnetic angle sensor, with
+its filters) and
+:cpp:class:`thl::peripherals::ToggleSwitch` (a GPIO line on its own thread, or a
+virtual switch). :cpp:class:`thl::peripherals::AngleTracker` turns raw angles
+into position, motion and speed and calibrates an off-centre magnet. They are
+read on Core's :cpp:class:`thl::core::ControlLoop` (:ref:`core-control-loop`).
+The hardware classes build everywhere and throw off Linux. See
+:doc:`peripherals`. Off by default (``TANH_BUILD_PERIPHERALS``). Depends on
+Core.
 
 Platforms
 ---------

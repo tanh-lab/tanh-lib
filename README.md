@@ -7,7 +7,7 @@ Modular, real-time-safe C++20 audio library. Independently buildable components,
 all in namespace `thl`:
 
 - **tanh::Core** -- Dispatcher, Logger (with a real-time path), RCU, lock-free
-  queue, generic buffers, header-only WAV decoder
+  queue, generic buffers, header-only WAV decoder, a fixed-rate control loop
 - **tanh::Parameters** -- what a parameter is (definition, range, modulation
   scope) and the lookup errors, shared by State and Modulation (built with either)
 - **tanh::State** -- hierarchical parameter storage with RCU lock-free reads and
@@ -17,11 +17,15 @@ all in namespace `thl`:
   `tanh::Resonator`), transport clocks
 - **tanh::Modulation** -- modulation matrix with change-point sub-blocking; reads
   any host's parameters; records and loops motion
-- **tanh::AudioIO** -- audio device I/O over miniaudio (desktop, iOS, Android), multitrack recording and export
-- **tanh::Net** -- verified HTTPS asset delivery (off by default)
+- **tanh::AudioIO** -- audio device I/O over miniaudio (desktop, iOS, Android) on the backends
+  you choose, multitrack recording and export
+- **tanh::Net** -- networking: UDP, OSC 1.0 with a State bridge, verified HTTPS
+  asset delivery (off by default)
 - **tanh::Midi** -- MIDI 1.0 and MIDI 2.0 as Universal MIDI Packets, device
   input (macOS, iOS, Android) and a lock-free queue to the audio thread
 - **tanh::Link** -- Ableton Link session and Link Audio (off by default)
+- **tanh::Peripherals** -- GPIO switches and I2C sensors (AS5600 angle) on Linux;
+  crank position, motion and speed (off by default)
 
 Platforms: macOS 12+, iOS 14+, Android, Linux, Windows, WebAssembly.
 
@@ -57,9 +61,12 @@ Windows, WebAssembly and sanitizer presets.
 | `TANH_BUILD_DSP` | ON | Build the DSP (and Resonator) component |
 | `TANH_BUILD_MODULATION` | ON | Build the Modulation component |
 | `TANH_BUILD_AUDIO_IO` | ON | Build the AudioIO component |
-| `TANH_BUILD_NET` | OFF | Build the Net component (links a platform HTTP stack) |
+| `TANH_BUILD_NET` | OFF | Build the Net component (UDP transport and `Sha256`; the parts below) |
+| `TANH_NET_HTTP` | ON | Net: HTTPS asset delivery (`thl::net::http::Client`, `http::AssetStore`; links the platform HTTP stack, libcurl on Linux); defines `TANH_NET_HTTP_ENABLED` |
+| `TANH_NET_OSC` | ON | Net: OSC 1.0 codec, `Router` and, with State, `StateOscBridge` (Net then links State); defines `TANH_NET_OSC_ENABLED` |
 | `TANH_BUILD_LINK` | OFF | Build the Link component (Ableton Link: C++ SDK on macOS/Linux/Windows, LinkKit on iOS (CMake 3.28+); other platforms are a configure error; GPLv2+/proprietary licence) |
 | `TANH_BUILD_GRAPH` | OFF | Build the Graph component (needs DSP) |
+| `TANH_BUILD_PERIPHERALS` | OFF | Build the Peripherals component (GPIO, I2C, AS5600, angle tracking; the hardware classes throw off Linux) |
 | `TANH_BUILD_MIDI` | ON | Build the Midi component |
 | `TANH_WITH_TESTS` | ON | Build test targets |
 | `TANH_WITH_EXAMPLES` | ON | Build the example projects (iOS audio-io app) |
@@ -82,7 +89,7 @@ set(TANH_WITH_EXAMPLES OFF)
 add_subdirectory(modules/tanh-lib)
 
 # or from an installed prefix
-find_package(tanh REQUIRED COMPONENTS Core DSP)   # Core Parameters State DSP Resonator Modulation AudioIO Net Link Graph Midi
+find_package(tanh REQUIRED COMPONENTS Core DSP)   # Core Parameters State DSP Resonator Modulation AudioIO Net Link Graph Peripherals Midi
 
 target_link_libraries(app PRIVATE tanh::Core tanh::DSP)
 ```
@@ -110,7 +117,7 @@ tanh-lib is licensed per component:
   (`Buffer<T>`, `BufferView`, `RingBuffer<T>`, `MemoryBlock<T>`), the header-only
   WAV decoder (`read_wav`), `Logger`
   (including the real-time `Logger::rt` queues and drain threads, and `rt_snprintf`),
-  `Thread` (an OS thread with a requested scheduling class),
+  `Thread` (an OS thread with a requested scheduling class), `ControlLoop` (a fixed-rate loop),
   `Dispatcher`, threading utilities (RCU, `LockFreeQueue`), and small helpers — everything under
   `include/tanh/core/`, `include/tanh/core.h`, `src/core/`, `src/core.cpp`, and
   `include/tanh/utils/RealtimeSanitizer.h` (the RealtimeSanitizer annotations Core uses) —
@@ -127,7 +134,8 @@ tanh-lib is licensed per component:
   their objects, while a shared `tanh_dsp` also carries the AGPL code.
 
 - **AGPL-3.0** — all other components and files (`parameters`, `state`, `dsp`, `resonator`,
-  `modulation`, `audio-io`, `net`, `link`, `graph`, `midi`) and files (see [`LICENSE`](LICENSE)).
+  `modulation`, `audio-io`, `net` — UDP, `Sha256`, OSC with its State bridge and HTTP — `link`,
+  `graph`, `peripherals`, `midi`) (see [`LICENSE`](LICENSE)).
 
 - **Ableton Link** — `TANH_BUILD_LINK` fetches the Link SDK (GPLv2+ or a
   proprietary licence from Ableton) on desktop and LinkKit (proprietary only) on

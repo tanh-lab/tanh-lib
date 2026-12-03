@@ -9,6 +9,142 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Added
 
+- `thl::dsp::sampler::VarispeedHead`: a band-limited play head whose speed is any real number,
+  through zero and backwards, for a hand-cranked phonograph. It reads several mono sources
+  (each circular at its own length) at one position with a windowed sinc whose cutoff drops
+  below the folding frequency above speed 1 (to `0.85 / |speed|` from speed 1.25 on), optionally
+  with the level following the speed. Its motion is a `VarispeedFollower` (new, header-only): a
+  critically damped follower of a target position (default 8 Hz) or a one-pole follower of a
+  target speed, clamped to `m_max_speed`, that stops exactly at rest. The kernel table is
+  `sampler::detail::SincKernel`; `VarispeedSettings.h` holds the settings and the limits
+  `prepare()` checks. Tests: `VarispeedHead.*`, `VarispeedFollower.*`, `SincKernel.*`. Docs:
+  `sampler.md`.
+- `thl::dsp::fx::SaturatorImpl`: an asymmetric tanh waveshaper, y = (tanh(g x + b) - tanh(b)) c,
+  for any number of channels in place. It is a `BaseProcessor` (prepare(), process(BufferView),
+  reset()) whose parameters a derived class gives through `get_parameter_float()`, as
+  `IntellijelWavefolderImpl` and `ParametricEqImpl` do:
+  - Drive, 0 to 24 dB.
+  - Asymmetry, 0 to 1: a bias of asymmetry (1 - 1/g) for even harmonics, which grows with the
+    drive from 0 (the rectified DC is left to a DC blocker). Near 0 dB only the bias vanishes:
+    just above Drive 0 a full-scale peak is still about 2.4 dB lower.
+  - Antialiasing: first-order ADAA on above 0.5, default on.
+
+  The level compensation c = 1 / (g (1 - tanh(b)^2)) is one over the slope at rest, so a quiet
+  signal keeps its level at any setting (-40 dBFS within 0.06 dB) and louder ones are
+  compressed. Up to asymmetry 0.6 no level comes out louder than it went in. The curve runs at
+  2x or 4x (chosen at construction) through `thl::dsp::utils::Oversampler` (new). Each 2x step
+  of the oversampler is a polyphase halfband FIR (Kaiser, 100 dB, 79 taps outside and 35
+  inside). `up()` and `down()` take spans of exact sizes, and the round trip is a whole number
+  of frames, `latency()`: 39 at 2x, 48 at 4x.
+
+  ADAA works at the oversampled rate on F(u) = log cosh(u + b) - u tanh(b): log cosh without
+  overflow, the difference in double (a -60 dBFS sine: -152 dBc noise floor, -52 dBc in float),
+  and the midpoint below a step of 1e-6. Without ADAA the curve is taken at the midpoint of
+  consecutive arguments, so both paths delay by the same half oversampled sample (which
+  `latency()` leaves out) and lower 20 kHz the same (0.47 dB at 4x). Switching ADAA crossfades
+  the two over 10 ms from a state kept primed. While the curve runs, `latency_samples()` reports
+  `latency()` with `LinearPhase`; with `LowLatency` it is 0 (the delay is a phase response) and
+  `process_with_dry()` gives the input through a second chain of the same filters and the
+  curve's linear part, so the wet and the dry of a quiet signal line up. Drive 0 is a bit-exact
+  bypass that runs no filter (latency 0), entered and left through a 10 ms crossfade. The
+  parameters are smoothed per block and ramped across it.
+
+  The oversampler and the saturator take a filter choice, `Oversampler::Filter`:
+  - `LinearPhase`, the default: the FIRs.
+  - `LowLatency`: polyphase-allpass IIR halfbands after Valenzuela and Constantinides (1983).
+    `prepare()` designs their elliptic coefficients (7 outer, 112 dB; 4 inner, 103 dB).
+    `latency()` is the round trip's group delay at 1 kHz of 48 kHz, rounded: 4 frames at 2x and
+    5 at 4x, rising to 9.1 and 10.6 at 19 kHz. `group_delay()` gives it at any frequency.
+
+  For the worst alias below 20 kHz of a 0 dBFS sine at 24 dB, 4x gives -55 dB with ADAA and
+  -31 dB without (9 kHz), and -55 dB and -25 dB (15 kHz). At 4x mono with ADAA, a 256-frame block
+  costs 16.6 us on an M1 performance core. Tests: `Saturator.*`, `Oversampler.*`, and
+  `DspAllocation.*` (its own executable, `test_dsp_allocation`). Benchmark: `BM_Saturator` in
+  `benchmark_dsp`, with ADAA on and off. Docs: `saturation.md`.
+- `thl::dsp::sampler::VarispeedWriter`: the counterpart of `VarispeedHead`, records an
+  input stream onto a tape at a position that follows a `VarispeedFollower` (Position or
+  Speed mode), like a cylinder that turns at the crank's speed while it is cut. Every
+  crossed tape frame stores the input at the moment of crossing through the head's
+  windowed sinc, below speed 1 with its cutoff under the folding frequency `|speed|` (the
+  head's margin, `0.85 |speed|` from speed 0.8 down), so slow writing does not alias.
+  Speed 0 writes nothing, a negative speed writes backwards over the tape, the returned end
+  never shrinks; the input reaches the tape `latency()` frames late (the kernel's widest
+  half length, 76 frames at the defaults). The settings are checked like the head's. Read
+  back through `VarispeedHead` with the same speed curve, the input comes back. Tests:
+  `VarispeedWriter.*`. Docs: `sampler.md`.
+- `tanh::Net` is the networking component: UDP and OSC 1.0 join HTTPS asset delivery, chosen
+  by `TANH_NET_HTTP` and `TANH_NET_OSC` (both ON, so a build with Net has everything;
+  `TANH_NET_HTTP_ENABLED` / `TANH_NET_OSC_ENABLED`; `TANH_NET_ENABLED` alone no longer implies
+  HTTP), with `tanh/net.h` for what is built. `Sha256` is always built with Net. With OSC and
+  State built, Net links State. Net's headers are now installed. UDP (`thl::net`, not
+  under Emscripten): `UdpReceiver` (own thread, fixed 64 KiB buffer) and `UdpSender` over POSIX
+  sockets or Winsock, both a `DatagramSender`, `Endpoint`, `resolve_endpoint()`.
+  `UdpReceiver::send()` sends from the listening socket, so a reply comes from the address and
+  port the request went to: a client behind a stateful firewall (firewalld, for one) or a NAT
+  drops a datagram from any other port, such as a `UdpSender`'s ephemeral one, and over
+  loopback the difference does not show. It is thread-safe while the receiver thread runs; a
+  dual-stack (`"::"`) receiver reaches IPv4 clients at their IPv4-mapped address, an IPv4 one
+  refuses IPv6, and a full send buffer is waited on for up to `k_send_timeout_ms`. Both senders
+  repeat a send that a signal interrupted (EINTR), and on Windows an ICMP port unreachable for
+  an earlier datagram no longer fails a socket's next receive or send (`SIO_UDP_CONNRESET` off).
+  OSC (`thl::net::osc`) without liblo:
+  `MessageView::parse()` checks a message once and reads it without allocating (every
+  type of the specification is read), `for_each_message()` walks bundles and checks the whole
+  packet before the first callback, `MessageBuilder` writes into a caller's buffer,
+  `pattern_matches()` is OSC 1.0 address-pattern matching plus OSC 1.1's `//`, and `Router`
+  hands each message to the handlers whose pattern matches. `StateOscBridge` (with State) sets parameters by address (`/param/crank/normal_rpm 80` sets
+  `crank.normal_rpm`, in the parameter's type, range-checked, read-only paths refused) and
+  answers `/param/get`, `/param/dump` and `/param/subscribe` with `/param/value`, anything wrong
+  with `/param/error <path> <reason>`. It sends through a `DatagramSender`: given the
+  `UdpReceiver` the requests come to, its replies and subscription notifications leave from
+  the listening port. Tests: `OscMessage.*`, `OscBundle.*`, `OscPattern.*`, `OscRouter.*`,
+  `NetUdp.*` (the reply's source port: `RepliesFromTheListeningPort`,
+  `SendsFromItsPortWhetherItsThreadRunsOrNot`, `RepliesToIpv4FromADualStackSocket`; and sending:
+  `SendsFromSeveralThreadsWhileItsThreadReceivesAndReplies`, `AnIpv4ReceiverCannotSendToIpv6`,
+  `ABurstAtAPeerThatDoesNotReadNeverBlocksForLong`), `StateOscBridgeTest.*` (with
+  `RepliesFromThePortTheRequestWentTo`, `NotifiesSubscribersFromThePortTheyWentTo`),
+  `OscAllocation.*` (its own executable, `test_net_osc_allocation`). Docs: `net.md` (with
+  "Replying from the listening port").
+- `tanh::Peripherals` (`TANH_BUILD_PERIPHERALS`, off by default, depends on Core): the
+  physical controls of an installation on Linux. `GpioInput` (one line over the GPIO uAPI v2
+  character device, bias, active low, kernel debounce, edge events; requested first as a plain
+  input with its bias and given the edges and the debounce `k_bias_settle_time`, 10 ms, later
+  on the same request, so that the kernel's debouncer does not start from the level of the old
+  bias, which read a Pi 5's open switch as on after a cold boot) and `I2cDevice`
+  (register access on i2c-dev, an `I2cRegisters`) need no library; `As5600` reads the
+  magnetic angle sensor's RAW ANGLE and magnet STATUS and sets its filters in the volatile
+  CONF register with `configure_filters()`: the slow filter (`SlowFilter`, 16× to 2×, a step
+  response of 2.2 to 0.286 ms), the fast-filter threshold (`FastFilterThreshold`, slow filter
+  only or 6 to 24 LSB) and the hysteresis (`Hysteresis`). That is read, modify, write: the
+  power mode, output stage, PWM frequency, watchdog and the blank bits keep what they held,
+  CONF is read back, and a failed transfer or a mismatch is returned (`ConfigureResult`);
+  `read_configuration()`, `conf_with_filters()` and `filters_from_conf()` read and decode
+  CONF. `As5600` writes no other register, cannot issue the BURN commands (0xFF), and
+  reaches the chip through any `I2cRegisters` (a fake in the tests). `ToggleSwitch` watches a
+  GPIO line on its own thread or is set from OSC, with a lock-free `is_on()`. The hardware
+  classes build everywhere and throw off Linux; there they throw `std::system_error` with
+  the errno, an I2C register access is one combined `I2C_RDWR` transfer, and opt-in tests
+  (`PeripheralsDevice.*`) run them on a device named by `TANH_TEST_GPIO_CHIP` /
+  `TANH_TEST_GPIO_LINE` / `TANH_TEST_I2C_BUS`.
+  `AngleTracker` turns raw angles and their times into the unwrapped position,
+  `turns()` with an off-centre magnet's error removed, `is_moving()` (a stop seen within one
+  60 ms window, sensor jitter below ±motion_counts ignored by a dead band), `rpm()` over one
+  full turn that never averages across a stop, and a calibration that fits the once- and
+  twice-per-turn error from 10 s of cranking (20° recovered to 0.004°, position within
+  0.0006 turns; errors up to about 45° are fitted). The controls are read on Core's
+  `thl::core::ControlLoop` (below). The desktop presets build the component.
+  Tests: `AngleTracker.*`, `As5600Registers.*`, `ToggleSwitch.*`, `PeripheralsHardware.*`,
+  `FileDescriptor.*`, `GpioLineConfig.*`, `PeripheralsDevice.*`. Docs: `peripherals.md`.
+- `thl::core::ControlLoop` (`core/ControlLoop.h`): a fixed-rate loop for control code (reading
+  sensors, running a state machine) on the calling thread. It calls a tick on absolute
+  deadlines, so the rate does not drift with the tick's duration or the wake-up latency; a tick
+  that runs past the next deadline is not made up, the deadlines it missed are skipped and
+  counted (`overruns()`). `set_period()` applies from the next tick; `request_stop()` is one
+  lock-free store, safe in a signal handler. On Windows `run()` waits on a high-resolution
+  waitable timer (Windows 10 1803 and later, about 0.5 ms) instead of the 15.6 ms default
+  timer, without changing the system-wide timer resolution. It needs nothing but Core's clock,
+  so it is Core's (Apache-2.0, like the rest of Core) rather than Peripherals'. Tests:
+  `ControlLoop.*`. Docs: `components.rst` (Core, "The control loop").
 - `thl::Persistence` on `ParameterDefinition` (`.persistence(...)`): where a parameter's value
   is saved, `Preset` (default), `Session`, `Application` or `Transient`. `State::values_to_json()`
   and `State::from_json()` take a `PersistenceSet` of the scopes to write or read (default: all,
@@ -115,6 +251,47 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   latency in frames, for `LinkTransportClock::set_output_latency_samples()`. On iOS it is the
   route's `outputLatency` plus `IOBufferDuration`, queried live (call it again after a route
   change); elsewhere the buffered frames ahead of the callback.
+- `AudioDeviceManager(std::span<const AudioBackend>)`: the backends the context tries, in
+  order, keeping the first that initialises, e.g. `{AudioBackend::Alsa}` for raw ALSA with no
+  sound server; an empty span, like the default constructor, keeps miniaudio's order (on Linux
+  PulseAudio, then ALSA, then JACK). `AudioDeviceManager::backend()` says which backend the
+  context uses (`std::nullopt` when none initialised), and `audio_backend_to_string()` /
+  `audio_backend_from_string()` give and parse the lower-case names. Tests: `AudioBackend.*`,
+  `AudioDeviceManager.*Backend*`. Docs: `audio_io.md`.
+- `AudioDeviceManager::initialise()` takes the device roles to open as a new last parameter,
+  `AudioDeviceManager::DeviceRoles` (a set of `Playback`, `Capture` and `Duplex`, combined
+  with `|`, tested with `&`). The default, `All`, opens every role the given devices allow, as
+  before; `Duplex` alone opens just the duplex device, so a caller with only a duplex callback
+  no longer holds the card with an idle playback and an idle capture device (on raw ALSA
+  without dmix those kept the duplex device from opening). With no requested role open,
+  `initialise()` returns false and leaves every device closed. `open_device_roles()` says
+  which roles opened; the log names the requested and the opened roles, and a device
+  miniaudio fails to open is logged as a warning with miniaudio's reason. Tests:
+  `AudioDeviceManagerRoles.*`, on the null backend. Docs: `audio_io.md`.
+- `AudioDeviceManager::initialise()` takes miniaudio's share mode for the devices it opens as a
+  new last parameter, after the roles: `AudioDeviceManager::ShareMode` (`Shared`, the default
+  and the behaviour so far, or `Exclusive`). On ALSA, `Exclusive` opens a `:card,dev` device
+  as `hw:card,dev` with the requested period instead of through `dmix:` / `dsnoop:`, whose
+  period follows the dmix configuration. WASAPI, DirectSound (playback), OSS and AAudio (as a
+  request) honour it too. PulseAudio, JACK, Core Audio, WinMM, audio4, OpenSL ES and Web Audio
+  refuse it, so the device does not open. sndio and the null backend ignore it. The share mode
+  is logged with the roles. Tests: `AudioDeviceManagerShareMode.*`,
+  `AudioDeviceManager.ExclusiveFailsWhereTheBackendHasNoExclusiveMode`. Docs: `audio_io.md`.
+- `AudioDeviceManager::xrun_counts(DeviceRole)` and `late_callback_count(DeviceRole)`, for
+  choosing a buffer size by measurement; both lock-free from any thread and counted since the
+  last `initialise()`. `xrun_counts()` (`AudioDeviceManager::XrunCounts`) has the under- and
+  overruns the backend reported: through miniaudio 0.11.24 only ALSA reports any, a capture
+  overrun or a playback xrun the driver raises, which miniaudio logs and a log callback counts
+  for the role whose device runs on the logging thread, and the corrections of a playback ring
+  whose writes fell behind (see Fixed). `late_callback_count()` times the callbacks on every
+  backend: how often they fell a whole buffer (period × periods, at least two) behind the frames
+  they delivered, the lag
+  adding up from callback to callback, so a sustained overload counts as well as one long gap.
+  Why, backend by backend, and what the buffer is on ALSA: `audio_io.md`, "Counting xruns".
+  Tests: `XrunMonitor.*`, `LateCallbackBuffer.*`, `AlsaXrunLog.*`, `AlsaXrunHook.*` (the hook
+  on a `ma_log` of the test's own), `AudioDeviceManagerRoles.NoXrunsAreReportedOnTheNullBackend`,
+  `AudioDeviceManagerRoles.ACallbackHeldPastTheBufferMakesTheNextOneLate`, and the opt-in
+  `HardwareTests.DISABLED_AlsaCaptureOverrunIsCounted`.
 - MIDI as notes, controllers and modulation sources, on top of the packets. `midi::EventStream`
   turns a block's packets into `midi::Event`s once per block: `EventDecoder` gives MIDI 1.0 and
   MIDI 2.0 one float form (7 to 32 bits scaled to 0 to 1, pitch bend to -1 to 1, an RPN / NRPN
@@ -419,6 +596,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **Breaking:** Net's HTTP part moves into its own namespace, `thl::net::http`, with headers
+  under `tanh/net/http/` and no forwarding headers (general networking, UDP and `Sha256`,
+  stays in `thl::net`; OSC is `thl::net::osc`). `HttpClient`, `HttpResult`, `HttpStatus`,
+  `HttpProgress`, `HttpProgressFn` (`tanh/net/HttpClient.h`) are `http::Client`,
+  `http::Result`, `http::Status`, `http::Progress`, `http::ProgressFn`
+  (`tanh/net/http/Client.h`); `AssetStore`, `AssetDescriptor`, `AssetFile`, `AssetProgress`,
+  `AssetProgressFn`, `InstallResult`, `InstallStatus` (`tanh/net/AssetStore.h`) keep their
+  names in `thl::net::http` (`tanh/net/http/AssetStore.h`); `set_android_java_vm()`
+  (`tanh/net/AndroidHttp.h`) is `http::set_android_java_vm()` (`tanh/net/http/Android.h`).
+  `tanh/net/http.h` includes all three. Members and enumerators are unchanged.
 - `ThreadPriority::RealTime` on Apple platforms: the time-constraint policy above instead of
   `QOS_CLASS_USER_INTERACTIVE` alone. A RealTime thread must block regularly: the kernel
   demotes one that runs about a second without blocking (see `RealtimeConstraint`).
@@ -534,6 +721,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Fixed
 
+- `AudioDeviceManager` keeps an ALSA playback or duplex device's writes ahead of the hardware
+  pointer. miniaudio 0.11.24 starts the playback PCM on an empty ring and never stops it, so the
+  writes could stay behind the hardware for the whole run, which then played the frames of one
+  and two rings earlier: a click on every sound that starts out of silence, in some runs and not
+  in others, reported by nothing (#156). Right before miniaudio writes a callback's frames, the
+  manager now checks the PCM's room and, behind, writes silence until the ring is full; every
+  correction but the first one after a start counts as an underrun in `xrun_counts()`. Tests:
+  `AlsaPlaybackLead.*`, `AlsaPlaybackLeadTest.*`, and the opt-in
+  `HardwareTests.DISABLED_AlsaPlaybackWritesStayAheadOfTheHardware`. Docs: `audio_io.md`, "A
+  playback ring the writes fell behind".
 - `AudioDeviceManager::add_playback_callback()`, `add_capture_callback()` and
   `add_duplex_callback()` call `prepare_to_play()` before the callback joins the list the audio
   thread reads, as documented. On a running device the audio thread could call `process()` on a

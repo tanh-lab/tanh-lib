@@ -50,10 +50,20 @@ option(TANH_BUILD_DSP "Build DSP component" ON)
 option(TANH_BUILD_MODULATION "Build Modulation component" ON)
 option(TANH_BUILD_AUDIO_IO "Build AudioIO component" ON)
 option(TANH_BUILD_GRAPH "Build Graph component" OFF)
+# Physical controls on Linux (GPIO and I2C character devices: switches, the AS5600 angle
+# sensor) and a crank's angle tracking. Off by default: only installations need it. The
+# classes build everywhere; off Linux the hardware ones throw when constructed. The loop that
+# reads them, ControlLoop, is Core's.
+option(TANH_BUILD_PERIPHERALS "Build Peripherals component (GPIO, I2C, AS5600, angle tracking)" OFF)
 option(TANH_BUILD_MIDI "Build Midi component (MIDI 1.0 / MIDI 2.0 input as Universal MIDI Packets)" ON)
 # Off by default: this is the only component that links a network stack, and
 # consumers embedding tanh::Core (anira) must not inherit it implicitly.
-option(TANH_BUILD_NET "Build Net component (HTTP asset delivery)" OFF)
+option(TANH_BUILD_NET "Build Net component (UDP, OSC 1.0, HTTPS asset delivery)" OFF)
+# The parts of Net; both on, so a build with Net has all of it. The UDP transport and Sha256
+# need neither and are always built (UDP not for Emscripten). TANH_NET_HTTP alone finds
+# libcurl (Linux) or links the platform HTTP library.
+option(TANH_NET_HTTP "Net: HTTPS asset delivery (http::Client, http::AssetStore)" ON)
+option(TANH_NET_OSC "Net: OSC 1.0 codec, Router and StateOscBridge (with State)" ON)
 # Ableton Link (tanh::Link): the C++ Link SDK on macOS/Linux/Windows, LinkKit on
 # iOS, both fetched at configure time. Off by default because of the licence:
 # Link is GPLv2+ or proprietary (LinkKit proprietary only), so a product built
@@ -285,6 +295,7 @@ if(TANH_BUILD_DSP)
         src/dsp/utils/BandSplitter.cpp
         src/dsp/utils/MultibandLimiter.cpp
         src/dsp/utils/Mixer.cpp
+        src/dsp/utils/Oversampler.cpp
 
         src/dsp/filter/EqDesign.cpp
         src/dsp/filter/ParametricEq.cpp
@@ -293,6 +304,8 @@ if(TANH_BUILD_DSP)
         src/dsp/synth/SineProcessor.cpp
 
         src/dsp/sampler/SamplePlayer.cpp
+        src/dsp/sampler/VarispeedHead.cpp
+        src/dsp/sampler/VarispeedWriter.cpp
 
         src/dsp/slicing/TransientSlicer.cpp
 
@@ -305,6 +318,7 @@ if(TANH_BUILD_DSP)
         src/dsp/fx/ConstellationReverb.cpp
         src/dsp/fx/StereoFDN.cpp
         src/dsp/fx/StereoWidener.cpp
+        src/dsp/fx/Saturator.cpp
 
         src/dsp/fft/RealFft.cpp
         src/dsp/fft/StftAnalyser.cpp
@@ -536,6 +550,7 @@ if(TANH_BUILD_AUDIO_IO)
 
 
     add_library(${PROJECT_NAME}_audio_io
+        src/audio-io/AudioBackend.cpp
         src/audio-io/AudioDeviceManager.cpp
         src/audio-io/AudioFileLoader.cpp
         src/audio-io/AudioFileSink.cpp
@@ -647,64 +662,131 @@ if(TANH_BUILD_GRAPH)
 
 endif()
 
+if(TANH_BUILD_PERIPHERALS)
+    if(NOT TARGET ${PROJECT_NAME}_core)
+        message(FATAL_ERROR "Peripherals component requires Core component")
+    endif()
+
+    # One source set for every platform: the GPIO and I2C classes use the Linux character
+    # devices under THL_PLATFORM_LINUX and throw elsewhere, so nothing links a system library.
+    add_library(${PROJECT_NAME}_peripherals
+        src/peripherals/AngleTracker.cpp
+        src/peripherals/As5600.cpp
+        src/peripherals/FileDescriptor.cpp
+        src/peripherals/GpioInput.cpp
+        src/peripherals/I2cDevice.cpp
+        src/peripherals/ToggleSwitch.cpp
+    )
+
+    set_target_properties(${PROJECT_NAME}_peripherals PROPERTIES
+        VERSION ${PROJECT_VERSION}
+        SOVERSION ${PROJECT_VERSION_MAJOR})
+
+    add_library(${PROJECT_NAME}::Peripherals ALIAS ${PROJECT_NAME}_peripherals)
+
+    target_include_directories(${PROJECT_NAME}_peripherals
+        PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    )
+
+    target_link_libraries(${PROJECT_NAME}_peripherals PUBLIC ${PROJECT_NAME}_core)
+    target_compile_definitions(${PROJECT_NAME}_peripherals PUBLIC -DTANH_PERIPHERALS_ENABLED)
+
+    list(APPEND TANH_BUILT_COMPONENTS ${PROJECT_NAME}_peripherals)
+endif()
+
 if(TANH_BUILD_NET)
     if(NOT TARGET ${PROJECT_NAME}_core)
         message(FATAL_ERROR "Net component requires Core component")
     endif()
 
+    # Sha256 depends on nothing but Core: always part of Net.
     add_library(${PROJECT_NAME}_net
         src/net/Sha256.cpp
-        src/net/AssetStore.cpp
-        src/net/HttpClient.cpp
     )
 
-    # HTTPS comes from the platform, never from a vendored TLS stack: validation
-    # uses the OS trust store, so there is no CA bundle to ship or rotate inside
-    # a released plugin. Each platform is named explicitly — a catch-all would
-    # quietly link whatever libcurl happened to be installed on a platform that
-    # has its own API, which is the opposite of the intent.
-    if(NOT TANH_NET_FORCE_CURL AND (TANH_OPERATING_SYSTEM STREQUAL "macOS"
-                                    OR TANH_OPERATING_SYSTEM STREQUAL "iOS"))
-        target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_apple.mm)
-        # ARC for this file only. Without it the backend is manual reference
-        # counting and leaks the delegate, the operation queue and the semaphore
-        # on every request — seven of each for one pack install. The rest of the
-        # library has no Objective-C that allocates, so this stays local.
-        set_source_files_properties(src/net/HttpClient_apple.mm
-            PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-        target_link_libraries(${PROJECT_NAME}_net PRIVATE "-framework Foundation" "-lobjc")
+    # The UDP transport: POSIX sockets, Winsock on Windows. Not for Emscripten, where a
+    # page has no sockets (the OSC codec and Router still build there).
+    if(NOT TANH_OPERATING_SYSTEM STREQUAL "Emscripten")
+        target_sources(${PROJECT_NAME}_net PRIVATE src/net/Udp.cpp)
+        if(TANH_OPERATING_SYSTEM STREQUAL "Windows")
+            target_link_libraries(${PROJECT_NAME}_net PRIVATE ws2_32)
+        endif()
+    endif()
 
-    elseif(TANH_OPERATING_SYSTEM STREQUAL "Linux" OR TANH_NET_FORCE_CURL)
-        # libcurl is the system HTTP library on Linux and validates against the
-        # system trust store, so it is the platform-native answer there in the
-        # same sense NSURLSession is on Apple — Linux has no other OS-level HTTP
-        # API. This is also what gives CI teeth: the sanitizer and Linux test
-        # legs run here, and without a real backend every transport and store
-        # test skips, so ASan/TSan/LSan/RTSan never see this component.
-        find_package(CURL REQUIRED)
-        target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_curl.cpp)
-        target_link_libraries(${PROJECT_NAME}_net PRIVATE CURL::libcurl)
+    if(TANH_NET_HTTP)
+        target_sources(${PROJECT_NAME}_net PRIVATE
+            src/net/http/AssetStore.cpp
+            src/net/http/Client.cpp
+        )
 
-    elseif(TANH_OPERATING_SYSTEM STREQUAL "Windows")
-        # WinHTTP is the OS API: system proxy configuration and the system
-        # certificate store, no vendored TLS. Deliberately not libcurl — on
-        # Windows curl is not a system library, so it would arrive with its own
-        # TLS stack and a CA bundle to maintain.
-        target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_windows.cpp)
-        target_link_libraries(${PROJECT_NAME}_net PRIVATE winhttp)
+        # HTTPS comes from the platform, never from a vendored TLS stack: validation
+        # uses the OS trust store, so there is no CA bundle to ship or rotate inside
+        # a released plugin. Each platform is named explicitly — a catch-all would
+        # quietly link whatever libcurl happened to be installed on a platform that
+        # has its own API, which is the opposite of the intent.
+        if(NOT TANH_NET_FORCE_CURL AND (TANH_OPERATING_SYSTEM STREQUAL "macOS"
+                                        OR TANH_OPERATING_SYSTEM STREQUAL "iOS"))
+            target_sources(${PROJECT_NAME}_net PRIVATE src/net/http/Client_apple.mm)
+            # ARC for this file only. Without it the backend is manual reference
+            # counting and leaks the delegate, the operation queue and the semaphore
+            # on every request — seven of each for one pack install. The rest of the
+            # library has no Objective-C that allocates, so this stays local.
+            set_source_files_properties(src/net/http/Client_apple.mm
+                PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+            target_link_libraries(${PROJECT_NAME}_net PRIVATE "-framework Foundation" "-lobjc")
 
-    elseif(TANH_OPERATING_SYSTEM STREQUAL "Android")
-        # The NDK ships no HTTP client and no libcurl, so the backend goes
-        # through java.net.HttpURLConnection over JNI. That needs the process's
-        # JavaVM: thl::net::set_android_java_vm() must be called during startup,
-        # and until it is, supported() is false and requests report Unsupported.
-        target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_android.cpp)
+        elseif(TANH_OPERATING_SYSTEM STREQUAL "Linux" OR TANH_NET_FORCE_CURL)
+            # libcurl is the system HTTP library on Linux and validates against the
+            # system trust store, so it is the platform-native answer there in the
+            # same sense NSURLSession is on Apple — Linux has no other OS-level HTTP
+            # API. This is also what gives CI teeth: the sanitizer and Linux test
+            # legs run here, and without a real backend every transport and store
+            # test skips, so ASan/TSan/LSan/RTSan never see this component.
+            find_package(CURL REQUIRED)
+            target_sources(${PROJECT_NAME}_net PRIVATE src/net/http/Client_curl.cpp)
+            target_link_libraries(${PROJECT_NAME}_net PRIVATE CURL::libcurl)
 
-    else()
-        # Anything else (wasm, unknown): the component still builds and every
-        # request reports HttpStatus::Unsupported, which HttpClient::supported()
-        # lets a caller check once rather than discover per transfer.
-        target_sources(${PROJECT_NAME}_net PRIVATE src/net/HttpClient_unsupported.cpp)
+        elseif(TANH_OPERATING_SYSTEM STREQUAL "Windows")
+            # WinHTTP is the OS API: system proxy configuration and the system
+            # certificate store, no vendored TLS. Deliberately not libcurl — on
+            # Windows curl is not a system library, so it would arrive with its own
+            # TLS stack and a CA bundle to maintain.
+            target_sources(${PROJECT_NAME}_net PRIVATE src/net/http/Client_windows.cpp)
+            target_link_libraries(${PROJECT_NAME}_net PRIVATE winhttp)
+
+        elseif(TANH_OPERATING_SYSTEM STREQUAL "Android")
+            # The NDK ships no HTTP client and no libcurl, so the backend goes
+            # through java.net.HttpURLConnection over JNI. That needs the process's
+            # JavaVM: thl::net::http::set_android_java_vm() must be called during startup,
+            # and until it is, supported() is false and requests report Unsupported.
+            target_sources(${PROJECT_NAME}_net PRIVATE src/net/http/Client_android.cpp)
+
+        else()
+            # Anything else (wasm, unknown): the component still builds and every
+            # request reports http::Status::Unsupported, which http::Client::supported()
+            # lets a caller check once rather than discover per transfer.
+            target_sources(${PROJECT_NAME}_net PRIVATE src/net/http/Client_unsupported.cpp)
+        endif()
+
+        target_compile_definitions(${PROJECT_NAME}_net PUBLIC -DTANH_NET_HTTP_ENABLED)
+    endif()
+
+    # OSC 1.0, implemented here rather than through liblo: parsing allocates nothing, no
+    # thread runs but the receiver's, no library is linked. With State (and the transport),
+    # StateOscBridge is compiled in and Net links State, as Modulation does.
+    if(TANH_NET_OSC)
+        target_sources(${PROJECT_NAME}_net PRIVATE
+            src/net/osc/Message.cpp
+            src/net/osc/Pattern.cpp
+            src/net/osc/Router.cpp
+        )
+        if(TARGET ${PROJECT_NAME}_state AND NOT TANH_OPERATING_SYSTEM STREQUAL "Emscripten")
+            target_sources(${PROJECT_NAME}_net PRIVATE src/net/osc/StateOscBridge.cpp)
+            target_link_libraries(${PROJECT_NAME}_net PUBLIC ${PROJECT_NAME}_state)
+        endif()
+        target_compile_definitions(${PROJECT_NAME}_net PUBLIC -DTANH_NET_OSC_ENABLED)
     endif()
 
     set_target_properties(${PROJECT_NAME}_net PROPERTIES
@@ -979,6 +1061,7 @@ foreach(_pair
         "${PROJECT_NAME}_modulation=Modulation"
         "${PROJECT_NAME}_audio_io=AudioIO"
         "${PROJECT_NAME}_graph=Graph"
+        "${PROJECT_NAME}_peripherals=Peripherals"
         "${PROJECT_NAME}_net=Net"
         "${PROJECT_NAME}_link=Link"
         "${PROJECT_NAME}_midi=Midi")
@@ -1043,6 +1126,9 @@ if (TANH_WITH_TESTS)
     if (TANH_BUILD_GRAPH)
         add_subdirectory(test/graph)
     endif()
+    if (TANH_BUILD_PERIPHERALS)
+        add_subdirectory(test/peripherals)
+    endif()
     if (TANH_BUILD_MIDI)
         add_subdirectory(test/midi)
     endif()
@@ -1070,7 +1156,7 @@ if (TANH_WITH_TESTS)
     if(DEVELOPMENT_TEAM)
         set(_ios_team DEVELOPMENT_TEAM "${DEVELOPMENT_TEAM}")
     endif()
-    foreach(_test test_core test_core_allocation test_state test_dsp test_modulation test_audio_io test_net test_link test_graph test_midi benchmark_state benchmark_graph benchmark_modulation benchmark_dsp)
+    foreach(_test test_core test_core_allocation test_state test_dsp test_modulation test_audio_io test_net test_link test_graph test_peripherals test_midi test_net_osc_allocation test_dsp_allocation benchmark_state benchmark_graph benchmark_modulation benchmark_dsp)
         if(TARGET ${_test})
             tanh_ios_test_bundle(${_test} BUNDLE_ID_PREFIX com.tanh ${_ios_team})
         endif()
