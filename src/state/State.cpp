@@ -626,7 +626,8 @@ void State::set_gesture_from_root(std::string_view key, bool gesture) {
 
 State::JsonReadReport State::from_json(const nlohmann::json& json_data,
                                        ParameterListener* source,
-                                       JsonMode mode) {
+                                       JsonMode mode,
+                                       PersistenceSet include) {
     ensure_thread_registered();
 
     struct Write {
@@ -652,6 +653,10 @@ State::JsonReadReport State::from_json(const nlohmann::json& json_data,
         if (!record) {
             if (mode == JsonMode::Strict) { throw StateKeyNotFoundException(path); }
             skip(path, "not a parameter");
+            return;
+        }
+        if (!include.contains(record->m_def.m_persistence)) {
+            report.m_excluded.push_back(path);
             return;
         }
         if (value.is_null()) {
@@ -716,7 +721,7 @@ nlohmann::json State::to_json(bool include_definitions) const {
     return group_to_json("", include_definitions);
 }
 
-nlohmann::json State::values_to_json(std::string_view group_prefix) const {
+nlohmann::json State::values_to_json(std::string_view group_prefix, PersistenceSet include) const {
     nlohmann::json root = nlohmann::json::object();
 
     auto clash = [](const std::string& key) {
@@ -729,6 +734,7 @@ nlohmann::json State::values_to_json(std::string_view group_prefix) const {
     std::scoped_lock const lock(m_storage_mutex);
     for (const auto& [key, record] : m_storage) {
         if (!detail::in_group(key, group_prefix)) { continue; }
+        if (!include.contains(record->m_def.m_persistence)) { continue; }
 
         nlohmann::json* node = &root;
         std::string_view rest = key;
@@ -786,6 +792,7 @@ nlohmann::json State::group_to_json(std::string_view group_prefix, bool include_
             def_obj["unit"] = def.m_unit;
             def_obj["automation"] = def.is_automatable();
             def_obj["modulation"] = def.is_modulatable();
+            def_obj["persistence"] = persistence_name(def.m_persistence);
             // Omit for Global (default) to keep presets lean; every other
             // scope has a non-empty name by ModulationMatrix::register_scope
             // construction.

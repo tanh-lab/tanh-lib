@@ -1119,3 +1119,130 @@ TEST(StateTests, GroupClearMatchesWholeSegments) {
     EXPECT_EQ("engine10.volume", left.begin()->first);
     EXPECT_FLOAT_EQ(0.5f, state.get<float>("engine10.volume"));
 }
+
+// ── Persistence ─────────────────────────────────────────────────────────────
+
+namespace {
+/// A sound value, a session value, a machine setting and a transient one.
+void create_one_of_each_scope(State& state) {
+    state.create("synth.cutoff",
+                 ParameterDefinition::make_float("Cutoff", Range::linear(0, 1), 0.5f));
+    state.create("ui.view.tab",
+                 ParameterDefinition::make_int("Tab", Range::discrete(0, 3), 0)
+                     .persistence(Persistence::Session));
+    state.create(
+        "ui.theme",
+        ParameterDefinition::make_bool("Dark", true).persistence(Persistence::Application));
+    state.create(
+        "ui.hover",
+        ParameterDefinition::make_bool("Hover", false).persistence(Persistence::Transient));
+}
+}  // namespace
+
+TEST(StatePersistence, DefaultIsPreset) {
+    const auto def = ParameterDefinition::make_float("Gain", Range::linear(0, 1), 0.5f);
+    EXPECT_EQ(def.m_persistence, Persistence::Preset);
+}
+
+TEST(StatePersistence, SetContainsWhatItWasGiven) {
+    const PersistenceSet session{Persistence::Preset, Persistence::Session};
+    EXPECT_TRUE(session.contains(Persistence::Preset));
+    EXPECT_TRUE(session.contains(Persistence::Session));
+    EXPECT_FALSE(session.contains(Persistence::Application));
+    EXPECT_FALSE(session.contains(Persistence::Transient));
+    EXPECT_FALSE(PersistenceSet{}.contains(Persistence::Preset));
+    for (const auto p : {Persistence::Preset,
+                         Persistence::Session,
+                         Persistence::Application,
+                         Persistence::Transient}) {
+        EXPECT_TRUE(PersistenceSet::all().contains(p));
+    }
+}
+
+TEST(StatePersistence, ValuesToJsonWritesOnlyTheGivenScopes) {
+    State state;
+    create_one_of_each_scope(state);
+
+    EXPECT_EQ(state.values_to_json("", {Persistence::Preset}),
+              (nlohmann::json{{"synth", {{"cutoff", 0.5}}}}));
+    EXPECT_EQ(state.values_to_json("", {Persistence::Preset, Persistence::Session}),
+              (nlohmann::json{{"synth", {{"cutoff", 0.5}}}, {"ui", {{"view", {{"tab", 0}}}}}}));
+    EXPECT_EQ(state.values_to_json("", {Persistence::Application}),
+              (nlohmann::json{{"ui", {{"theme", true}}}}));
+    EXPECT_EQ(state.values_to_json("ui", {Persistence::Preset}), nlohmann::json::object());
+}
+
+TEST(StatePersistence, ValuesToJsonWithoutFilterWritesEverything) {
+    State state;
+    create_one_of_each_scope(state);
+    const auto all = state.values_to_json();
+    EXPECT_TRUE(all["ui"].contains("hover"));
+    EXPECT_TRUE(all["ui"].contains("theme"));
+    EXPECT_TRUE(all["ui"]["view"].contains("tab"));
+    EXPECT_TRUE(all["synth"].contains("cutoff"));
+}
+
+TEST(StatePersistence, FromJsonLeavesOtherScopesAlone) {
+    State state;
+    create_one_of_each_scope(state);
+    const nlohmann::json file = {{"synth", {{"cutoff", 0.25}}},
+                                 {"ui", {{"view", {{"tab", 2}}}, {"theme", false}}}};
+
+    const auto report =
+        state.from_json(file, nullptr, State::JsonMode::Strict, {Persistence::Preset});
+
+    EXPECT_FLOAT_EQ(state.get<float>("synth.cutoff"), 0.25f);
+    EXPECT_EQ(state.get<int>("ui.view.tab"), 0);
+    EXPECT_TRUE(state.get<bool>("ui.theme"));
+    EXPECT_EQ(report.m_applied, 1U);
+    EXPECT_TRUE(report.m_skipped.empty());
+    EXPECT_EQ(report.m_excluded, (std::vector<std::string>{"ui.theme", "ui.view.tab"}));
+}
+
+TEST(StatePersistence, ExcludedEntriesAreNoErrorInStrictMode) {
+    State state;
+    create_one_of_each_scope(state);
+    // Strict still throws for a key that is no parameter, but not for one left out.
+    EXPECT_NO_THROW(state.from_json(nlohmann::json{{"ui", {{"hover", true}}}},
+                                    nullptr,
+                                    State::JsonMode::Strict,
+                                    {Persistence::Preset}));
+    EXPECT_FALSE(state.get<bool>("ui.hover"));
+    EXPECT_THROW(state.from_json(nlohmann::json{{"ui", {{"missing", true}}}},
+                                 nullptr,
+                                 State::JsonMode::Strict,
+                                 {Persistence::Preset}),
+                 StateKeyNotFoundException);
+}
+
+TEST(StatePersistence, SessionRoundTrip) {
+    State state;
+    create_one_of_each_scope(state);
+    state.set("synth.cutoff", 0.75f);
+    state.set("ui.view.tab", 3);
+    state.set("ui.hover", true);
+    const PersistenceSet session{Persistence::Preset, Persistence::Session};
+    const std::string text = state.values_to_json("", session).dump();
+
+    State restored;
+    create_one_of_each_scope(restored);
+    restored.from_json(nlohmann::json::parse(text), nullptr, State::JsonMode::Strict, session);
+
+    EXPECT_FLOAT_EQ(restored.get<float>("synth.cutoff"), 0.75f);
+    EXPECT_EQ(restored.get<int>("ui.view.tab"), 3);
+    EXPECT_FALSE(restored.get<bool>("ui.hover"));
+}
+
+TEST(StatePersistence, DefinitionNamesItsScope) {
+    State state;
+    create_one_of_each_scope(state);
+    std::map<std::string, std::string> scopes;
+    for (const auto& entry : state.to_json()) {
+        scopes[entry["key"].get<std::string>()] =
+            entry["definition"]["persistence"].get<std::string>();
+    }
+    EXPECT_EQ(scopes["synth.cutoff"], "preset");
+    EXPECT_EQ(scopes["ui.view.tab"], "session");
+    EXPECT_EQ(scopes["ui.theme"], "application");
+    EXPECT_EQ(scopes["ui.hover"], "transient");
+}

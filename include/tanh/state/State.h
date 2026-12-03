@@ -291,6 +291,10 @@ public:
         /// entries that could not be applied, and a parameter that a listener removed
         /// while the call was writing. In the order of the JSON.
         std::vector<std::string> m_skipped;
+        /// Keys of the JSON left out because their parameter's Persistence is not in the
+        /// call's PersistenceSet (a preset file that carries session values, say). Not
+        /// logged: that is the filter working, not an error. In the order of the JSON.
+        std::vector<std::string> m_excluded;
     };
 
     /**
@@ -315,9 +319,14 @@ public:
      * written, its parameter keeps its value: JSON text has no NaN and no infinity, so that
      * is how such a value comes back.
      *
+     * Only parameters whose Persistence is in @p include are written; the others keep their
+     * value and are listed in JsonReadReport::m_excluded. Loading a preset with
+     * `{Persistence::Preset}` so leaves session values alone even when the file has some.
+     *
      * @param json_data What to apply; `null` applies nothing.
      * @param source Source listener for strategy-based notification filtering
      * @param mode What happens to an entry that cannot be applied.
+     * @param include The scopes to write; default: all.
      * @return How many parameters were written and which keys were not.
      *
      * @throws StateKeyNotFoundException (JsonMode::Strict) for a key that is no parameter
@@ -328,7 +337,8 @@ public:
      */
     JsonReadReport from_json(const nlohmann::json& json_data,
                              ParameterListener* source = nullptr,
-                             JsonMode mode = JsonMode::Strict);
+                             JsonMode mode = JsonMode::Strict,
+                             PersistenceSet include = PersistenceSet::all());
 
     /**
      * @brief The values as a nested object, one level per path segment.
@@ -342,13 +352,16 @@ public:
      *
      * @param group_prefix Group to write (e.g. "parameter.engine0"); empty: everything.
      *        Matches as in group_to_json().
+     * @param include The scopes to write (see Persistence); default: all. A preset is
+     *        `{Persistence::Preset}`, a session `{Persistence::Preset, Persistence::Session}`.
      *
      * @throws StateJsonException when a parameter lies below another one ("a" and "a.b"):
      *         the nested form cannot hold both. to_json() can.
      *
      * @warning NOT real-time safe - allocates and locks
      */
-    nlohmann::json values_to_json(std::string_view group_prefix = "") const;
+    nlohmann::json values_to_json(std::string_view group_prefix = "",
+                                  PersistenceSet include = PersistenceSet::all()) const;
 
     /**
      * @brief Describes every parameter: an array with one record per parameter.
