@@ -17,6 +17,7 @@ target_sources(${PROJECT_NAME} PRIVATE
 	test_Logger.cpp
 	test_Thread.cpp
 	test_WavReader.cpp
+	test_History.cpp
 )
 
 target_link_libraries(${PROJECT_NAME}
