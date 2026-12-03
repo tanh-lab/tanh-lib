@@ -2,6 +2,7 @@
 
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/core/Exports.h>
+#include <tanh/core/History.h>
 #include <tanh/core/threading/LockFreeQueue.h>
 #include <tanh/dsp/transport/TransportInfo.h>
 #include <tanh/modulation/MotionLane.h>
@@ -73,8 +74,9 @@ enum class StoppedTransport : uint8_t {
  * - bars(n, division): a looper over n / division bars that records until disarm() or stop().
  *   It starts as what plays; the finger overwrites where it is down and the loop plays on where
  *   it is up. Every release hands the loop over as it is now, so it plays smoothed and
- *   transformed between touches; the whole take is one undo step. With BarsTake::Replace every
- *   touch starts the loop over: what it draws, then its last position held for the rest.
+ *   transformed between touches; with a history the whole take is one undo step. With
+ *   BarsTake::Replace every touch starts the loop over: what it draws, then its last position
+ *   held for the rest.
  *
  * A take hands its loop over (detail::MotionLaneStore) and it plays from the next block;
  * service() publishes it as a MotionLane through RCU on the message thread. Until then, and
@@ -86,6 +88,11 @@ enum class StoppedTransport : uint8_t {
  * Its owner (a control: one recorder per slider or per XY dot, fed by its input) calls process()
  * on the audio thread and gives the UI and message thread access to the rest.
  *
+ * Undo: the recorder keeps no history of its own. Without one (the default) nothing can be
+ * undone, and a take that keeps nothing deletes the lane it replaced for good. set_history()
+ * attaches a shared History: a take, a load_lane() and a clear() are then one step each in it,
+ * next to parameter steps and other recorders' steps (see set_history()).
+ *
  * Threading:
  * - ctor, prepare, set_transform: message thread, audio stopped (prepare allocates).
  *   load_lane works before the first prepare (a host restores state before it prepares).
@@ -94,16 +101,17 @@ enum class StoppedTransport : uint8_t {
  * - set_stopped_transport, smoothing, loop_end, set_transform_settings, transform_settings,
  *   transform_version: any thread.
  * - process and the audio getters: audio thread.
- * - service, load_lane, clear, undo, redo, can_undo, can_redo, clear_history, set_smoothing,
- *   set_loop_end: one message thread (RCU publication, allocates).
+ * - service, load_lane, clear, set_history, set_smoothing, set_loop_end: one message thread,
+ *   the thread of the attached History (RCU publication, allocates).
  * - lane, played_lane, played_path, read_lane, lane_version: message or UI thread.
  */
-class TANH_API MotionRecorder {
+class TANH_API MotionRecorder : private History::Recorder {
 public:
     /// A recorder of @p num_channels channels, clamped to [1, k_motion_max_channels].
     explicit MotionRecorder(uint32_t num_channels = 1)
         : m_store(clamp_channels(num_channels)), m_num_channels(clamp_channels(num_channels)) {}
-    ~MotionRecorder() = default;
+    /// Detaches from the history (set_history(nullptr)).
+    ~MotionRecorder() override;
 
     MotionRecorder(const MotionRecorder&) = delete;
     MotionRecorder& operator=(const MotionRecorder&) = delete;
@@ -200,23 +208,35 @@ public:
 
     /// Replace the lane (preset load). Clamps the points, resamples down to the capacity and
     /// returns the new take id, or 0 if @p lane is malformed or has points and another number
-    /// of channels. Also before prepare().
+    /// of channels. Also before prepare(). With a history it is a step ("Load motion"); a load
+    /// that must not be undoable (a session restore) runs inside History::Suspend.
     uint32_t load_lane(MotionLane lane) {
         return m_store.load(std::move(lane), m_config.m_max_points);
     }
     /// Publish an empty lane: playback stops (gate 0, the values hold). A running take ends with
-    /// it, keeping nothing, and arming is cancelled. Returns the new id.
+    /// it, keeping nothing, and arming is cancelled. Returns the new id. With a history it is a
+    /// step ("Clear motion").
     uint32_t clear();
 
-    /// Republish the lane before the last publication (a take, a load, a clear) under a new
-    /// take id. Publishes handed-over takes first. False if there is none.
-    bool undo() { return m_store.undo(); }
-    /// Republish the lane the last undo() replaced. A new publication drops it.
-    bool redo() { return m_store.redo(); }
-    [[nodiscard]] bool can_undo() const { return m_store.can_undo(); }
-    [[nodiscard]] bool can_redo() const { return m_store.can_redo(); }
-    /// Forget the undo and redo lanes (preset load).
-    void clear_history() { m_store.clear_history(); }
+    /**
+     * @brief Put the lane changes into @p history; nullptr (the default): no undo.
+     *
+     * With a history, every publication that replaces the lane pushes one entry holding the
+     * lane it replaced: a take ("Motion take"; all revisions of one take are one step, unless
+     * the history undid, redid or was marked clean in between), load_lane() ("Load motion"),
+     * clear() ("Clear motion"), and a take that keeps nothing and so deletes the lane
+     * ("Motion take"). An empty lane replacing an empty lane pushes nothing; set_smoothing()
+     * and set_loop_end() never push. Undoing or redoing such an entry republishes the lane it
+     * holds under a new take id, which then plays. The recorder is registered as a
+     * History::Recorder: before the history opens a step, undoes, redoes or is marked clean,
+     * it calls service(), so handed-over takes become steps first.
+     *
+     * Detaches from the previous history first: removes the recorder and its entries from it.
+     * The history must outlive the recorder (or be detached first), and its thread must be this
+     * recorder's message thread. Message thread.
+     */
+    void set_history(History* history);
+    [[nodiscard]] History* history() const { return m_store.history(); }
 
     /**
      * @brief Playback smoothing, 0 to 1; the published lane stays raw.
@@ -264,8 +284,8 @@ public:
         m_store.read_lane(std::forward<F>(f));
     }
 
-    /// Bumped on every publication (take, load, clear, undo, redo, smoothing or loop end
-    /// change): redraw when it changes.
+    /// Bumped on every publication (take, load, clear, a history undo or redo, smoothing or
+    /// loop end change): redraw when it changes.
     [[nodiscard]] uint32_t lane_version() const { return m_store.version(); }
 
 private:
@@ -283,6 +303,8 @@ private:
                     const detail::MotionLaneSource& playing) TANH_NONBLOCKING_FUNCTION;
     void on_take(TakeEvent event) TANH_NONBLOCKING_FUNCTION;
     void submit_finished() TANH_NONBLOCKING_FUNCTION;
+    /// History::Recorder: publish handed-over takes before the history moves.
+    void flush() override { service(); }
 
     // Ordered by alignment and size (clang-analyzer padding check), not by thread.
     // Threads: m_commands, the atomics and m_store are shared; every other field belongs to

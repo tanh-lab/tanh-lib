@@ -1,6 +1,7 @@
 #include "tanh/modulation/detail/MotionLaneStore.h"
 
 #include <tanh/core/AbiNamespace.h>
+#include <tanh/core/History.h>
 #include <tanh/modulation/MotionLane.h>
 #include <tanh/modulation/MotionLaneProcessing.h>
 #include <tanh/modulation/detail/MotionTakeRecorder.h>
@@ -13,6 +14,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -21,9 +24,46 @@
 
 namespace thl::inline THL_ABI_NAMESPACE::modulation::detail {
 
+/// The lane a publication replaced. Undo and redo do the same: swap it with the published lane.
+class MotionLaneStore::HistoryEntry final : public History::Entry {
+public:
+    HistoryEntry(MotionLaneStore& store, MotionLane lane, const void* owner)
+        : m_store(&store), m_lane(std::move(lane)) {
+        m_owner = owner;
+    }
+
+    void undo() override { m_store->swap_published(m_lane); }
+    void redo() override { m_store->swap_published(m_lane); }
+
+    [[nodiscard]] size_t size_bytes() const override {
+        size_t bytes = sizeof(*this) + m_lane.m_gate.capacity() +
+                       (m_lane.m_channels.capacity() * sizeof(std::vector<float>));
+        for (const auto& channel : m_lane.m_channels) {
+            bytes += channel.capacity() * sizeof(float);
+        }
+        return bytes;
+    }
+
+private:
+    MotionLaneStore* m_store;
+    MotionLane m_lane;
+};
+
 MotionLaneStore::MotionLaneStore(size_t num_channels)
     : m_num_channels(std::clamp<size_t>(num_channels, 1, k_motion_max_channels)) {
     m_audio_reader = m_lanes.add_reader();
+}
+
+MotionLaneStore::~MotionLaneStore() {
+    if (m_history != nullptr) { m_history->remove_entries(m_history_owner); }
+}
+
+void MotionLaneStore::set_history(History* history, const void* owner) {
+    if (history == m_history && owner == m_history_owner) { return; }
+    if (m_history != nullptr) { m_history->remove_entries(m_history_owner); }
+    m_history = history;
+    m_history_owner = history != nullptr ? owner : nullptr;
+    m_history_serial = 0;  // the next revision is a first one
 }
 
 void MotionLaneStore::prepare(size_t max_points) {
@@ -171,9 +211,14 @@ bool MotionLaneStore::service() {
                 }
             }
             lane.m_gate.assign(s.m_gate.begin(), s.m_gate.begin() + end);
-            const bool first_revision = s.m_serial == 0 || s.m_serial != m_history_serial;
+            // One take, one step: only its first revision pushes, unless the history moved
+            // (undo, redo, mark_clean, clear) since that revision.
+            const uint64_t generation = m_history != nullptr ? m_history->generation() : 0;
+            const bool first_revision = s.m_serial == 0 || s.m_serial != m_history_serial ||
+                                        generation != m_history_generation;
             m_history_serial = s.m_serial;
-            publish(std::move(lane), first_revision);
+            m_history_generation = generation;
+            publish(std::move(lane), first_revision, k_take_step);
             published = true;
         }
         s.m_state.store(SlotState::Published, std::memory_order_release);
@@ -197,12 +242,35 @@ void MotionLaneStore::publish_played(MotionLane lane) {
     m_version.fetch_add(1, std::memory_order_acq_rel);
 }
 
-void MotionLaneStore::publish(MotionLane lane, bool record_history) {
-    if (record_history) { m_history.record(this->lane(), lane.empty()); }
+void MotionLaneStore::publish(MotionLane lane, bool record_history, std::string_view step_name) {
+    // The entry holds the lane this publication replaces; none without a history, while it
+    // drops pushes, or for an empty lane replacing an empty lane.
+    std::unique_ptr<HistoryEntry> entry;
+    if (record_history && m_history != nullptr && !m_history->is_suspended() &&
+        !m_history->is_applying()) {
+        MotionLane previous = this->lane();
+        if (!previous.empty() || !lane.empty()) {
+            entry = std::make_unique<HistoryEntry>(*this, std::move(previous), m_history_owner);
+        }
+    }
     publish_played(std::move(lane));
+    if (entry) { m_history->push(std::move(entry), step_name); }
+}
+
+void MotionLaneStore::swap_published(MotionLane& kept) {
+    // service() ran before the apply (the recorder's flush). A take still running goes on.
+    MotionLane current = lane();
+    kept.m_take_id = m_next_id.fetch_add(1, std::memory_order_relaxed);
+    m_history_serial = 0;
+    publish_played(std::move(kept));
+    kept = std::move(current);
 }
 
 uint32_t MotionLaneStore::load(MotionLane lane, size_t max_points) {
+    return replace(std::move(lane), max_points, k_load_step);
+}
+
+uint32_t MotionLaneStore::replace(MotionLane lane, size_t max_points, std::string_view step_name) {
     const size_t n = lane.num_points();
     if (n > 0 && (lane.num_channels() != m_num_channels || lane.m_seam >= n)) { return 0; }
     for (const auto& channel : lane.m_channels) {
@@ -230,32 +298,12 @@ uint32_t MotionLaneStore::load(MotionLane lane, size_t max_points) {
     lane.m_take_id = m_next_id.fetch_add(1, std::memory_order_relaxed);
     const uint32_t id = lane.m_take_id;
     m_history_serial = 0;
-    publish(std::move(lane), true);
+    publish(std::move(lane), true, step_name);
     return id;
 }
 
-uint32_t MotionLaneStore::clear() {
-    return load(MotionLane{}, 0);
-}
-
-bool MotionLaneStore::undo() {
-    service();
-    auto restored = m_history.undo(lane());
-    if (!restored) { return false; }
-    restored->m_take_id = m_next_id.fetch_add(1, std::memory_order_relaxed);
-    m_history_serial = 0;
-    publish(std::move(*restored), false);
-    return true;
-}
-
-bool MotionLaneStore::redo() {
-    service();
-    auto restored = m_history.redo(lane());
-    if (!restored) { return false; }
-    restored->m_take_id = m_next_id.fetch_add(1, std::memory_order_relaxed);
-    m_history_serial = 0;
-    publish(std::move(*restored), false);
-    return true;
+uint32_t MotionLaneStore::clear(std::string_view step_name) {
+    return replace(MotionLane{}, 0, step_name);
 }
 
 void MotionLaneStore::set_smoothing(float amount) {

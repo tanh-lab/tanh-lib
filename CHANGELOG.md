@@ -60,9 +60,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   is stretched onto the nearest of 1, 2, 4, 8 or 16 bars; `BarsN` is a looper over N
   bars from the loop line that records until `disarm()`, starts as what plays,
   overwrites only where the finger is down and hands the loop over at every release,
-  so it plays smoothed and transformed between touches (one undo step per take). The
+  so it plays smoothed and transformed between touches. The recorder keeps no undo of
+  its own: `set_history(History*)` (message thread, the history's thread) makes a take,
+  `load_lane()` and `clear()` one step each of a shared `thl::History`, next to parameter
+  steps and other recorders' steps; the revisions of one take are one step, undo and redo
+  republish the kept lane under a new take id, and a load inside `History::Suspend` leaves
+  no step. Without a history nothing can be undone, and a take that keeps nothing deletes
+  the lane it replaced for good. The
   recorder is a facade over tested parts: `detail::MotionTakeRecorder`,
-  `detail::MotionLaneStore` (hand-over slots, RCU publication, undo),
+  `detail::MotionLaneStore` (hand-over slots, RCU publication, history entries),
   `detail::MotionLanePlayer` (phase, playback length, reverse, jumps, render ramp) and
   `detail::MotionCompositor` (touch over playback over hold). The transport flags are
   the only jump detector; a jump never aborts a running take. UI commands are

@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <tanh/core/History.h>
 #include <tanh/modulation/MotionLane.h>
 #include <tanh/modulation/MotionRecorder.h>
 #include <tanh/modulation/MotionTransform.h>
@@ -87,7 +88,9 @@ TEST(MotionRecorderOverwrite, MidLoopStartRecordsOverTheLoopLine) {
 // A new take starts from nothing: the lane that played stops when it starts, and what the finger
 // did not touch is lifted, not the old loop.
 TEST(MotionRecorderOverwrite, NewTakeStartsEmpty) {
+    thl::History history;
     Rig r(256, 120.0);
+    r.m_rec.set_history(&history);
     start(r);
     const uint32_t old = r.m_rec.load_lane(motion_test::beats_lane(8.0, 100));
     r.step();
@@ -112,13 +115,16 @@ TEST(MotionRecorderOverwrite, NewTakeStartsEmpty) {
     EXPECT_EQ(lane.m_channels[0][500], 0.9f);  // a glide from the release to the start: one point
 
     // One take, one undo step: the old lane comes back.
-    ASSERT_TRUE(r.m_rec.undo());
+    ASSERT_TRUE(history.undo());
     EXPECT_EQ(r.m_rec.lane().m_channels[0], motion_test::beats_lane(8.0, 100).m_channels[0]);
 }
 
-// A take that keeps nothing still deleted the lane it replaced; undo brings it back.
+// A take that keeps nothing still deleted the lane it replaced; with a history, undo brings
+// it back.
 TEST(MotionRecorderOverwrite, UntouchedTakeDeletesTheLane) {
+    thl::History history;
     Rig r(256, 120.0);
+    r.m_rec.set_history(&history);
     start(r);
     r.m_rec.load_lane(motion_test::beats_lane(4.0, 100));
     r.step();
@@ -130,8 +136,9 @@ TEST(MotionRecorderOverwrite, UntouchedTakeDeletesTheLane) {
     r.step();
     EXPECT_TRUE(r.m_rec.service());
     EXPECT_TRUE(r.m_rec.lane().empty());
-    ASSERT_TRUE(r.m_rec.undo());
-    EXPECT_FALSE(r.m_rec.lane().empty());
+    EXPECT_EQ(history.undo_name(), "Motion take");
+    ASSERT_TRUE(history.undo());
+    EXPECT_EQ(r.m_rec.lane().m_channels[0], motion_test::beats_lane(4.0, 100).m_channels[0]);
 }
 
 namespace {
