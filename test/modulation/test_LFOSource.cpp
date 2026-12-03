@@ -244,30 +244,63 @@ TEST(LFOSource, FadeInCompletes) {
     EXPECT_FLOAT_EQ(lfo.current_fade_in(), 1.0f);
 }
 
-TEST(LFOSource, SmoothSlewsTowardTarget) {
-    TestLFOSource lfo_fast;
-    lfo_fast.m_frequency = 200.0f;
-    lfo_fast.m_waveform = LFOWaveform::Square;
-    lfo_fast.m_smooth = 0.0f;
-    lfo_fast.prepare(k_sample_rate, k_block_size, /*voice_count=*/1);
-    lfo_fast.process(k_block_size);
-
-    TestLFOSource lfo_smooth;
-    lfo_smooth.m_frequency = 200.0f;
-    lfo_smooth.m_waveform = LFOWaveform::Square;
-    lfo_smooth.m_smooth = 0.5f;  // ~0.5 s tau, much longer than the block.
-    lfo_smooth.prepare(k_sample_rate, k_block_size, /*voice_count=*/1);
-    lfo_smooth.process(k_block_size);
-
-    // Smoothed signal has smaller peak deviation than unsmoothed (which sits
-    // at ±1.0 for square).
-    float smooth_peak = 0.0f;
-    float fast_peak = 0.0f;
-    for (size_t i = 0; i < k_block_size; ++i) {
-        smooth_peak = std::max(smooth_peak, std::abs(lfo_smooth.get_output_buffer()[i]));
-        fast_peak = std::max(fast_peak, std::abs(lfo_fast.get_output_buffer()[i]));
+namespace {
+/// One second of output (one cycle at 1 Hz).
+std::vector<float> run_one_second(TestLFOSource& lfo) {
+    std::vector<float> out;
+    while (out.size() < static_cast<size_t>(k_sample_rate)) {
+        lfo.process(k_block_size);
+        const auto& b = lfo.get_output_buffer();
+        out.insert(out.end(), b.begin(), b.begin() + k_block_size);
     }
-    EXPECT_LT(smooth_peak, fast_peak);
+    return out;
+}
+}  // namespace
+
+TEST(LFOSource, SmoothRoundsSquareEdgesAndKeepsItsPeaksAndTiming) {
+    TestLFOSource lfo;
+    lfo.m_frequency = 1.0f;
+    lfo.m_waveform = LFOWaveform::Square;
+    lfo.m_smooth = 0.5f;  // a quarter-cycle window
+    lfo.prepare(k_sample_rate, k_block_size, /*voice_count=*/1);
+    const auto out = run_one_second(lfo);
+    const auto n = out.size();
+    // Full swing away from the edges, centred on the edge (no delay), and the
+    // edge itself is a ramp, not a jump.
+    EXPECT_NEAR(out[n / 4], 1.0f, 1e-3f);
+    EXPECT_NEAR(out[3 * n / 4], -1.0f, 1e-3f);
+    EXPECT_NEAR(out[n / 2], 0.0f, 0.1f);
+    float biggest_step = 0.0f;
+    for (size_t i = 1; i < n; ++i) {
+        biggest_step = std::max(biggest_step, std::abs(out[i] - out[i - 1]));
+    }
+    EXPECT_LT(biggest_step, 0.2f);
+}
+
+TEST(LFOSource, SmoothKeepsASineAtFullSwingWithoutDelay) {
+    TestLFOSource lfo;
+    lfo.m_frequency = 1.0f;
+    lfo.m_waveform = LFOWaveform::Sine;
+    lfo.m_smooth = 1.0f;  // the widest window
+    lfo.prepare(k_sample_rate, k_block_size, /*voice_count=*/1);
+    const auto out = run_one_second(lfo);
+    const auto n = out.size();
+    EXPECT_NEAR(out[n / 4], 1.0f, 0.02f);
+    EXPECT_NEAR(out[3 * n / 4], -1.0f, 0.02f);
+    EXPECT_NEAR(out[n / 2], 0.0f, 0.02f);
+}
+
+TEST(LFOSource, StepsGlideSlewsTowardEachStep) {
+    TestLFOSource lfo;
+    lfo.m_frequency = 1.0f;
+    lfo.m_waveform = LFOWaveform::Steps;
+    lfo.m_table = {-1.0f, 1.0f};
+    lfo.m_smooth = 0.5f;  // ~0.5 s glide
+    lfo.prepare(k_sample_rate, k_block_size, /*voice_count=*/1);
+    const auto out = run_one_second(lfo);
+    // Half a second into the first step it is still gliding up from 0.
+    EXPECT_LT(out[out.size() / 2 - 1], 0.0f);
+    EXPECT_GT(out[out.size() / 2 - 1], -1.0f);
 }
 
 TEST(LFOSource, CurrentPhaseAdvances) {

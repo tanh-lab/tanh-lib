@@ -428,6 +428,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- `LFOSourceImpl` Smooth (parameter 8) now rounds the shape instead of slewing it: a centred
+  Hann average over up to half a cycle (Smooth 1 = 0.5 cycles), so it looks the same at every
+  rate and never delays the LFO, and Sine, Triangle, Saw, Saw Down and Square are scaled back
+  to their full swing. S&H and Noise smooth across their latch using the cycle before and after.
+  `Steps` keeps the one-pole glide (up to ~1 s). Tests:
+  `LFOSource.{SmoothRoundsSquareEdgesAndKeepsItsPeaksAndTiming,SmoothKeepsASineAtFullSwingWithoutDelay,StepsGlideSlewsTowardEachStep}`.
+
 - `ThreadPriority::RealTime` on Apple platforms: the time-constraint policy above instead of
   `QOS_CLASS_USER_INTERACTIVE` alone. A RealTime thread must block regularly: the kernel
   demotes one that runs about a second without blocking (see `RealtimeConstraint`).

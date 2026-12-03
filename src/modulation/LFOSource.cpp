@@ -20,9 +20,18 @@ void LFOSourceImpl::prepare(double sample_rate, size_t samples_per_block, uint32
     // owner explicitly resets fade-in (e.g. on activation transition).
     m_fade_in_value = 1.0f;
     m_held_initialized = false;
+    m_noise_prev = next_random();
     m_noise_from = next_random();
     m_noise_to = next_random();
+    m_noise_next = next_random();
     m_smoothed_value = 0.0f;
+    m_gain_window = -1.0f;
+    // Hann weights at the tap centres (none is zero, so every tap counts).
+    for (size_t j = 0; j < k_smooth_taps; ++j) {
+        const float t = (static_cast<float>(j) + 0.5f) / static_cast<float>(k_smooth_taps);
+        const float s = std::sin(std::numbers::pi_v<float> * t);
+        m_smooth_weights[j] = s * s;
+    }
     m_cycle_valid = false;
 
     m_phase_atomic.store(m_phase, std::memory_order_relaxed);
@@ -33,11 +42,100 @@ void LFOSourceImpl::reset_fade_in() {
     m_fade_in_value = 0.0f;
 }
 
-void LFOSourceImpl::start_new_cycle() {
+void LFOSourceImpl::ensure_held() {
+    if (m_held_initialized) { return; }
     m_held_value = next_random();
+    m_held_prev = m_held_value;
+    m_held_next = next_random();
     m_held_initialized = true;
+}
+
+void LFOSourceImpl::start_new_cycle() {
+    ensure_held();
+    m_held_prev = m_held_value;
+    m_held_value = m_held_next;
+    m_held_next = next_random();
+    m_noise_prev = m_noise_from;
     m_noise_from = m_noise_to;
-    m_noise_to = next_random();
+    m_noise_to = m_noise_next;
+    m_noise_next = next_random();
+}
+
+namespace {
+constexpr float k_max_smooth_window = 0.5f;  // cycles
+
+float wrap01(float x) {
+    return x - std::floor(x);
+}
+
+float ease(float from, float to, float t) {
+    return from + (to - from) * (0.5f - 0.5f * std::cos(t * std::numbers::pi_v<float>));
+}
+}  // namespace
+
+float LFOSourceImpl::shape_at(float rel,
+                              LFOWaveform waveform,
+                              float phase_offset,
+                              float pulse_width) const {
+    const float k = std::floor(rel);
+    const float local = rel - k;
+    switch (waveform) {
+        case LFOWaveform::SampleAndHold:
+            if (k < 0.0f) { return m_held_prev; }
+            return k > 0.0f ? m_held_next : m_held_value;
+        case LFOWaveform::Noise:
+            if (k < 0.0f) { return ease(m_noise_prev, m_noise_from, local); }
+            if (k > 0.0f) { return ease(m_noise_to, m_noise_next, local); }
+            return ease(m_noise_from, m_noise_to, local);
+        case LFOWaveform::Steps:
+        case LFOWaveform::Table:
+            return sample_table(wrap01(local + phase_offset), waveform == LFOWaveform::Table);
+        default: return generate_sample_basic(wrap01(local + phase_offset), waveform, pulse_width);
+    }
+}
+
+float LFOSourceImpl::windowed_at(float rel,
+                                 float window,
+                                 LFOWaveform waveform,
+                                 float phase_offset,
+                                 float pulse_width) const {
+    float sum = 0.0f;
+    float weights = 0.0f;
+    for (size_t j = 0; j < k_smooth_taps; ++j) {
+        const float t = (static_cast<float>(j) + 0.5f) / static_cast<float>(k_smooth_taps);
+        const float w = m_smooth_weights[j];
+        sum += w * shape_at(rel + (t - 0.5f) * window, waveform, phase_offset, pulse_width);
+        weights += w;
+    }
+    return weights > 0.0f ? sum / weights : shape_at(rel, waveform, phase_offset, pulse_width);
+}
+
+float LFOSourceImpl::smooth_gain(LFOWaveform waveform, float window, float pulse_width) {
+    if (waveform == m_gain_waveform && window == m_gain_window &&
+        pulse_width == m_gain_pulse_width) {
+        return m_gain;
+    }
+    // Where the raw shape peaks (Saw: just before its drop, SawDown just after
+    // its jump; the window's centre sits half a window inside).
+    float peak = -1.0f;
+    switch (waveform) {
+        case LFOWaveform::Sine:
+        case LFOWaveform::Triangle: peak = 0.25f; break;
+        case LFOWaveform::Saw: peak = 1.0f - 0.5f * window; break;
+        case LFOWaveform::SawDown: peak = 0.5f * window; break;
+        case LFOWaveform::Square: peak = 0.5f * std::clamp(pulse_width, 0.0f, 1.0f); break;
+        default: break;  // random / table shapes have no fixed peak
+    }
+    float gain = 1.0f;
+    if (peak >= 0.0f) {
+        const float level = std::abs(windowed_at(peak, window, waveform, 0.0f, pulse_width));
+        gain = level > 1e-3f ? 1.0f / level : 1.0f;
+    }
+    m_gain_waveform = waveform;
+    m_gain_window = window;
+    m_gain_pulse_width = pulse_width;
+    m_gain = gain;
+    return gain;
 }
 
 float LFOSourceImpl::next_random() {
@@ -94,9 +192,7 @@ void LFOSourceImpl::set_phase(double phase) noexcept {
     }
     // A new cycle that process() did not wrap into (the snap crossed the wrap, or the
     // timeline jumped) latches the S&H value.
-    if (m_cycle_valid && target_cycle != m_cycle) {
-        start_new_cycle();
-    }
+    if (m_cycle_valid && target_cycle != m_cycle) { start_new_cycle(); }
     m_cycle = target_cycle;
     m_cycle_valid = true;
     m_phase = static_cast<float>(wrapped);
@@ -148,37 +244,33 @@ void LFOSourceImpl::process(size_t num_samples, size_t offset) {
             float eff_phase = m_phase + phase_offset;
             eff_phase -= std::floor(eff_phase);
 
-            // Generate the raw waveform sample. S&H latches a fresh random
-            // value whenever the (unoffset) phase crosses zero; the held
-            // value persists between crossings.
-            float raw = 0.0f;
-            if (waveform == LFOWaveform::SampleAndHold) {
-                if (!m_held_initialized) {
-                    m_held_value = next_random();
-                    m_held_initialized = true;
-                }
-                raw = m_held_value;
-            } else if (waveform == LFOWaveform::Noise) {
-                // Cosine ease across the cycle: smooth, no corner at a wrap.
-                const float t = 0.5f - 0.5f * std::cos(m_phase * std::numbers::pi_v<float>);
-                raw = m_noise_from + (m_noise_to - m_noise_from) * t;
-            } else if (waveform == LFOWaveform::Steps || waveform == LFOWaveform::Table) {
-                raw = sample_table(eff_phase, waveform == LFOWaveform::Table);
-            } else {
-                raw = generate_sample_basic(eff_phase, waveform, pulse_width);
-            }
-
-            // Smoothing slew: one-pole low-pass with tau in [0, ~1s].
-            // Stepped at the decimation rate (this branch only runs every
-            // `decimation` samples), so the alpha uses `decimation` in the
-            // exponent to keep the time constant invariant w.r.t. decimation.
-            const float tau_samples = std::max(1.0f, smooth * static_cast<float>(m_sample_rate));
             const auto step_samples = static_cast<float>(decimation == 0 ? 1 : decimation);
-            const float alpha = 1.0f - std::exp(-step_samples / tau_samples);
-            if (smooth <= 0.0f) {
-                m_smoothed_value = raw;
+            if (waveform == LFOWaveform::SampleAndHold) { ensure_held(); }
+
+            if (waveform == LFOWaveform::Steps) {
+                // Steps glide: a one-pole slew toward each step (tau up to
+                // ~1 s), stepped at the decimation rate.
+                const float raw = sample_table(eff_phase, false);
+                const float tau_samples =
+                    std::max(1.0f, smooth * static_cast<float>(m_sample_rate));
+                const float alpha = 1.0f - std::exp(-step_samples / tau_samples);
+                m_smoothed_value =
+                    smooth <= 0.0f ? raw : m_smoothed_value + alpha * (raw - m_smoothed_value);
             } else {
-                m_smoothed_value += alpha * (raw - m_smoothed_value);
+                // Smooth rounds the shape: a centred average over up to half a
+                // cycle, so the LFO keeps its timing whatever the rate, and a
+                // periodic shape is scaled back to its full swing. S&H and
+                // Noise follow the unoffset phase, like their latch.
+                const float window = std::clamp(smooth, 0.0f, 1.0f) * k_max_smooth_window;
+                const bool random =
+                    waveform == LFOWaveform::SampleAndHold || waveform == LFOWaveform::Noise;
+                if (window <= 0.0f) {
+                    m_smoothed_value = shape_at(m_phase, waveform, phase_offset, pulse_width);
+                } else {
+                    m_smoothed_value =
+                        windowed_at(m_phase, window, waveform, phase_offset, pulse_width) *
+                        (random ? 1.0f : smooth_gain(waveform, window, pulse_width));
+                }
             }
 
             // Bias + polarity mapping.

@@ -4,6 +4,7 @@
 #include <tanh/core/Exports.h>
 #include <tanh/modulation/ModulationSource.h>
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -55,7 +56,8 @@ protected:
         PulseWidth = 5,   // float 0..1, square duty cycle (0.5 = symmetric)
         Depth = 6,        // float 0..1, scales output amplitude
         Polarity = 7,     // int LFOPolarity (0 bipolar, 1 unipolar)
-        Smooth = 8,       // float 0..1, slew time (0 = instant, 1 = ~1s tau)
+        Smooth = 8,       // float 0..1: rounds the shape over up to half a cycle
+                          // (centred, peaks kept); Steps: glide time (1 = ~1s tau)
         FadeIn = 9,       // float seconds, time for fade-in ramp 0 -> 1
         NumParameters = 10
     };
@@ -102,6 +104,26 @@ private:
     // A new cycle began: S&H latches, Noise moves on to a fresh target.
     void start_new_cycle();
 
+    // Latches the first S&H values (this cycle's, the one before and the next).
+    void ensure_held();
+
+    // The raw shape at `rel` cycles from this cycle's start (unoffset phase;
+    // -1 < rel < 2): S&H and Noise read the neighbouring cycles' values, the
+    // periodic shapes wrap.
+    float shape_at(float rel, LFOWaveform waveform, float phase_offset, float pulse_width) const;
+
+    // The shape around `rel`, averaged over `window` cycles with a Hann
+    // window: centred, so smoothing rounds corners without delaying the LFO.
+    float windowed_at(float rel,
+                      float window,
+                      LFOWaveform waveform,
+                      float phase_offset,
+                      float pulse_width) const;
+
+    // Smoothing scales a periodic shape's peak back to 1 by this factor;
+    // cached for the last (waveform, window, pulse width).
+    float smooth_gain(LFOWaveform waveform, float window, float pulse_width);
+
     double m_sample_rate = 48000.0;
     float m_phase = 0.0f;
     float m_phase_increment = 0.0f;
@@ -110,17 +132,30 @@ private:
     bool m_cycle_valid = false;
     uint32_t m_samples_until_update = 0;
 
-    // S&H state — latched on phase wrap.
+    // S&H state — latched on phase wrap. The previous and next cycles'
+    // values are kept for smoothing across the latch.
+    float m_held_prev = 0.0f;
     float m_held_value = 0.0f;
+    float m_held_next = 0.0f;
     bool m_held_initialized = false;
 
     // Noise state: the cycle eases from m_noise_from to m_noise_to; on wrap
-    // the target becomes the start and a fresh target is drawn.
+    // the target becomes the start and a fresh target is drawn. The knots
+    // before and after are kept for smoothing across the wrap.
+    float m_noise_prev = 0.0f;
     float m_noise_from = 0.0f;
     float m_noise_to = 0.0f;
+    float m_noise_next = 0.0f;
 
-    // Smoothing (one-pole slew) state.
+    // Smoothing: the last output value (Steps glide slews it), the Hann
+    // weights (filled in prepare) and the cached peak gain.
+    static constexpr size_t k_smooth_taps = 33;
+    std::array<float, k_smooth_taps> m_smooth_weights{};
     float m_smoothed_value = 0.0f;
+    LFOWaveform m_gain_waveform = LFOWaveform::Sine;
+    float m_gain_window = -1.0f;
+    float m_gain_pulse_width = -1.0f;
+    float m_gain = 1.0f;
 
     // Fade-in envelope state.
     float m_fade_in_value = 1.0f;
