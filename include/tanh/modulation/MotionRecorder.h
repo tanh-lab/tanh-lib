@@ -236,6 +236,7 @@ public:
      * recorder's message thread. Message thread.
      */
     void set_history(History* history);
+    /// The history of set_history(); nullptr: none.
     [[nodiscard]] History* history() const { return m_store.history(); }
 
     /**

@@ -35,7 +35,8 @@ history.push("Load sample", [&] { slot.load(old_file); }, [&] { slot.load(new_fi
 
 - **A push outside a step** is a step of its own. It is first offered to `merge()` of the
   previous step's entry, when that step was itself a lone push and nothing (an undo, a redo,
-  `mark_clean()`, `clear()`, a step) came in between.
+  `mark_clean()`, `clear()`, a step) came in between. A merge that leaves the entry without
+  a change (`Entry::is_empty()`) removes the step.
 - **`begin_step()` / `end_step()`**, or `History::Scope`, collect every push in between into
   one step. They nest; only the outermost pair makes the step, and an empty step is
   discarded.
@@ -43,8 +44,9 @@ history.push("Load sample", [&] { slot.load(old_file); }, [&] { slot.load(new_fi
   history applies an undo or redo are dropped as well.
 - **Recorders** (`History::Recorder`) hold changes back until a step closes. The history
   calls their `flush()` before a step opens, before the outermost step closes, before an undo
-  or redo and in `mark_clean()`. `StateHistory` is one, a `MotionRecorder` with a history
-  another (its flush publishes the takes handed over so far).
+  or redo and in `mark_clean()`, but not while a `Suspend` is alive: they then keep what they
+  hold. `StateHistory` is one, a `MotionRecorder` with a history another (its flush publishes
+  the takes handed over so far).
 - **Listeners** (`History::Listener`) are told once at the end of every operation that
   changed the steps, the position or the clean state: the place to update the undo button.
 
@@ -71,8 +73,9 @@ after, in the parameter's own type. It holds keys, not records.
 - **A lone write** (`state.set()` outside a gesture and a step) is a step of its own, named
   after the parameter (its definition's name, or the key when that is empty). The next lone
   write of the same key within 500 ms of the previous one merges into it, so typing in a
-  number box or turning an encoder makes one step. `set_merge_window()` changes the window;
-  0 turns merging off.
+  number box or turning an encoder makes one step, and no step when it ends on the value it
+  started from (a switch toggled on and off). `set_merge_window()` changes the window; 0 turns
+  merging off.
 - **A gesture** (`state.set_gesture(key, true)` ... `false`) is one step. While a gesture of
   any recorded parameter is open, every recorded change is held back, each key with its first
   before and its last after, and pushed as one entry when the last gesture ends. An XY pad
@@ -160,9 +163,10 @@ tell a load from a burst of writes without changing State, so wrap it.
 history.clear();
 ```
 
-**After `State::clear()`** and the re-creation of the parameters: `history.clear()` and
-`state_history.reset()`, which reads every value again. `State::clear()` notifies nobody, so
-without `reset()` the kept values are those of the old parameters.
+**After `State::clear()` or a `StateGroup::clear()`** and the re-creation of the parameters:
+`history.clear()` and `state_history.reset()`, which reads every value again. `clear()` notifies
+nobody, so without `reset()` the kept values are those of the old parameters, and a re-created
+parameter of the same type would be recorded as a change from the old value.
 
 **A silent `ParameterHandle::store()`** that is never followed by a notification leaves the
 value `StateHistory` keeps behind: the next lone write of that parameter undoes to the older

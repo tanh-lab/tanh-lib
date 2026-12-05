@@ -127,6 +127,24 @@ TEST(StateHistory, SameKeyMergesInsideTheSlidingWindow) {
     EXPECT_EQ(4.0, state.get<double>("x"));
 }
 
+TEST(StateHistory, MergedWritesBackOnTheStartValueLeaveNoStep) {
+    State state;
+    History history;
+    state.create("on", false);
+    StateHistory recorder(state, history);
+    FakeClock clock;
+    recorder.set_clock(clock.fn());
+
+    state.set("on", true);
+    EXPECT_EQ(1u, history.num_steps());
+    EXPECT_FALSE(history.is_clean());
+    clock.m_now += 100ms;
+    state.set("on", false);
+    EXPECT_EQ(0u, history.num_steps());
+    EXPECT_FALSE(history.can_undo());
+    EXPECT_TRUE(history.is_clean());
+}
+
 TEST(StateHistory, MergeWindowZeroNeverMerges) {
     State state;
     History history;

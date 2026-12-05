@@ -59,10 +59,13 @@ MotionLaneStore::~MotionLaneStore() {
 }
 
 void MotionLaneStore::set_history(History* history, const void* owner) {
+    // Entries need an owner to be removed again: without one the store is it.
+    if (owner == nullptr) { owner = this; }
+    if (history == nullptr) { owner = nullptr; }
     if (history == m_history && owner == m_history_owner) { return; }
     if (m_history != nullptr) { m_history->remove_entries(m_history_owner); }
     m_history = history;
-    m_history_owner = history != nullptr ? owner : nullptr;
+    m_history_owner = owner;
     m_history_serial = 0;  // the next revision is a first one
 }
 

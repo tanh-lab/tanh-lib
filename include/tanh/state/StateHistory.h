@@ -71,8 +71,8 @@ class Parameter;
  * callbacks from another thread are ignored. Do not destroy the object while another thread
  * writes the State.
  *
- * After State::clear() and the re-creation of the parameters, call History::clear() and
- * reset().
+ * After State::clear() or a StateGroup::clear() and the re-creation of the parameters, call
+ * History::clear() and reset().
  */
 // Both bases are interfaces with a default implementation; this is the shape both callers need.
 // NOLINTNEXTLINE(misc-multiple-inheritance)

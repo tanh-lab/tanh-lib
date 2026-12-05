@@ -543,8 +543,29 @@ TEST(History, RemoveEntriesNextToTheMark) {
     {
         History h;
         h.push(entry(log, "a", 1, &owner), "a");
-        h.mark_clean();  // the step below the mark
+        h.mark_clean();  // the step below the mark: applied there and applied now
         h.push(entry(log, "b"), "b");
+        h.remove_entries(&owner);
+        EXPECT_FALSE(h.is_clean());
+        h.undo();
+        EXPECT_TRUE(h.is_clean());  // the mark moved to the bottom
+    }
+    {
+        History h;
+        h.push(entry(log, "a", 1, &owner), "a");
+        h.mark_clean();
+        h.undo();  // a is undone for good, the marked state had it applied
+        h.remove_entries(&owner);
+        h.push(entry(log, "b"), "b");
+        h.undo();
+        EXPECT_FALSE(h.is_clean());
+    }
+    {
+        History h;
+        h.push(entry(log, "a"), "a");
+        h.mark_clean();
+        h.push(entry(log, "b"), "b");
+        h.push(entry(log, "x", 1, &owner), "x");  // not next to the mark, applied for good
         h.remove_entries(&owner);
         h.undo();
         EXPECT_FALSE(h.is_clean());
@@ -559,6 +580,136 @@ TEST(History, RemoveEntriesNextToTheMark) {
         EXPECT_TRUE(h.is_clean());
         EXPECT_EQ(h.num_steps(), 2U);
     }
+}
+
+TEST(History, RemoveEntriesOfAnOwnerWithoutEntriesChangesNothing) {
+    History h;
+    Log log;
+    int owner = 0;
+    int stranger = 0;
+    CountingListener listener(h);
+    h.push(entry(log, "a", 1, &owner), "a");
+    h.push("b", [&] { log.emplace_back("undo b"); }, [&] { log.emplace_back("redo b"); });
+    const int calls = listener.m_calls;
+
+    h.remove_entries(&stranger);
+    h.remove_entries(nullptr);  // the function entry has no owner and stays
+    EXPECT_EQ(listener.m_calls, calls);
+    EXPECT_EQ(h.num_steps(), 2U);
+    EXPECT_GT(h.num_bytes(), 0U);
+    EXPECT_EQ(h.undo_name(), "b");
+    while (h.undo()) {}
+    EXPECT_EQ(log, (Log{"undo b", "undo a"}));
+}
+
+TEST(History, SetLimitsDuringAnApplyTrimsAfterIt) {
+    History h;
+    Log log;
+    h.push(entry(log, "a"), "a");
+    h.push(entry(log, "b"), "b");
+    {
+        History::Scope scope(h, "step");
+        h.push(entry(log, "c"));
+        h.push("limits", [] {}, [&] { h.set_limits(1, 1000); });
+        h.push(entry(log, "d"));
+    }
+    ASSERT_TRUE(h.undo());
+    ASSERT_TRUE(h.redo());
+    EXPECT_EQ(log, (Log{"undo d", "undo c", "redo c", "redo d"}));  // the whole step ran
+    EXPECT_EQ(h.num_steps(), 1U);
+    EXPECT_EQ(h.undo_name(), "step");
+}
+
+TEST(History, MergeThatLeavesTheEntryEmptyRemovesTheStep) {
+    class Toggle final : public History::Entry {
+    public:
+        Toggle(int before, int after) : m_before(before), m_after(after) {}
+        void undo() override {}
+        void redo() override {}
+        [[nodiscard]] std::size_t size_bytes() const override { return 8; }
+        bool merge(Entry& next) override {
+            m_after = dynamic_cast<Toggle&>(next).m_after;
+            return true;
+        }
+        [[nodiscard]] bool is_empty() const override { return m_before == m_after; }
+        int m_before;
+        int m_after;
+    };
+
+    History h;
+    Log log;
+    h.push(entry(log, "a"), "a");
+    h.mark_clean();
+    h.push(std::make_unique<Toggle>(0, 1), "toggle");
+    EXPECT_FALSE(h.is_clean());
+    h.push(std::make_unique<Toggle>(1, 2), "toggle");
+    EXPECT_EQ(h.num_steps(), 2U);
+    h.push(std::make_unique<Toggle>(2, 0), "toggle");  // back on its start
+    EXPECT_EQ(h.num_steps(), 1U);
+    EXPECT_EQ(h.num_bytes(), 1U);
+    EXPECT_EQ(h.undo_name(), "a");
+    EXPECT_TRUE(h.is_clean());
+    h.push(std::make_unique<Toggle>(0, 1), "toggle");  // a new step, nothing to merge into
+    EXPECT_EQ(h.num_steps(), 2U);
+}
+
+TEST(History, NoFlushWhileSuspended) {
+    History h;
+    Log log;
+    PendingRecorder recorder(h, log);
+    recorder.m_pending = {"gesture"};
+    {
+        History::Suspend suspend(h);
+        h.begin_step("step");
+        h.end_step();
+        h.mark_clean();
+        EXPECT_FALSE(h.undo());
+    }
+    EXPECT_TRUE(log.empty());  // never flushed: the push would have been dropped
+    ASSERT_EQ(recorder.m_pending.size(), 1U);
+
+    h.begin_step("step");
+    h.end_step();
+    EXPECT_EQ(h.num_steps(), 1U);
+    EXPECT_EQ(h.undo_name(), "gesture");
+}
+
+TEST(History, RefusedUndoInAnOpenStepDoesNotFlush) {
+    History h;
+    Log log;
+    PendingRecorder recorder(h, log);
+    h.push(entry(log, "a"), "a");
+    log.clear();
+    h.begin_step("step");  // flushes, nothing pending
+    recorder.m_pending = {"held"};
+    log.clear();
+    EXPECT_FALSE(h.undo());
+    EXPECT_FALSE(h.redo());
+    EXPECT_TRUE(log.empty());
+    ASSERT_EQ(recorder.m_pending.size(), 1U);
+    h.end_step();
+    EXPECT_EQ(h.undo_name(), "step");  // held joined the step at its end
+}
+
+TEST(History, ThrowingListenerDoesNotSilenceTheOthers) {
+    class Thrower final : public History::Listener {
+    public:
+        void on_history_changed() override {
+            if (m_throw) { throw std::runtime_error("boom"); }
+        }
+        bool m_throw = true;
+    };
+
+    History h;
+    Log log;
+    Thrower thrower;
+    h.add_listener(&thrower);
+    CountingListener listener(h);
+    EXPECT_THROW(h.push(entry(log, "a"), "a"), std::runtime_error);
+    thrower.m_throw = false;
+    h.push(entry(log, "b"), "b");
+    EXPECT_EQ(listener.m_calls, 1);
+    h.remove_listener(&thrower);
 }
 
 TEST(History, RemoveEntriesDuringAnApplyRunsAfterIt) {

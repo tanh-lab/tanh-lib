@@ -59,6 +59,9 @@ public:
         /// Take @p next into this entry (a later change of the same thing); false: keep both.
         /// On true @p next is destroyed. The default returns false.
         virtual bool merge(Entry& next);
+        /// True when undo() and redo() change nothing. Asked after a merge into this entry;
+        /// the history then drops the step. The default returns false.
+        [[nodiscard]] virtual bool is_empty() const;
 
         /// The owner of this entry, for remove_entries(); nullptr: none.
         // NOLINTNEXTLINE(misc-non-private-member-variables-in-classes)
@@ -67,7 +70,8 @@ public:
 
     /// Something that holds changes back until a step closes (an open gesture, takes not
     /// published yet). flush() pushes what it holds; the history calls it before a step
-    /// opens, before the outermost step closes, before an undo or redo and in mark_clean().
+    /// opens, before the outermost step closes, before an undo or redo and in mark_clean(),
+    /// but not while a Suspend is alive: the recorders then keep what they hold.
     class TANH_API Recorder {
     public:
         /// Push what is held back. Called on the history thread, never during an apply.
@@ -116,7 +120,8 @@ public:
     /// entry named @p name and the redo side is dropped; before that it is offered to
     /// Entry::merge() of the top step's entry, but only when that step was itself made by a
     /// push outside a step and no undo(), redo(), mark_clean(), clear() or step came in
-    /// between. Dropped (destroyed, nothing else happens) while suspended or applying.
+    /// between. A merge that leaves the entry empty (Entry::is_empty()) removes the step.
+    /// Dropped (destroyed, nothing else happens) while suspended or applying.
     void push(std::unique_ptr<Entry> entry, std::string_view name = {});
 
     /// push() of an entry that calls @p undo and @p redo. Never merges.
@@ -138,9 +143,9 @@ public:
     [[nodiscard]] bool is_suspended() const;
 
     /// Flush the recorders, then undo the step below the position.
-    /// @return false when a step is open (logged), when there is nothing to undo, or when
-    ///         called during an apply. An entry that throws is caught and logged, and the
-    ///         rest of the step is applied.
+    /// @return false when a step is open (logged; the recorders are not flushed), when there
+    ///         is nothing to undo, or when called during an apply. An entry that throws is
+    ///         caught and logged, and the rest of the step is applied.
     bool undo();
 
     /// Flush the recorders, then redo the step above the position. A flush that pushes
@@ -165,7 +170,8 @@ public:
     /// True exactly at the position of the last mark_clean() (or of the construction or the
     /// last clear()). The mark becomes unreachable when the redo side holding it is dropped,
     /// when trimming drops a step above the state it names (the step right below it may go:
-    /// the mark is the bottom then), or when remove_entries() removes a step next to it.
+    /// the mark is the bottom then), or when remove_entries() removes an entry that was
+    /// applied at the mark and is undone now, or the other way round.
     [[nodiscard]] bool is_clean() const;
 
     /// Remove every step, also the entries of an open step. Leaves a clean, empty history.
@@ -173,11 +179,13 @@ public:
     void clear();
 
     /// Bound the history. Steps and bytes of both sides count. While a limit is exceeded the
-    /// oldest undo step is dropped; the newest step never is.
+    /// oldest undo step is dropped; the newest step never is. During an apply the steps are
+    /// dropped when the apply has finished.
     void set_limits(std::size_t max_steps, std::size_t max_bytes);
 
     /// Remove the entries of @p owner from every step (and from an open step) and the steps
-    /// left empty. During an apply it runs when the apply has finished.
+    /// left empty. Their changes stay as they are. During an apply it runs when the apply has
+    /// finished. nullptr removes nothing.
     void remove_entries(const void* owner);
 
     /// Bumped by every undo() and redo() that applied a step, by mark_clean() and by
@@ -186,10 +194,12 @@ public:
 
     /// Register a recorder. It must be removed before it is destroyed.
     void add_recorder(Recorder* recorder);
+    /// Unregister a recorder. It is not flushed.
     void remove_recorder(Recorder* recorder);
 
     /// Register a listener. It must be removed before it is destroyed.
     void add_listener(Listener* listener);
+    /// Unregister a listener.
     void remove_listener(Listener* listener);
 
     /// Make the calling thread the history thread.

@@ -50,6 +50,10 @@ bool History::Entry::merge(Entry& /*next*/) {
     return false;
 }
 
+bool History::Entry::is_empty() const {
+    return false;
+}
+
 History::Recorder::~Recorder() = default;
 
 History::Listener::~Listener() = default;
@@ -71,9 +75,19 @@ public:
     void finish() {
         History& h = m_history;
         if (h.m_operation_depth != 1 || h.m_notifying) { return; }
+        // Reset also when a listener throws, or no listener would ever be told again.
+        struct Notifying {
+            explicit Notifying(bool& flag) : m_flag(flag) { m_flag = true; }
+            ~Notifying() { m_flag = false; }
+            Notifying(const Notifying&) = delete;
+            Notifying& operator=(const Notifying&) = delete;
+            Notifying(Notifying&&) = delete;
+            Notifying& operator=(Notifying&&) = delete;
+            bool& m_flag;
+        };
         while (h.m_dirty) {
             h.m_dirty = false;
-            h.m_notifying = true;
+            const Notifying notifying(h.m_notifying);
             const std::vector<Listener*> listeners = h.m_listeners;
             for (Listener* const listener : listeners) {
                 // A listener removed by an earlier one is not called.
@@ -81,7 +95,6 @@ public:
                     listener->on_history_changed();
                 }
             }
-            h.m_notifying = false;
         }
     }
 
@@ -125,9 +138,17 @@ void History::push_entry(std::unique_ptr<Entry> entry, std::string_view name) {
         if (top.m_entries.front()->merge(*entry)) {
             entry.reset();
             m_total_bytes -= top.m_bytes;
-            recount(top);
-            m_total_bytes += top.m_bytes;
-            trim();
+            if (top.m_entries.front()->is_empty()) {
+                // Back where it started: the step goes. No mark is above it, since
+                // mark_clean() closes the merge.
+                m_steps.pop_back();
+                m_position = m_steps.size();
+                m_merge_open = false;
+            } else {
+                recount(top);
+                m_total_bytes += top.m_bytes;
+                trim();
+            }
             m_dirty = true;
             return;
         }
@@ -200,24 +221,24 @@ bool History::redo() {
 
 bool History::apply(bool undo) {
     if (m_applying) { return false; }
-
-    flush_recorders();
-    m_merge_open = false;
-
     if (m_step_depth > 0) {
+        // Refused before the flush: nothing the recorders hold may land in the open step.
         Logger::logf(Logger::LogLevel::Warning,
                      k_log_group,
                      "%s() while a step is open, ignored",
                      undo ? "undo" : "redo");
         return false;
     }
+
+    flush_recorders();
+    m_merge_open = false;
     if (undo ? m_position == 0 : m_position == m_steps.size()) { return false; }
 
     const std::size_t index = undo ? m_position - 1 : m_position;
     Step& step = m_steps[index];
 
-    // Nothing below changes m_steps while m_applying is set: pushes are dropped, removals
-    // deferred, clear() refused and recorders not flushed.
+    // Nothing below changes m_steps while m_applying is set: pushes are dropped, removals and
+    // the trim of set_limits() deferred, clear() refused and recorders not flushed.
     m_applying = true;
     const std::size_t count = step.m_entries.size();
     for (std::size_t i = 0; i < count; ++i) {
@@ -325,11 +346,12 @@ void History::set_limits(std::size_t max_steps, std::size_t max_bytes) {
     Operation op(*this);
     m_max_steps = max_steps;
     m_max_bytes = max_bytes;
-    trim();
+    if (!m_applying) { trim(); }  // an apply trims when it has finished
     op.finish();
 }
 
 void History::remove_entries(const void* owner) {
+    if (owner == nullptr) { return; }  // entries without an owner belong to nobody
     Operation op(*this);
     if (m_applying) {
         m_deferred_removals.push_back(owner);
@@ -345,43 +367,44 @@ void History::remove_entries_now(const void* owner) {
     std::erase_if(m_open_step.m_entries, owned);
 
     // The index of the step below the clean mark; -1: the bottom.
-    std::ptrdiff_t mark = -2;
-    if (m_clean_valid) {
-        if (m_clean_below == k_bottom) {
-            mark = -1;
-        } else {
-            for (std::size_t i = 0; i < m_steps.size(); ++i) {
-                if (m_steps[i].m_id == m_clean_below) { mark = static_cast<std::ptrdiff_t>(i); }
-            }
+    std::ptrdiff_t mark = -1;
+    if (m_clean_valid && m_clean_below != k_bottom) {
+        for (std::size_t i = 0; i < m_steps.size(); ++i) {
+            if (m_steps[i].m_id == m_clean_below) { mark = static_cast<std::ptrdiff_t>(i); }
         }
     }
 
     bool changed = false;
-    std::vector<Step> kept;
-    kept.reserve(m_steps.size());
+    std::size_t kept = 0;
     std::size_t position = m_position;
+    std::uint64_t below = k_bottom;  // id of the last kept step
     for (std::size_t i = 0; i < m_steps.size(); ++i) {
         Step& step = m_steps[i];
         const std::size_t before = step.m_entries.size();
         std::erase_if(step.m_entries, owned);
-        if (step.m_entries.size() == before) {
-            kept.push_back(std::move(step));
-            continue;
+        if (step.m_entries.size() != before) {
+            changed = true;
+            if (i + 1 == m_steps.size()) { m_merge_open = false; }
+            // A removed change stays as it is now: applied when its step is below the
+            // position. The marked state is gone when it was the other way round there.
+            const bool applied = i < m_position;
+            const bool applied_at_mark = static_cast<std::ptrdiff_t>(i) <= mark;
+            if (applied != applied_at_mark) { m_clean_valid = false; }
+            if (step.m_entries.empty()) {
+                // The mark on a removed step moves to the step below it.
+                if (m_clean_below == step.m_id) { m_clean_below = below; }
+                if (applied) { --position; }
+                continue;
+            }
+            recount(step);
         }
-        changed = true;
-        if (i + 1 == m_steps.size()) { m_merge_open = false; }
-        if (step.m_entries.empty()) {
-            const auto index = static_cast<std::ptrdiff_t>(i);
-            if (index == mark || index == mark + 1) { m_clean_valid = false; }
-            if (i < m_position) { --position; }
-            continue;
-        }
-        recount(step);
-        kept.push_back(std::move(step));
+        below = step.m_id;
+        if (kept != i) { m_steps[kept] = std::move(step); }
+        ++kept;
     }
     if (!changed) { return; }
 
-    m_steps = std::move(kept);
+    m_steps.erase(m_steps.begin() + static_cast<std::ptrdiff_t>(kept), m_steps.end());
     m_position = position;
     m_total_bytes = 0;
     for (const Step& step : m_steps) { m_total_bytes += step.m_bytes; }
@@ -433,8 +456,9 @@ std::size_t History::num_bytes() const {
 }
 
 void History::flush_recorders() {
-    // An apply has flushed before it started; what a recorder held now would be dropped.
-    if (m_applying) { return; }
+    // An apply has flushed before it started. While suspended a push is dropped, so the
+    // recorders keep what they hold until the next flush.
+    if (m_applying || m_suspend_depth > 0) { return; }
     const std::vector<Recorder*> recorders = m_recorders;
     for (Recorder* const recorder : recorders) {
         // A recorder removed by an earlier flush is not called.

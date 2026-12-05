@@ -108,9 +108,9 @@ public:
                                                 std::memory_order_acq_rel)) {}
     }
 
-    /// Push publications into @p history as entries of @p owner (nullptr: keep nothing). Removes
-    /// the entries of the previous history and owner. The history outlives the store or is
-    /// detached first; its thread is the store's message thread.
+    /// Push publications into @p history (nullptr: keep nothing) as entries of @p owner
+    /// (nullptr: the store). Removes the entries of the previous history and owner. The history
+    /// outlives the store or is detached first; its thread is the store's message thread.
     void set_history(History* history, const void* owner);
     [[nodiscard]] History* history() const { return m_history; }
 

@@ -210,6 +210,13 @@ public:
         return true;
     }
 
+    /// Merged writes that ended on the value they started from.
+    [[nodiscard]] bool is_empty() const override {
+        return std::ranges::all_of(m_changes, [](const Change& change) {
+            return same(change.m_before, change.m_after);
+        });
+    }
+
 private:
     Impl& m_impl;
     std::vector<Change> m_changes;
