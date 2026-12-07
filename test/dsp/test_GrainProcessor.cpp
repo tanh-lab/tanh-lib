@@ -300,3 +300,38 @@ TEST(GrainProcessor, WithoutSliceMapIgnoresSlicerFlag) {
         ASSERT_NEAR(out[n], entry + static_cast<float>(n), 1e-2f) << "n=" << n;
     }
 }
+
+TEST(GrainProcessor, GrainScheduleForetellsTheNextBlocksTriggers) {
+    // While the density holds, the schedule read between blocks names exactly
+    // the grains the next block starts; silent or Sample-mode voices have none.
+    thl::dsp::audio::AudioDataStore store;
+    load(store, [] {
+        std::vector<thl::core::BufferF> b;
+        b.push_back(make_ramp(1, 96000));
+        return b;
+    }());
+    StubVoice voice(store);
+    voice.set_mode(EngineMode::GranularPosition);
+    voice.set_density(0.8f);
+    voice.prepare(k_sample_rate, k_block, 2);
+    EXPECT_FALSE(voice.grain_schedule().m_active);  // gate never opened
+
+    voice.m_playing = true;
+    voice.run(k_block);
+    size_t blocks_with_grains = 0;
+    for (int b = 0; b < 200; ++b) {
+        const GrainSchedule s = voice.grain_schedule();
+        ASSERT_TRUE(s.m_active);
+        size_t predicted = 0;
+        for (size_t t = s.m_next; t < k_block; t += s.m_interval) { ++predicted; }
+        const uint32_t before = voice.grains_triggered();
+        voice.run(k_block);
+        ASSERT_EQ(voice.grains_triggered() - before, predicted) << "block " << b;
+        if (predicted > 0) { ++blocks_with_grains; }
+    }
+    EXPECT_GT(blocks_with_grains, 0u);
+
+    voice.set_mode(EngineMode::Sample);
+    voice.run(static_cast<size_t>(k_sample_rate) / 10);  // past the mode crossfade
+    EXPECT_FALSE(voice.grain_schedule().m_active);
+}
