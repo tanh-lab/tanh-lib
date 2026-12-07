@@ -366,11 +366,11 @@ void History::remove_entries_now(const void* owner) {
 
     std::erase_if(m_open_step.m_entries, owned);
 
-    // The index of the step below the clean mark; -1: the bottom.
-    std::ptrdiff_t mark = -1;
+    // The number of steps applied at the clean mark; 0: the bottom.
+    std::size_t marked = 0;
     if (m_clean_valid && m_clean_below != k_bottom) {
         for (std::size_t i = 0; i < m_steps.size(); ++i) {
-            if (m_steps[i].m_id == m_clean_below) { mark = static_cast<std::ptrdiff_t>(i); }
+            if (m_steps[i].m_id == m_clean_below) { marked = i + 1; }
         }
     }
 
@@ -388,7 +388,7 @@ void History::remove_entries_now(const void* owner) {
             // A removed change stays as it is now: applied when its step is below the
             // position. The marked state is gone when it was the other way round there.
             const bool applied = i < m_position;
-            const bool applied_at_mark = static_cast<std::ptrdiff_t>(i) <= mark;
+            const bool applied_at_mark = i < marked;
             if (applied != applied_at_mark) { m_clean_valid = false; }
             if (step.m_entries.empty()) {
                 // The mark on a removed step moves to the step below it.
