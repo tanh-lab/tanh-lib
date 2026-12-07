@@ -229,6 +229,14 @@ void GrainProcessorImpl::handle_gate(const VoiceParams& params) {
     m_last_playing_state = params.m_playing;
 }
 
+GrainSchedule GrainProcessorImpl::grain_schedule() const {
+    if (!m_was_sounding || m_active_mode == EngineMode::Sample || m_one_shot_done) { return {}; }
+    return {
+        .m_next = static_cast<uint32_t>(m_grain_engine.frames_to_next_grain()),
+        .m_interval = static_cast<uint32_t>(std::max<size_t>(1, m_grain_engine.grain_interval())),
+        .m_active = true};
+}
+
 bool GrainProcessorImpl::is_sounding() const {
     return m_envelope.is_active() && m_audio_store.is_loaded();
 }

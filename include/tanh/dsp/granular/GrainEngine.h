@@ -79,6 +79,12 @@ public:
     /// from grain triggers). Read on the thread that renders.
     [[nodiscard]] uint32_t triggered_count() const { return m_triggered_count; }
 
+    /// Frames from the start of the next render() to the next grain trigger,
+    /// and the trigger interval as of the last render (density is read once
+    /// per block). Read on the thread that renders.
+    [[nodiscard]] size_t frames_to_next_grain() const { return m_next_grain_time; }
+    [[nodiscard]] size_t grain_interval() const { return m_min_grain_interval; }
+
     /// Reseed the jitter generator (reproducible grain streams).
     void seed(uint32_t value) { m_random_generator.seed(value); }
 
