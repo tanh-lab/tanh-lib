@@ -47,6 +47,12 @@ public:
     // The master ADSR, read-only — e.g. for the host to publish its stage and
     // level for display. Audio thread only, between process() calls.
     const thl::dsp::utils::ADSR& get_envelope() const { return m_envelope; }
+    // Running counts a host compares between reads (they wrap at 2^32) and
+    // the gate as last seen — e.g. to clock or gate a modulator from this
+    // voice. Audio thread only, between process() calls.
+    [[nodiscard]] uint32_t grains_triggered() const { return m_grain_engine.triggered_count(); }
+    [[nodiscard]] uint32_t notes_started() const { return m_notes_started; }
+    [[nodiscard]] bool gate_held() const { return m_last_playing_state; }
 
     void set_visualization_listener(GrainVisualizationListener* listener);
     void add_visualization_listener(GrainVisualizationListener* listener);
@@ -159,7 +165,8 @@ private:
 
     // Note logic
     bool m_last_playing_state{false};
-    bool m_was_sounding{false};  // silence() runs once per idle stretch
+    uint32_t m_notes_started{0};  // rising gates, see notes_started()
+    bool m_was_sounding{false};   // silence() runs once per idle stretch
     size_t m_playback_elapsed_samples{0};
     // One-shot latch: the head reached End and the envelope was released.
     // While the gate is still held the ADSR reaching idle must not re-trigger

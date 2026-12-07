@@ -141,6 +141,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   latency in frames, for `LinkTransportClock::set_output_latency_samples()`. On iOS it is the
   route's `outputLatency` plus `IOBufferDuration`, queried live (call it again after a route
   change); elsewhere the buffered frames ahead of the callback.
+- `LFOSourceImpl`: three waveforms. `Noise` eases from one random target to the next each
+  cycle (smooth, unlike S&H). `Steps` and `Table` read a table the host provides through
+  `table_size()` / `table_value()`: one entry per step, or a Catmull-Rom curve through the entries that wraps back to the
+  first entry (a drawn shape). `restart_cycle(phase)` starts a new cycle (a new S&H / Noise value)
+  at a phase, e.g. on a note; a new cycle reached through `set_phase()` draws a new Noise target too. Tests: `LFOSource.{StepsHoldsOneTableEntryPerStep,TableInterpolatesAndWrapsToTheFirstEntry,EmptyTableOutputsZero,NoiseIsContinuousAndInRange,SetPhaseJumpsTheCycle,RestartCycleDrawsANewSampleAndHoldValue}`.
+- `GrainEngine::triggered_count()` and `GrainProcessorImpl::grains_triggered()` /
+  `notes_started()` / `gate_held()`: running counts of started grains and notes (wrapping) and
+  the gate as last seen, so a host can clock or gate a modulator from a voice. Test:
+  `GrainEngine.TriggeredCountCountsEveryStartedGrain`.
 - MIDI as notes, controllers and modulation sources, on top of the packets. `midi::EventStream`
   turns a block's packets into `midi::Event`s once per block: `EventDecoder` gives MIDI 1.0 and
   MIDI 2.0 one float form (7 to 32 bits scaled to 0 to 1, pitch bend to -1 to 1, an RPN / NRPN
@@ -444,6 +453,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   for a value that does not fit and for a document of no known shape.
 
 ### Changed
+
+- `LFOSourceImpl` Smooth (parameter 8) now rounds the shape instead of slewing it: a centred
+  Hann average over up to half a cycle (Smooth 1 = 0.5 cycles), so it looks the same at every
+  rate and never delays the LFO, and Sine, Triangle, Saw, Saw Down and Square are scaled back
+  to their full swing. S&H and Noise smooth across their latch using the cycle before and after.
+  `Steps` keeps the one-pole glide (up to ~1 s). Tests:
+  `LFOSource.{SmoothRoundsSquareEdgesAndKeepsItsPeaksAndTiming,SmoothKeepsASineAtFullSwingWithoutDelay,StepsGlideSlewsTowardEachStep}`.
 
 - `ThreadPriority::RealTime` on Apple platforms: the time-constraint policy above instead of
   `QOS_CLASS_USER_INTERACTIVE` alone. A RealTime thread must block regularly: the kernel

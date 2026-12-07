@@ -449,6 +449,35 @@ TEST(GrainEngine, PositionModeNegativeSprayReadsBackwards) {
     }
 }
 
+TEST(GrainEngine, TriggeredCountCountsEveryStartedGrain) {
+    // Density 0 starts one grain per 24000 frames: a block of 48000 frames
+    // after reset starts two (at 0 and 24000), and the count says so.
+    thl::dsp::audio::AudioDataStore store;
+    load(store, [] {
+        std::vector<thl::core::BufferF> b;
+        b.push_back(make_ramp(1, 96000));
+        return b;
+    }());
+    auto const views = views_of(store);
+    GrainEngine engine;
+    engine.prepare(k_sample_rate, 2);
+    engine.reset_schedule(HeadMode::Spray);
+    EXPECT_EQ(engine.triggered_count(), 0u);
+    GrainParams params;
+    params.m_channel_mode = ChannelMode::TrueStereo;
+    params.m_density = 0.0f;
+    params.m_size = 0.0f;
+    params.m_head.m_position = 0.5f;
+    Block block(2, k_block);
+    uint32_t rendered = 0;
+    while (rendered < 48000) {
+        block.clear();
+        engine.render(views, 0, params, HeadMode::Spray, block.out(), 2, k_block, 0);
+        rendered += static_cast<uint32_t>(k_block);
+    }
+    EXPECT_EQ(engine.triggered_count(), 2u);
+}
+
 TEST(GrainEngine, LoopOneShotStopsTriggeringAtEnd) {
     thl::dsp::audio::AudioDataStore store;
     load(store, [] {
