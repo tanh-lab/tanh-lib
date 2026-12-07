@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <tanh/core/History.h>
 #include <tanh/modulation/MotionLane.h>
 #include <tanh/modulation/MotionRecorder.h>
 
@@ -81,9 +82,11 @@ TEST(MotionRecorderTakes, DisarmPadsTheTakeInsteadOfDroppingIt) {
 }
 
 TEST(MotionRecorderTakes, UndoAndRedoATakeAndAClear) {
+    thl::History history;  // outlives the recorder
     Rig r(256, 120.0);
+    r.m_rec.set_history(&history);
     start(r);
-    EXPECT_FALSE(r.m_rec.can_undo());
+    EXPECT_FALSE(history.can_undo());
     r.m_rec.load_lane(motion_test::beats_lane(4.0, 100));
     const MotionLane loaded = r.m_rec.lane();
 
@@ -93,26 +96,26 @@ TEST(MotionRecorderTakes, UndoAndRedoATakeAndAClear) {
     r.run_until(r.now() + k_bar + k_beat);
     r.m_pad.release(1);
     r.step();
-    ASSERT_TRUE(r.m_rec.undo());  // publishes the finished take first
+    ASSERT_TRUE(history.undo());  // publishes the finished take first
     const MotionLane undone = r.m_rec.lane();
     EXPECT_EQ(undone.m_channels[0], loaded.m_channels[0]);
     EXPECT_GT(undone.m_take_id, loaded.m_take_id + 1);
-    EXPECT_FALSE(r.m_rec.can_undo());
-    ASSERT_TRUE(r.m_rec.can_redo());
-    ASSERT_TRUE(r.m_rec.redo());
+    EXPECT_EQ(history.undo_name(), "Load motion");  // the load is the next level
+    ASSERT_TRUE(history.can_redo());
+    ASSERT_TRUE(history.redo());
     const MotionLane take = r.m_rec.lane();
     EXPECT_EQ(take.m_channels[0][200], 0.2f);
     EXPECT_GT(take.m_take_id, undone.m_take_id);
 
-    // A clear is one undo step; a new publication drops the redo lane.
+    // A clear is one undo step; a new publication drops the redo side.
     r.m_rec.clear();
     EXPECT_TRUE(r.m_rec.lane().empty());
-    ASSERT_TRUE(r.m_rec.undo());
+    ASSERT_TRUE(history.undo());
     EXPECT_EQ(r.m_rec.lane().m_channels[0], take.m_channels[0]);
-    EXPECT_TRUE(r.m_rec.can_redo());
+    EXPECT_TRUE(history.can_redo());
     r.m_rec.clear();
-    EXPECT_FALSE(r.m_rec.can_redo());
-    ASSERT_TRUE(r.m_rec.undo());
+    EXPECT_FALSE(history.can_redo());
+    ASSERT_TRUE(history.undo());
     EXPECT_EQ(r.m_rec.lane().m_channels[0], take.m_channels[0]);
     const uint32_t version = r.m_rec.lane_version();
     r.step();

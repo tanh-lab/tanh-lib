@@ -4,7 +4,6 @@
 #include <tanh/utils/RealtimeSanitizer.h>
 
 #include <atomic>
-#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -14,7 +13,6 @@
 #include "tanh/parameters/ParameterDefinitions.h"
 #include "tanh/state/Exceptions.h"
 #include "tanh/state/ParameterListener.h"
-#include "tanh/state/StateGroup.h"
 
 namespace thl::inline THL_ABI_NAMESPACE {
 
@@ -113,29 +111,8 @@ uint32_t Parameter::id() const TANH_NONBLOCKING_FUNCTION {
 
 // Parameter notification method
 void Parameter::notify(ParameterListener* source) const {
-    std::string_view const param_key = m_record->m_key;
-    std::string const key_copy(param_key);
-
-    size_t const first_dot = key_copy.find('.');
-
-    if (first_dot != std::string::npos) {
-        std::string root_segment = key_copy.substr(0, first_dot);
-
-        auto* state = const_cast<State*>(m_state);
-        StateGroup* found_group = nullptr;
-
-        state->m_groups_rcu.read([&](const auto& groups) {
-            auto group_it = groups.find(root_segment);
-            if (group_it != groups.end()) { found_group = group_it->second.get(); }
-        });
-
-        if (found_group) {
-            found_group->notify_listeners(*this, source);
-            return;
-        }
-    }
-
-    const_cast<State*>(m_state)->notify_listeners(*this, source);
+    // The route of a write: from the parameter's own group up to the root.
+    m_state->notify_parameter(m_record, source);
 }
 
 // ParameterHandle from Parameter

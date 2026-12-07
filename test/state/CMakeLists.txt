@@ -10,6 +10,7 @@ target_sources(${PROJECT_NAME} PRIVATE
 	test_StateSerialization.cpp
 	test_ParameterHandle.cpp
 	test_StateThreadSafety.cpp
+	test_StateHistory.cpp
 )
 
 target_link_libraries(${PROJECT_NAME}

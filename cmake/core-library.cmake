@@ -83,6 +83,7 @@ function(tanh_add_core_library target)
     add_library(${target} ${_type}
         ${_src}/src/core.cpp
         ${_src}/src/core/Dispatcher.cpp
+        ${_src}/src/core/History.cpp
         ${_src}/src/core/Logger.cpp
         ${_src}/src/core/Thread.cpp
         ${_src}/src/core/RCU.cpp

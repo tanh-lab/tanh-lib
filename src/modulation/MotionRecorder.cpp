@@ -1,6 +1,7 @@
 #include "tanh/modulation/MotionRecorder.h"
 
 #include <tanh/core/AbiNamespace.h>
+#include <tanh/core/History.h>
 #include <tanh/dsp/transport/TransportInfo.h>
 #include <tanh/modulation/MotionLane.h>
 #include <tanh/modulation/MotionTransform.h>
@@ -30,6 +31,19 @@ float clamp01(double v) {
 }
 
 }  // namespace
+
+MotionRecorder::~MotionRecorder() {
+    set_history(nullptr);
+}
+
+void MotionRecorder::set_history(History* history) {
+    History* const previous = m_store.history();
+    if (history == previous) { return; }
+    if (previous != nullptr) { previous->remove_recorder(this); }
+    // One owner key for the entries: the recorder (the store is a member, not this).
+    m_store.set_history(history, this);
+    if (history != nullptr) { history->add_recorder(this); }
+}
 
 void MotionRecorder::prepare(double sample_rate,
                              size_t samples_per_block,
@@ -111,7 +125,7 @@ bool MotionRecorder::service() {
         uint32_t id = 0;
         m_store.read_lane([&](const MotionLane& lane) { id = lane.m_take_id; });
         if (id == replaced) {
-            m_store.clear();
+            m_store.clear(detail::MotionLaneStore::k_take_step);
             published = true;
         }
     }
@@ -244,7 +258,7 @@ void MotionRecorder::on_take(TakeEvent event) TANH_NONBLOCKING_FUNCTION {
         case TakeEvent::Dropped:
         case TakeEvent::Cancelled:
             // Nothing kept: the lane it replaced stays deleted (service() publishes the empty
-            // lane; undo brings it back).
+            // lane, a history step when there is a history).
             m_armed = false;
             m_force_start = false;
             if (m_replaced_id != 0) {

@@ -18,6 +18,7 @@ target_sources(${PROJECT_NAME} PRIVATE
 	test_MotionRecorderThreads.cpp
 	test_MotionRecorderTakes.cpp
 	test_MotionRecorderOverwrite.cpp
+	test_MotionRecorderHistory.cpp
 	test_MotionTakeRecorder.cpp
 	test_MotionLaneStore.cpp
 	test_MotionLanePlayer.cpp
@@ -26,7 +27,6 @@ target_sources(${PROJECT_NAME} PRIVATE
 	test_MotionRecorderSmoothing.cpp
 	test_MotionLaneProcessing.cpp
 	test_MotionClock.cpp
-	test_MotionHistory.cpp
 )
 
 # The motion helpers private to tanh::Modulation (src/modulation) are header-only;

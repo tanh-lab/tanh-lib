@@ -262,7 +262,8 @@ public:
     /**
      * @brief Notifies all listeners about this parameter.
      *
-     * Triggers parameter change callbacks for registered listeners.
+     * Triggers parameter change callbacks for the listeners of the parameter's
+     * group and of every group above it, as a write does.
      * If source is provided, source->m_strategy controls which listeners
      * receive the notification.
      *

@@ -75,7 +75,7 @@ cannot feed back as a fake touch.
 | Part | Does |
 |---|---|
 | `detail::MotionTakeRecorder` | records a take into one working buffer (Free, BarsN) |
-| `detail::MotionLaneStore` | hands takes to the message thread, publishes lanes through RCU, undo |
+| `detail::MotionLaneStore` | hands takes to the message thread, publishes lanes through RCU, pushes lane changes into the attached `History` |
 | `detail::MotionLanePlayer` | plays a lane on the clock: phase, playback length, reverse, jumps, render ramp, the transform |
 | `detail::MotionCompositor` | the output: touch over playback over hold, glides, change points |
 
@@ -91,7 +91,8 @@ cannot feed back as a fake touch.
 - `disarm()`: cancel arming; a running take ends there (a free take until
   stopped at its last release) and plays.
 - A take that keeps nothing (never touched, or a free take too short) deletes
-  the lane it replaced; undo brings it back.
+  the lane it replaced. With a history, undo brings it back; without one it is
+  gone for good.
 - **Free**: from the first touch to the release, 16 bars of the tempo at its
   start at most. The still ends (the finger down but not yet or no longer
   moving) are dropped and the take is stretched onto the nearest (by ratio) of
@@ -114,7 +115,7 @@ cannot feed back as a fake touch.
   release hands the loop over, gliding through the time the finger never drew
   (from where it lifted to where the drawing goes on, around the loop line, gate
   open), so the loop never stands still and between touches it plays smoothed and
-  transformed like any lane; the whole take is one undo step. Its seam is where the newest point
+  transformed like any lane; with a history the whole take is one undo step. Its seam is where the newest point
   meets the oldest.
 - **BarsN, `BarsTake::Replace`**: the same loop, but every touch starts it
   over. The stroke is written from the point where the finger came down;
@@ -123,10 +124,9 @@ cannot feed back as a fake touch.
   smooths it or keeps it). Held longer than the loop, the stroke overwrites
   itself and the loop is its last N bars. A touch too short for a point changes
   nothing.
-- `undo()` / `redo()` (message thread): one level. Every publication (take,
-  load, clear) keeps the previous lane, except the later revisions of one take;
-  `undo()` republishes it under a new take id and enables `redo()`; a new
-  publication drops the redo lane. `clear_history()` forgets both (preset load).
+- `set_history(History*)` (message thread): the recorder keeps no history of its
+  own. Without one (the default) nothing can be undone. With a shared
+  `thl::History` (see below) its lane changes are steps there.
 - `set_playback_length(len)`: play every lane as `len`. `BarsN` stretches it onto
   exactly N bars of the current time signature from a bar line, faster or slower
   than recorded; `Free` plays the recorded length. The lane itself is unchanged.
@@ -136,6 +136,34 @@ cannot feed back as a fake touch.
   bar-locked), Seconds lanes turn around in place.
 - `set_stopped_transport(Hold)`: freeze Beats lanes while the transport is
   stopped instead of free-running at the last tempo.
+
+## Undo
+
+The recorder has no undo of its own: `set_history(&history)` attaches a shared
+`thl::History`, the one the application's parameter changes and other recorders
+use, and `set_history(nullptr)` (the default) detaches it.
+
+- Every publication that replaces the lane pushes one step holding the lane it
+  replaced: a take ("Motion take"), `load_lane()` ("Load motion"), `clear()`
+  ("Clear motion") and the deletion by a take that keeps nothing ("Motion take").
+  An empty lane replacing an empty lane pushes nothing; `set_smoothing()` and
+  `set_loop_end()` never push.
+- **One take, one step.** Only a take's first revision pushes, keeping the lane
+  from before the take; its later revisions (every release of a BarsN take) push
+  nothing, even with other recorders' or parameter steps in between. After the
+  history undid, redid or was marked clean, the next revision is a step again.
+- `history.undo()` and `history.redo()` swap the step's lane with the published
+  one and republish it under a new take id: it is the newest and plays. A take
+  still running goes on.
+- The recorder is a `History::Recorder`: before the history opens a step,
+  undoes, redoes or is marked clean it calls `service()`, so handed-over takes
+  are published, and are steps, first. A redo after such a flush published a
+  take returns false: the take dropped the redo side.
+- A load that must not be undoable (a session restore) runs inside
+  `History::Suspend`.
+- `set_history()` with another history or `nullptr`, and the destructor, remove
+  the recorder and its steps from the history it had. The history must outlive
+  the recorders attached to it, and its thread is their message thread.
 
 ## Threading contract
 
@@ -147,9 +175,9 @@ cannot feed back as a fake touch.
   queue is full; the command is then dropped.
 - `set_stopped_transport()`, `smoothing()`, `loop_end()`: any thread.
 - `process()`, the outputs and `snapshot()`: audio thread.
-- `service()`, `load_lane()`, `clear()`, `undo()`, `redo()`, `can_undo()`,
-  `can_redo()`, `clear_history()`, `set_smoothing()`, `set_loop_end()`: one
-  message thread (RCU publication, allocates). Call `service()` from a timer at 10 Hz or more.
+- `service()`, `load_lane()`, `clear()`, `set_history()`, `set_smoothing()`,
+  `set_loop_end()`: one message thread, the attached history's thread (RCU
+  publication, allocates). Call `service()` from a timer at 10 Hz or more.
 - `lane()` (raw), `played_lane()` (what plays: seam closed and smoothed),
   `read_lane(f)` (raw), `lane_version()`: message or UI thread;
   `lane_version()` bumps on every publication, including a smoothing or loop
@@ -169,8 +197,8 @@ publishes it; the next block that reads the new lane frees the slot (silently, o
 with a glide when it plays smoothed). If both slots wait for `service()`, a
 finished take waits too (`MotionSnapshot::m_busy`) and plays once a slot is free;
 a BarsN revision is skipped (the next one carries the loop). Take ids come from
-one counter shared with `load_lane()` and `clear()`, and the newest id always
-plays.
+one counter shared with `load_lane()`, `clear()` and the history's undo and redo,
+and the newest id always plays.
 
 ## Clock discontinuities
 
