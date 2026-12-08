@@ -31,18 +31,23 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: tanh-lab/ci-actions/ios-simulator-boot@v0.4.0
-      - uses: tanh-lab/ci-actions/setup-cpp-build-tools@v0.4.0
+      - uses: tanh-lab/ci-actions/ios-simulator-boot@v0.4.1
+      - uses: tanh-lab/ci-actions/setup-cpp-build-tools@v0.4.1
         with:
           PLATFORM: iOS
-      - uses: tanh-lab/ci-actions/cmake-build@v0.4.0
+      - uses: tanh-lab/ci-actions/cmake-build@v0.4.1
         with:
           PRESET: ios-simulator-ninja-debug
-      - uses: tanh-lab/ci-actions/cmake-test-ios-simulator@v0.4.0
+      - uses: tanh-lab/ci-actions/cmake-test-ios-simulator@v0.4.1
         with:
           PRESET: ios-simulator-ninja-debug
           MODE: spawn
           JOBS: 3
+          # Launched as apps, alone, after the spawned bundles: the audio tests (a
+          # spawned process that talks to the simulator's audio server can be aborted
+          # on an RPC timeout) and Core's timing tests (ControlLoop is late while two
+          # other bundles load the three cores).
+          LAUNCH_BINARIES: test_audio_io test_core
 
   android:
     name: Android
@@ -52,23 +57,23 @@ jobs:
         with:
           fetch-depth: 0 # the tags, as for iOS
       # Download and boot of the emulator run during the two builds.
-      - uses: tanh-lab/ci-actions/android-emulator-boot@v0.4.0
-      - uses: tanh-lab/ci-actions/setup-cpp-build-tools@v0.4.0
+      - uses: tanh-lab/ci-actions/android-emulator-boot@v0.4.1
+      - uses: tanh-lab/ci-actions/setup-cpp-build-tools@v0.4.1
       # The runner's own NDK 27.x, a download of r27b only when it has none. The
       # same as in warm_caches, or the compiler cache would never hit.
-      - uses: tanh-lab/ci-actions/android-ndk@v0.4.0
+      - uses: tanh-lab/ci-actions/android-ndk@v0.4.1
         with:
           VERSION: r27b
       - name: build arm64-v8a
-        uses: tanh-lab/ci-actions/cmake-build@v0.4.0
+        uses: tanh-lab/ci-actions/cmake-build@v0.4.1
         with:
           PRESET: android-debug
       - name: build x86_64
-        uses: tanh-lab/ci-actions/cmake-build@v0.4.0
+        uses: tanh-lab/ci-actions/cmake-build@v0.4.1
         with:
           PRESET: android-emulator-debug
       - name: run x86_64 suite on the emulator
-        uses: tanh-lab/ci-actions/cmake-test-android@v0.4.0
+        uses: tanh-lab/ci-actions/cmake-test-android@v0.4.1
         with:
           PRESET: android-emulator-debug
 
@@ -81,7 +86,7 @@ jobs:
       # The iOS job runs on a macOS runner: when GitHub has none for it, the result
       # does not fail (aggregate-result); when it ran and failed, it does.
       - name: aggregate
-        uses: tanh-lab/ci-actions/aggregate-result@v0.4.0
+        uses: tanh-lab/ci-actions/aggregate-result@v0.4.1
         with:
           NEEDS: ${{ toJSON(needs) }}
           TOLERATE_UNSTARTED_LABELS: macos
