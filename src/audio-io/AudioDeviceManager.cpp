@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "FirstCallbackPeriod.h"
 #include "miniaudio.h"
 #include "tanh/audio-io/AudioDeviceInfo.h"
 #include "tanh/audio-io/AudioIODeviceCallback.h"
@@ -1487,21 +1488,12 @@ void AudioDeviceManager::process_callbacks(DeviceRole role,
     if (!callbacks || !audio_thread_registered) { return; }
 
     // Record the true period size from the first callback for reporting via
-    // getPeriodSize(). On iOS the actual AU render callback may deliver fewer
-    // frames than internalPeriodSizeInFrames / AVAudioSession report.
-    if (actual_period_size->load(std::memory_order_relaxed) == 0) {
-        actual_period_size->store(frame_count, std::memory_order_relaxed);
-        if (frame_count != max_chunk_size) {
-            // The audio thread: the real-time queue, never the synchronous sinks.
-            THL_LOG_RT_WARNING(
-                "thl.audio_io.audio_device_manager",
-                "Actual first callback frameCount %u differs from prepared periodSize %u "
-                "(role %d)",
-                frame_count,
-                max_chunk_size,
-                static_cast<int>(role));
-        }
-    }
+    // getPeriodSize(); a mismatch with the prepared period is logged through the
+    // real-time queue (FirstCallbackPeriod.h).
+    audio_io::note_first_callback_period(*actual_period_size,
+                                         frame_count,
+                                         max_chunk_size,
+                                         static_cast<int>(role));
 
 #if defined(THL_PLATFORM_ANDROID)
     // Measure actual capture delivery rate by timing callbacks.
