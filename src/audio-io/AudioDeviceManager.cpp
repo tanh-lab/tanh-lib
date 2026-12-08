@@ -17,6 +17,7 @@
 #include "AlsaPlaybackLead.h"
 #include "AlsaXrunLog.h"
 #include "AudioBackendTable.h"
+#include "FirstCallbackPeriod.h"
 #include "XrunMonitor.h"
 #include "miniaudio.h"
 #include "tanh/audio-io/AudioBackend.h"
@@ -112,7 +113,10 @@ struct AudioDeviceManager::Impl {
     // read from the main thread via getCaptureSampleRate().
     std::atomic<uint64_t> m_capture_first_callback_us{0};  // microseconds since epoch
     std::atomic<uint64_t> m_capture_total_frames{0};
-    std::atomic<uint32_t> m_capture_measured_rate{0};             // 0 = not yet measured
+    std::atomic<uint32_t> m_capture_measured_rate{0};  // 0 = not yet measured
+    // Set by start_capture() (control thread) when the input is a Bluetooth SCO
+    // device, so the audio thread never asks the system (JNI, strings) itself.
+    std::atomic<bool> m_capture_measure_rate{false};
     static constexpr uint64_t k_rate_calibration_frames = 16000;  // ~1 s at 16 kHz
 
     DeviceUserData m_playback_user_data;
@@ -1180,6 +1184,12 @@ bool AudioDeviceManager::start_capture() {
     m_impl->m_capture_first_callback_us.store(0, std::memory_order_relaxed);
     m_impl->m_capture_total_frames.store(0, std::memory_order_relaxed);
     m_impl->m_capture_measured_rate.store(0, std::memory_order_relaxed);
+#if defined(THL_PLATFORM_ANDROID)
+    m_impl->m_capture_measure_rate.store(
+        is_android_bluetooth_sco_enabled() &&
+            get_current_input_device_name().find("Bluetooth SCO") != std::string::npos,
+        std::memory_order_relaxed);
+#endif
 
     m_impl->m_xruns.restart(DeviceRole::Capture);  // its first callback is never late
     ma_result const result = ma_device_start(&m_impl->m_capture_device);
@@ -1731,27 +1741,18 @@ void AudioDeviceManager::process_callbacks(DeviceRole role,
     if (!callbacks || !audio_thread_registered) { return; }
 
     // Record the true period size from the first callback for reporting via
-    // getPeriodSize(). On iOS the actual AU render callback may deliver fewer
-    // frames than internalPeriodSizeInFrames / AVAudioSession report.
-    if (actual_period_size->load(std::memory_order_relaxed) == 0) {
-        actual_period_size->store(frame_count, std::memory_order_relaxed);
-        if (frame_count != max_chunk_size) {
-            thl::Logger::logf(
-                thl::Logger::LogLevel::Warning,
-                "thl.audio_io.audio_device_manager",
-                "Actual first callback frameCount %u differs from prepared periodSize %u "
-                "(role %d)",
-                frame_count,
-                max_chunk_size,
-                static_cast<int>(role));
-        }
-    }
+    // getPeriodSize(); a mismatch with the prepared period is logged through the
+    // real-time queue (FirstCallbackPeriod.h).
+    audio_io::note_first_callback_period(*actual_period_size,
+                                         frame_count,
+                                         max_chunk_size,
+                                         static_cast<int>(role));
 
 #if defined(THL_PLATFORM_ANDROID)
     // Measure actual capture delivery rate by timing callbacks.
     // Only needed for SCO devices where Android lies about the rate.
-    if (role == DeviceRole::Capture && is_android_bluetooth_sco_enabled() &&
-        get_current_input_device_name().find("Bluetooth SCO") != std::string::npos &&
+    if (role == DeviceRole::Capture &&
+        m_impl->m_capture_measure_rate.load(std::memory_order_relaxed) &&
         m_impl->m_capture_measured_rate.load(std::memory_order_relaxed) == 0) {
         auto now_us = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                                                 std::chrono::steady_clock::now().time_since_epoch())
@@ -1783,14 +1784,13 @@ void AudioDeviceManager::process_callbacks(DeviceRole role,
                         }
                     }
                     m_impl->m_capture_measured_rate.store(best, std::memory_order_relaxed);
-                    thl::Logger::logf(thl::Logger::LogLevel::Info,
-                                      "thl.audio_io.audio_device_manager",
-                                      "Capture rate measurement: %u frames in %llu us "
-                                      "= %u Hz (snapped to %u Hz)",
-                                      static_cast<uint32_t>(total),
-                                      elapsed_us,
-                                      measured,
-                                      best);
+                    THL_LOG_RT_INFO("thl.audio_io.audio_device_manager",
+                                    "Capture rate measurement: %u frames in %llu us "
+                                    "= %u Hz (snapped to %u Hz)",
+                                    static_cast<uint32_t>(total),
+                                    static_cast<unsigned long long>(elapsed_us),
+                                    measured,
+                                    best);
                 }
             }
         }

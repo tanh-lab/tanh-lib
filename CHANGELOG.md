@@ -810,6 +810,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   lost two of 125 sends). The wait is now repeated until that time is up. Tests:
   `NetUdpSendRetry.*`, on the retry alone with scripted sends and a clock of the test's.
 
+- `AudioDeviceManager`'s audio callback logged through the synchronous sinks, which lock and
+  allocate: a warning when the first callback's frame count is not the prepared period, and
+  on Android the measured Bluetooth SCO rate. Both go through the real-time log queue now,
+  and whether the SCO rate is measured is decided in `start_capture()` (a JNI call and a
+  string search ran on every callback). Tests: `FirstCallbackPeriod.*`, on the period check
+  alone, which is marked non-blocking so that RealtimeSanitizer reports a blocking call in it.
+
 - `AudioDeviceManager` handed miniaudio its data and notification callbacks through a cast of
   functions declared with `void` pointers. Calling a function through a pointer of another
   type is undefined behaviour; UBSan reported it as soon as a test opened a device (the null
