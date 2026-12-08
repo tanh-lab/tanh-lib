@@ -501,3 +501,124 @@ TEST(RoutingEnabled, DisableUndoneBeforeTheBlockStillDropsTheHold) {
     EXPECT_FLOAT_EQ(p.load(k_bs - 1), 0.1f);  // the hold was dropped
     matrix.remove_source("src");
 }
+
+// replace_routings(): removals and additions as one change.
+TEST(ReplaceRoutings, RemovesWhatThePredicateMatchesAndAddsTheRest) {
+    FakeBackend backend;
+    backend.add("a", 0.1f);
+    backend.add("b", 0.2f);
+    backend.add("c", 0.3f);
+    ModulationMatrix matrix(backend);
+    ConstSource lfo(0.5f);
+    ConstSource pad(0.5f);
+    matrix.add_source("lfo", &lfo);
+    matrix.add_source("pad", &pad);
+    auto a = matrix.get_smart_handle<float>("a");
+    auto b = matrix.get_smart_handle<float>("b");
+    auto c = matrix.get_smart_handle<float>("c");
+    ASSERT_NE(matrix.add_routing(routing("lfo", "a", CombineMode::Additive)), k_invalid_routing_id);
+    ASSERT_NE(matrix.add_routing(routing("pad", "b", CombineMode::Additive)), k_invalid_routing_id);
+    matrix.prepare(k_sr, k_bs);
+
+    // Every lfo routing out, lfo -> a again (no duplicate: the old one is
+    // gone) and lfo -> c in; pad -> b stays.
+    const std::array additions = {routing("lfo", "a", CombineMode::Additive),
+                                  routing("lfo", "c", CombineMode::Additive)};
+    const auto ids =
+        matrix.replace_routings([](const ModulationRouting& r) { return r.m_source_id == "lfo"; },
+                                additions);
+    ASSERT_EQ(ids.size(), 2U);
+    EXPECT_NE(ids[0], k_invalid_routing_id);
+    EXPECT_NE(ids[1], k_invalid_routing_id);
+
+    matrix.process(k_bs);
+    EXPECT_FLOAT_EQ(a.load(0), 0.6f);
+    EXPECT_FLOAT_EQ(b.load(0), 0.7f);
+    EXPECT_FLOAT_EQ(c.load(0), 0.8f);
+
+    // Clearing with no additions leaves only pad -> b.
+    EXPECT_TRUE(
+        matrix
+            .replace_routings([](const ModulationRouting& r) { return r.m_source_id == "lfo"; }, {})
+            .empty());
+    matrix.process(k_bs);
+    EXPECT_FLOAT_EQ(a.load(0), 0.1f);
+    EXPECT_FLOAT_EQ(b.load(0), 0.7f);
+    EXPECT_FLOAT_EQ(c.load(0), 0.3f);
+    matrix.remove_source("lfo");
+    matrix.remove_source("pad");
+}
+
+TEST(ReplaceRoutings, RejectsAdditionsLikeAddRouting) {
+    FakeBackend backend;
+    backend.add("a", 0.0f);
+    ModulationMatrix matrix(backend);
+    ConstSource lfo(0.5f);
+    matrix.add_source("lfo", &lfo);
+    const std::array additions = {routing("lfo", "a", CombineMode::Additive),
+                                  routing("lfo", "a", CombineMode::Additive),  // duplicate
+                                  routing("nobody", "a", CombineMode::Additive),
+                                  routing("lfo", "unknown", CombineMode::Additive)};
+    const auto ids = matrix.replace_routings(nullptr, additions);
+    ASSERT_EQ(ids.size(), 4U);
+    EXPECT_NE(ids[0], k_invalid_routing_id);
+    EXPECT_EQ(ids[1], k_invalid_routing_id);
+    EXPECT_EQ(ids[2], k_invalid_routing_id);
+    EXPECT_EQ(ids[3], k_invalid_routing_id);
+    matrix.remove_source("lfo");
+}
+
+// The audio thread keeps running while a writer swaps between two sets: the
+// config it reads always holds all of one set, never a mix (one rebuild per
+// replace), as removing and adding one routing at a time would give.
+TEST(ReplaceRoutings, AudioThreadSeesOneSetOrTheOther) {
+    FakeBackend backend;
+    constexpr int k_targets = 32;
+    for (int t = 0; t < k_targets; ++t) { backend.add("p" + std::to_string(t), 0.0f); }
+    ModulationMatrix matrix(backend);
+    ConstSource lfo(1.0f);
+    matrix.add_source("lfo", &lfo);
+    matrix.prepare(k_sr, k_bs);
+
+    // Set A routes the even targets, set B the odd ones.
+    std::array<std::vector<ModulationRouting>, 2> sets;
+    for (int t = 0; t < k_targets; ++t) {
+        sets[static_cast<size_t>(t % 2)].push_back(
+            routing("lfo", "p" + std::to_string(t), CombineMode::Additive));
+    }
+    const auto all = [](const ModulationRouting&) { return true; };
+    matrix.replace_routings(all, sets[1]);
+    matrix.replace_routings(all, sets[0]);
+    std::map<const ResolvedTarget*, int> parity;
+    for (int t = 0; t < k_targets; ++t) {
+        parity[matrix.get_target("p" + std::to_string(t))] = t % 2;
+    }
+
+    std::atomic<bool> running{true};
+    std::atomic<int> mixed{0};
+    std::atomic<int> blocks{0};
+    std::thread audio([&] {
+        while (running.load(std::memory_order_relaxed)) {
+            matrix.process(k_bs);
+            std::array<int, 2> count{};
+            {
+                const auto scope = matrix.audio_read_scope();
+                for (const auto& r : scope.data().m_routings) {
+                    ++count[static_cast<size_t>(parity.at(r.m_target))];
+                }
+            }
+            const bool whole = (count[0] == k_targets / 2 && count[1] == 0) ||
+                               (count[1] == k_targets / 2 && count[0] == 0);
+            if (!whole) { mixed.fetch_add(1); }
+            blocks.fetch_add(1);
+        }
+    });
+    for (int i = 0; i < 200; ++i) {
+        matrix.replace_routings(all, sets[static_cast<size_t>(i % 2)]);
+    }
+    running = false;
+    audio.join();
+    EXPECT_GT(blocks.load(), 0);
+    EXPECT_EQ(mixed.load(), 0);
+    matrix.remove_source("lfo");
+}
