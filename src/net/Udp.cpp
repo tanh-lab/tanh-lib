@@ -21,6 +21,8 @@
 #include <utility>
 #include <vector>
 
+#include "SendRetry.h"
+
 #if defined(THL_PLATFORM_WINDOWS)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -347,28 +349,31 @@ AddressLength to_ipv4_mapped_address(const Endpoint& endpoint, sockaddr_storage&
 
 /// Sends @p packet whole to @p to on @p socket. A non-blocking socket (a UdpReceiver's)
 /// reports a full send buffer instead of waiting: wait for room, in all up to
-/// UdpReceiver::k_send_timeout_ms, rather than drop the datagram or wait for ever. The wait
-/// is repeated within that time: when several threads send on one socket, another one can
-/// take the room a wait has just reported, and the send would block again. A send
-/// interrupted by a signal is repeated; no test can raise one at that moment, so that branch
-/// is untested.
+/// UdpReceiver::k_send_timeout_ms, rather than drop the datagram or wait for ever
+/// (detail::send_with_retry(), which has the reason the wait is repeated). A send
+/// interrupted by a signal is repeated; no test can raise one on a socket, so that branch is
+/// tested on send_with_retry() alone.
 bool send_whole(NativeSocket socket,
                 std::span<const std::byte> packet,
                 const sockaddr_storage& to,
                 AddressLength length) noexcept {
-    using Clock = std::chrono::steady_clock;
-    const auto deadline = Clock::now() + std::chrono::milliseconds(UdpReceiver::k_send_timeout_ms);
-    while (true) {
-        const std::ptrdiff_t sent = send_to(socket, packet, to, length);
-        if (sent >= 0) { return static_cast<size_t>(sent) == packet.size(); }
-        const int error = last_error();
-        if (is_interrupted(error)) { continue; }
-        if (!would_block(error)) { return false; }
-        const auto left =
-            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
-        if (left.count() <= 0) { return false; }
-        if (!wait_writable(socket, static_cast<int>(left.count()))) { return false; }
-    }
+    using detail::SendAttempt;
+    return detail::send_with_retry(
+        [&]() noexcept {
+            const std::ptrdiff_t sent = send_to(socket, packet, to, length);
+            if (sent >= 0) {
+                return static_cast<size_t>(sent) == packet.size() ? SendAttempt::Sent
+                                                                  : SendAttempt::Failed;
+            }
+            const int error = last_error();
+            if (is_interrupted(error)) { return SendAttempt::Interrupted; }
+            return would_block(error) ? SendAttempt::WouldBlock : SendAttempt::Failed;
+        },
+        [&](std::chrono::milliseconds left) noexcept {
+            return wait_writable(socket, static_cast<int>(left.count()));
+        },
+        []() noexcept { return std::chrono::steady_clock::now(); },
+        std::chrono::milliseconds(UdpReceiver::k_send_timeout_ms));
 }
 
 /// A numeric IPv4 or IPv6 address and @p port as a socket address; nullopt when @p text is

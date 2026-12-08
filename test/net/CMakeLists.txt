@@ -14,6 +14,11 @@ if(NOT TANH_OPERATING_SYSTEM STREQUAL "Emscripten")
 	target_sources(${PROJECT_NAME} PRIVATE test_Udp.cpp)
 endif()
 
+# The retry of a send on a full send buffer, on its own: a private header of the component
+# (src/net), driven with scripted attempts and a clock of the test's.
+target_sources(${PROJECT_NAME} PRIVATE test_SendRetry.cpp)
+target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../src/net)
+
 if(TANH_NET_HTTP)
 	# The transfer tests drive TestHttpServer, which is POSIX sockets; Windows would
 	# need a Winsock port of the fixture server. The WinHTTP backend itself is built

@@ -806,7 +806,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   once. With several threads sending on one socket, another thread could take the room the
   wait had just reported, and the send failed although `k_send_timeout_ms` had not passed
   (seen on the Android emulator: `NetUdp.SendsFromSeveralThreadsWhileItsThreadReceivesAndReplies`
-  lost two of 125 sends). The wait is now repeated until that time is up.
+  lost two of 125 sends). The wait is now repeated until that time is up. Tests:
+  `NetUdpSendRetry.*`, on the retry alone with scripted sends and a clock of the test's.
 
 - `AudioDeviceManager` handed miniaudio its data and notification callbacks through a cast of
   functions declared with `void` pointers. Calling a function through a pointer of another
