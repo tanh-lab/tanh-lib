@@ -16,6 +16,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -267,6 +268,17 @@ public:
     void remove_routing(std::string_view source_id, std::string_view target_id);
     void remove_routing(uint32_t routing_id);
 
+    /// Remove every routing `remove` returns true for, then add `additions`,
+    /// as one change: one schedule rebuild, so every audio block sees either
+    /// the old set or the new one, and the caller waits for the audio thread
+    /// once instead of once per routing. Each addition is checked like
+    /// add_routing() against the set left after the removals (and the
+    /// additions before it). Returns one id per addition, in order:
+    /// k_invalid_routing_id where it was rejected. Not real-time safe.
+    std::vector<uint32_t> replace_routings(
+        const std::function<bool(const ModulationRouting&)>& remove,
+        std::span<const ModulationRouting> additions);
+
     // Update routing depth without schedule rebuild. Thread-safe.
     // Returns false if the routing was not found.
     bool update_routing_depth(std::string_view source_id,
@@ -362,6 +374,8 @@ private:
     bool resolve_routing_target_with_lock(std::string_view id);
 
     // Routing lookup helpers — must be called with m_writer_mutex held.
+    // add_routing() without the rebuild: the checks, then the append.
+    uint32_t add_routing_no_rebuild_with_lock(const ModulationRouting& routing);
     ModulationRouting* find_user_routing_with_lock(std::string_view source_id,
                                                    std::string_view target_id);
     ModulationRouting* find_user_routing_with_lock(uint32_t routing_id);
