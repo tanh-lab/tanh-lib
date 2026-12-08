@@ -1,18 +1,24 @@
 #include <gtest/gtest.h>
 #include <tanh/core/Numbers.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifndef _WIN32
@@ -20,6 +26,15 @@
 #include <sys/resource.h>
 #endif
 
+#if defined(THL_PLATFORM_IOS)
+#include <TargetConditionals.h>  // TARGET_OS_SIMULATOR
+#endif
+
+#if defined(THL_PLATFORM_LINUX)
+#include <unistd.h>  // getpid(): the playback stream of this process in /proc/asound
+#endif
+
+#include "tanh/audio-io/AudioBackend.h"
 #include "tanh/audio-io/AudioDeviceInfo.h"
 #include "tanh/audio-io/AudioDeviceManager.h"
 #include "tanh/audio-io/AudioFileLoader.h"
@@ -97,6 +112,137 @@ TEST(AudioDeviceManager, StopWithoutStart) {
     AudioDeviceManager manager;
     // Calling stop without start should be safe
     manager.stop_playback();
+}
+
+// =============================================================================
+// AudioBackend Tests
+// =============================================================================
+
+namespace {
+// A backend miniaudio does not build on this platform.
+#if defined(THL_PLATFORM_WINDOWS)
+constexpr AudioBackend k_unbuilt_backend = AudioBackend::CoreAudio;
+#else
+constexpr AudioBackend k_unbuilt_backend = AudioBackend::Wasapi;
+#endif
+}  // namespace
+
+TEST(AudioBackend, NamesAreTheLowerCaseBackendNames) {
+    const std::array<std::pair<AudioBackend, std::string_view>, 14> expected{{
+        {AudioBackend::Wasapi, "wasapi"},
+        {AudioBackend::DirectSound, "directsound"},
+        {AudioBackend::WinMM, "winmm"},
+        {AudioBackend::CoreAudio, "coreaudio"},
+        {AudioBackend::Sndio, "sndio"},
+        {AudioBackend::Audio4, "audio4"},
+        {AudioBackend::Oss, "oss"},
+        {AudioBackend::PulseAudio, "pulseaudio"},
+        {AudioBackend::Alsa, "alsa"},
+        {AudioBackend::Jack, "jack"},
+        {AudioBackend::AAudio, "aaudio"},
+        {AudioBackend::OpenSL, "opensl"},
+        {AudioBackend::WebAudio, "webaudio"},
+        {AudioBackend::Null, "null"},
+    }};
+    for (const auto& [backend, name] : expected) {
+        EXPECT_EQ(audio_backend_to_string(backend), name);
+    }
+}
+
+TEST(AudioBackend, EveryNameParsesBack) {
+    for (int i = 0; i <= static_cast<int>(AudioBackend::Null); ++i) {
+        const auto backend = static_cast<AudioBackend>(i);
+        EXPECT_EQ(audio_backend_from_string(audio_backend_to_string(backend)), backend)
+            << audio_backend_to_string(backend);
+    }
+}
+
+TEST(AudioBackend, ParsingIgnoresCase) {
+    EXPECT_EQ(audio_backend_from_string("ALSA"), AudioBackend::Alsa);
+    EXPECT_EQ(audio_backend_from_string("PulseAudio"), AudioBackend::PulseAudio);
+    EXPECT_EQ(audio_backend_from_string("CoreAudio"), AudioBackend::CoreAudio);
+}
+
+TEST(AudioBackend, UnknownNamesGiveNullopt) {
+    EXPECT_EQ(audio_backend_from_string(""), std::nullopt);
+    EXPECT_EQ(audio_backend_from_string("pipewire"), std::nullopt);
+    EXPECT_EQ(audio_backend_from_string("custom"), std::nullopt);
+    EXPECT_EQ(audio_backend_from_string("als"), std::nullopt);
+    EXPECT_EQ(audio_backend_from_string("alsa "), std::nullopt);
+}
+
+TEST(AudioDeviceManager, NullBackendInitialisesAndReportsDevices) {
+#if defined(THL_PLATFORM_EMSCRIPTEN)
+    GTEST_SKIP() << "miniaudio has no null backend on Emscripten";
+#endif
+    const std::array backends{AudioBackend::Null};
+    const AudioDeviceManager manager(backends);
+    ASSERT_TRUE(manager.is_context_initialised());
+    EXPECT_EQ(manager.backend(), AudioBackend::Null);
+    EXPECT_FALSE(manager.enumerate_output_devices().empty());
+    EXPECT_FALSE(manager.enumerate_input_devices().empty());
+}
+
+TEST(AudioDeviceManager, BackendNotBuiltLeavesContextUninitialised) {
+    const std::array backends{k_unbuilt_backend};
+    const AudioDeviceManager manager(backends);
+    EXPECT_FALSE(manager.is_context_initialised());
+    EXPECT_EQ(manager.backend(), std::nullopt);
+    EXPECT_TRUE(manager.enumerate_output_devices().empty());
+}
+
+TEST(AudioDeviceManager, BackendNotBuiltFallsThroughToNext) {
+#if defined(THL_PLATFORM_EMSCRIPTEN)
+    GTEST_SKIP() << "miniaudio has no null backend on Emscripten";
+#endif
+    const std::array backends{k_unbuilt_backend, AudioBackend::Null};
+    const AudioDeviceManager manager(backends);
+    ASSERT_TRUE(manager.is_context_initialised());
+    EXPECT_EQ(manager.backend(), AudioBackend::Null);
+}
+
+TEST(AudioDeviceManager, EmptyBackendListBehavesLikeDefault) {
+    const AudioDeviceManager default_order;
+    const AudioDeviceManager empty_list(std::span<const AudioBackend>{});
+    EXPECT_EQ(empty_list.is_context_initialised(), default_order.is_context_initialised());
+    EXPECT_EQ(empty_list.backend(), default_order.backend());
+}
+
+TEST(AudioDeviceManager, DefaultConstructorReportsItsBackend) {
+    const AudioDeviceManager manager;
+    EXPECT_EQ(manager.backend().has_value(), manager.is_context_initialised());
+}
+
+// Whichever backends initialise here, each one asked for alone is the one reported, so the
+// mapping to and from miniaudio's backends cannot swap two of them.
+TEST(AudioDeviceManager, BackendAskedForAloneIsTheOneReported) {
+    for (int i = 0; i <= static_cast<int>(AudioBackend::Null); ++i) {
+        const auto asked = static_cast<AudioBackend>(i);
+        const std::array backends{asked};
+        const AudioDeviceManager manager(backends);
+        if (manager.is_context_initialised()) {
+            EXPECT_EQ(manager.backend(), asked) << audio_backend_to_string(asked);
+        } else {
+            EXPECT_EQ(manager.backend(), std::nullopt) << audio_backend_to_string(asked);
+        }
+    }
+}
+
+TEST(AudioDeviceManager, FirstListedBackendThatInitialisesWins) {
+#if defined(THL_PLATFORM_EMSCRIPTEN)
+    GTEST_SKIP() << "miniaudio has no null backend on Emscripten";
+#endif
+    const std::optional<AudioBackend> found = AudioDeviceManager{}.backend();
+    if (!found.has_value() || *found == AudioBackend::Null) {
+        GTEST_SKIP() << "needs a backend other than null that initialises here";
+    }
+    const AudioBackend real = *found;
+
+    const std::array null_first{AudioBackend::Null, real};
+    EXPECT_EQ(AudioDeviceManager(null_first).backend(), AudioBackend::Null);
+
+    const std::array real_first{real, AudioBackend::Null};
+    EXPECT_EQ(AudioDeviceManager(real_first).backend(), real);
 }
 
 // =============================================================================
@@ -224,6 +370,374 @@ TEST(AudioDeviceManager, ConcurrentCallbackModification) {
     // Verify operations completed without crashing
     EXPECT_GT(add_count.load(), 0);
     EXPECT_GT(remove_count.load(), 0);
+}
+
+// =============================================================================
+// Device Role Tests (miniaudio's null backend, no hardware)
+// =============================================================================
+
+namespace {
+
+using DeviceRoles = AudioDeviceManager::DeviceRoles;
+
+static_assert((DeviceRoles::Playback | DeviceRoles::Capture | DeviceRoles::Duplex) ==
+              DeviceRoles::All);
+static_assert((DeviceRoles::All & DeviceRoles::Duplex) == DeviceRoles::Duplex);
+static_assert((DeviceRoles::Playback & DeviceRoles::Capture) == DeviceRoles::None);
+
+/// Counts its calls; process() runs on the device's own thread, so the counts are atomic.
+class CountingCallback : public AudioIODeviceCallback {
+public:
+    std::atomic<int> m_prepare_calls{0};
+    std::atomic<int> m_process_calls{0};
+
+    void prepare_to_play(uint32_t /*sample_rate*/, uint32_t /*buffer_size*/) override {
+        m_prepare_calls.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void process(float* output_buffer,
+                 const float* /*input_buffer*/,
+                 uint32_t frame_count,
+                 uint32_t /*num_input_channels*/,
+                 uint32_t num_output_channels) override {
+        if (output_buffer != nullptr) {
+            std::fill_n(output_buffer, frame_count * num_output_channels, 0.0f);
+        }
+        m_process_calls.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void release_resources() override {}
+};
+
+/// Holds the audio thread once, in its first block, for longer than a device's buffer: the
+/// device overruns (capture) or runs dry (playback) meanwhile. Counts its calls as above.
+class StallingCallback : public AudioIODeviceCallback {
+public:
+    explicit StallingCallback(std::chrono::milliseconds stall) : m_stall(stall) {}
+
+    std::atomic<int> m_process_calls{0};
+
+    void prepare_to_play(uint32_t /*sample_rate*/, uint32_t /*buffer_size*/) override {}
+
+    void process(float* output_buffer,
+                 const float* /*input_buffer*/,
+                 uint32_t frame_count,
+                 uint32_t /*num_input_channels*/,
+                 uint32_t num_output_channels) override {
+        if (output_buffer != nullptr) {
+            std::fill_n(output_buffer, frame_count * num_output_channels, 0.0f);
+        }
+        if (m_process_calls.fetch_add(1, std::memory_order_relaxed) == 0) {
+            std::this_thread::sleep_for(m_stall);
+        }
+    }
+
+    void release_resources() override {}
+
+private:
+    std::chrono::milliseconds m_stall;
+};
+
+/// Waits until @p callback has processed a block, for at most five seconds.
+bool wait_for_process(const CountingCallback& callback) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (callback.m_process_calls.load(std::memory_order_relaxed) == 0) {
+        if (std::chrono::steady_clock::now() >= deadline) { return false; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
+}
+
+}  // namespace
+
+/// A manager on the null backend with its input and output device.
+class AudioDeviceManagerRoles : public ::testing::Test {
+protected:
+    void SetUp() override {
+#if defined(THL_PLATFORM_EMSCRIPTEN)
+        GTEST_SKIP() << "miniaudio has no null backend on Emscripten";
+#endif
+        ASSERT_TRUE(m_manager.is_context_initialised());
+        const auto inputs = m_manager.enumerate_input_devices();
+        const auto outputs = m_manager.enumerate_output_devices();
+        ASSERT_FALSE(inputs.empty());
+        ASSERT_FALSE(outputs.empty());
+        m_input = inputs.front();
+        m_output = outputs.front();
+    }
+
+    static constexpr std::array k_backends{AudioBackend::Null};
+    static constexpr uint32_t k_sample_rate = 48000;
+    static constexpr uint32_t k_buffer_size = 256;
+    static constexpr uint32_t k_channels = 2;
+
+    AudioDeviceManager m_manager{k_backends};
+    AudioDeviceInfo m_input;
+    AudioDeviceInfo m_output;
+};
+
+TEST_F(AudioDeviceManagerRoles, DuplexAloneOpensOnlyTheDuplexDevice) {
+    CountingCallback playback;
+    CountingCallback capture;
+    CountingCallback duplex;
+    m_manager.add_playback_callback(&playback);
+    m_manager.add_capture_callback(&capture);
+    m_manager.add_duplex_callback(&duplex);
+
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::None);
+    ASSERT_TRUE(m_manager.initialise(&m_input,
+                                     &m_output,
+                                     k_sample_rate,
+                                     k_buffer_size,
+                                     k_channels,
+                                     k_channels,
+                                     DeviceRoles::Duplex));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::Duplex);
+    EXPECT_EQ(m_manager.get_num_input_channels(), k_channels);
+    EXPECT_EQ(m_manager.get_num_output_channels(), k_channels);
+    EXPECT_EQ(duplex.m_prepare_calls.load(), 1);
+    EXPECT_EQ(playback.m_prepare_calls.load(), 0);
+    EXPECT_EQ(capture.m_prepare_calls.load(), 0);
+
+    EXPECT_FALSE(m_manager.start_playback());
+    EXPECT_FALSE(m_manager.start_capture());
+    ASSERT_TRUE(m_manager.start_duplex());
+    EXPECT_TRUE(wait_for_process(duplex));
+    m_manager.stop_duplex();
+
+    EXPECT_EQ(playback.m_process_calls.load(), 0);
+    EXPECT_EQ(capture.m_process_calls.load(), 0);
+
+    m_manager.remove_playback_callback(&playback);
+    m_manager.remove_capture_callback(&capture);
+    m_manager.remove_duplex_callback(&duplex);
+}
+
+TEST_F(AudioDeviceManagerRoles, DefaultOpensEveryRoleTheDevicesAllow) {
+    ASSERT_TRUE(
+        m_manager
+            .initialise(&m_input, &m_output, k_sample_rate, k_buffer_size, k_channels, k_channels));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::All);
+
+    ASSERT_TRUE(
+        m_manager.initialise(nullptr, &m_output, k_sample_rate, k_buffer_size, 0, k_channels));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::Playback);
+
+    ASSERT_TRUE(
+        m_manager.initialise(&m_input, nullptr, k_sample_rate, k_buffer_size, k_channels, 0));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::Capture);
+}
+
+TEST_F(AudioDeviceManagerRoles, RolesNotRequestedStayClosed) {
+    ASSERT_TRUE(m_manager.initialise(&m_input,
+                                     &m_output,
+                                     k_sample_rate,
+                                     k_buffer_size,
+                                     k_channels,
+                                     k_channels,
+                                     DeviceRoles::Playback | DeviceRoles::Capture));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::Playback | DeviceRoles::Capture);
+    EXPECT_FALSE(m_manager.start_duplex());
+}
+
+TEST_F(AudioDeviceManagerRoles, RolesThatCannotOpenFailCleanly) {
+    CountingCallback duplex;
+    m_manager.add_duplex_callback(&duplex);
+
+    // Open everything first: a failed initialise() must not leave any of it open.
+    ASSERT_TRUE(
+        m_manager
+            .initialise(&m_input, &m_output, k_sample_rate, k_buffer_size, k_channels, k_channels));
+    ASSERT_EQ(m_manager.open_device_roles(), DeviceRoles::All);
+    const int prepared_before = duplex.m_prepare_calls.load();
+
+    // Duplex needs an input device.
+    EXPECT_FALSE(m_manager.initialise(nullptr,
+                                      &m_output,
+                                      k_sample_rate,
+                                      k_buffer_size,
+                                      0,
+                                      k_channels,
+                                      DeviceRoles::Duplex));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::None);
+    EXPECT_FALSE(m_manager.start_duplex());
+    EXPECT_FALSE(m_manager.start_playback());
+
+    // No role at all.
+    EXPECT_FALSE(m_manager.initialise(&m_input,
+                                      &m_output,
+                                      k_sample_rate,
+                                      k_buffer_size,
+                                      k_channels,
+                                      k_channels,
+                                      DeviceRoles::None));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::None);
+
+    EXPECT_EQ(duplex.m_prepare_calls.load(), prepared_before);
+    EXPECT_EQ(duplex.m_process_calls.load(), 0);
+    m_manager.remove_duplex_callback(&duplex);
+}
+
+TEST_F(AudioDeviceManagerRoles, OpenRolesFollowShutdownAndInitialise) {
+    ASSERT_TRUE(
+        m_manager
+            .initialise(&m_input, &m_output, k_sample_rate, k_buffer_size, k_channels, k_channels));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::All);
+
+    m_manager.shutdown();
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::None);
+
+    ASSERT_TRUE(m_manager.initialise(&m_input,
+                                     &m_output,
+                                     k_sample_rate,
+                                     k_buffer_size,
+                                     k_channels,
+                                     k_channels,
+                                     DeviceRoles::Duplex));
+    EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::Duplex);
+}
+
+// =============================================================================
+// Share Mode Tests
+// =============================================================================
+
+using ShareMode = AudioDeviceManager::ShareMode;
+
+/// The null backend's devices again: it ignores the share mode, so both modes open.
+class AudioDeviceManagerShareMode : public AudioDeviceManagerRoles {};
+
+TEST_F(AudioDeviceManagerShareMode, BothModesOpenTheDuplexDeviceOnTheNullBackend) {
+    for (const ShareMode mode : {ShareMode::Shared, ShareMode::Exclusive}) {
+        CountingCallback duplex;
+        m_manager.add_duplex_callback(&duplex);
+
+        ASSERT_TRUE(m_manager.initialise(&m_input,
+                                         &m_output,
+                                         k_sample_rate,
+                                         k_buffer_size,
+                                         k_channels,
+                                         k_channels,
+                                         DeviceRoles::Duplex,
+                                         mode));
+        EXPECT_EQ(m_manager.open_device_roles(), DeviceRoles::Duplex);
+        ASSERT_TRUE(m_manager.start_duplex());
+        EXPECT_TRUE(wait_for_process(duplex));
+        m_manager.stop_duplex();
+
+        m_manager.remove_duplex_callback(&duplex);
+        m_manager.shutdown();
+    }
+}
+
+// The backends whose miniaudio device has no exclusive mode refuse it with
+// MA_SHARE_MODE_NOT_SUPPORTED (miniaudio 0.11.24), so the setting is seen to reach the device
+// there: in the iOS simulator and macOS (Core Audio) and on a desktop with a sound server
+// (PulseAudio, JACK). Nothing opens, so nothing plays.
+TEST(AudioDeviceManager, ExclusiveFailsWhereTheBackendHasNoExclusiveMode) {
+#if defined(THL_PLATFORM_IOS) && TARGET_OS_SIMULATOR
+    // On the simulator, listing the devices after the tests above have started and stopped
+    // some ends, in some runs, in an abort inside AudioToolbox: AURemoteIO's RPC to the
+    // simulator's audio server times out after 10 s (_ReportRPCTimeout). macOS runs this test
+    // on the same backend.
+    GTEST_SKIP() << "the iOS simulator's audio server can time out while the devices are listed";
+#endif
+    AudioDeviceManager manager;
+    const std::optional<AudioBackend> backend = manager.backend();
+    const std::array without_exclusive_mode{AudioBackend::PulseAudio,
+                                            AudioBackend::Jack,
+                                            AudioBackend::CoreAudio,
+                                            AudioBackend::WinMM,
+                                            AudioBackend::Audio4,
+                                            AudioBackend::OpenSL,
+                                            AudioBackend::WebAudio};
+    if (!backend.has_value() ||
+        std::find(without_exclusive_mode.begin(), without_exclusive_mode.end(), *backend) ==
+            without_exclusive_mode.end()) {
+        GTEST_SKIP() << "needs a default backend without exclusive mode, have "
+                     << (backend.has_value() ? audio_backend_to_string(*backend) : "none");
+    }
+    const auto outputs = manager.enumerate_output_devices();
+    if (outputs.empty()) { GTEST_SKIP() << "no output device"; }
+
+    EXPECT_FALSE(manager.initialise(nullptr,
+                                    &outputs.front(),
+                                    48000,
+                                    256,
+                                    0,
+                                    2,
+                                    AudioDeviceManager::DeviceRoles::Playback,
+                                    ShareMode::Exclusive));
+    EXPECT_EQ(manager.open_device_roles(), AudioDeviceManager::DeviceRoles::None);
+}
+
+// =============================================================================
+// Xrun Tests
+// =============================================================================
+
+// Only ALSA's xruns are counted (XrunMonitor.* drives the counting itself): on the null backend
+// every role reads 0, open or not, running or stopped.
+TEST_F(AudioDeviceManagerRoles, NoXrunsAreReportedOnTheNullBackend) {
+    using XrunCounts = AudioDeviceManager::XrunCounts;
+    using Role = AudioDeviceManager::DeviceRole;
+    constexpr std::array k_roles{Role::Playback, Role::Capture, Role::Duplex};
+    for (const Role role : k_roles) { EXPECT_EQ(m_manager.xrun_counts(role), XrunCounts{}); }
+
+    CountingCallback duplex;
+    m_manager.add_duplex_callback(&duplex);
+    ASSERT_TRUE(m_manager.initialise(&m_input,
+                                     &m_output,
+                                     k_sample_rate,
+                                     k_buffer_size,
+                                     k_channels,
+                                     k_channels,
+                                     DeviceRoles::Duplex));
+    ASSERT_TRUE(m_manager.start_duplex());
+    EXPECT_TRUE(wait_for_process(duplex));
+    for (const Role role : k_roles) { EXPECT_EQ(m_manager.xrun_counts(role), XrunCounts{}); }
+    m_manager.stop_duplex();
+    m_manager.remove_duplex_callback(&duplex);
+    for (const Role role : k_roles) { EXPECT_EQ(m_manager.xrun_counts(role), XrunCounts{}); }
+}
+
+// The null backend keeps time (it waits out each period), so a block held for 200 ms, far past
+// its buffer of 256-frame periods at 48 kHz, makes the next callback late. Only the lower bound
+// is checked: a loaded runner may make more callbacks late.
+TEST_F(AudioDeviceManagerRoles, ACallbackHeldPastTheBufferMakesTheNextOneLate) {
+    using Role = AudioDeviceManager::DeviceRole;
+    StallingCallback duplex(std::chrono::milliseconds(200));
+    m_manager.add_duplex_callback(&duplex);
+    ASSERT_TRUE(m_manager.initialise(&m_input,
+                                     &m_output,
+                                     k_sample_rate,
+                                     k_buffer_size,
+                                     k_channels,
+                                     k_channels,
+                                     DeviceRoles::Duplex));
+    EXPECT_EQ(m_manager.late_callback_count(Role::Duplex), 0u);
+    ASSERT_TRUE(m_manager.start_duplex());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (duplex.m_process_calls.load(std::memory_order_relaxed) < 3 &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    m_manager.stop_duplex();
+    m_manager.remove_duplex_callback(&duplex);
+
+    ASSERT_GE(duplex.m_process_calls.load(), 3) << "the callbacks did not resume after the hold";
+    EXPECT_GE(m_manager.late_callback_count(Role::Duplex), 1u);
+    EXPECT_EQ(m_manager.late_callback_count(Role::Playback), 0u);  // not open
+    EXPECT_EQ(m_manager.late_callback_count(Role::Capture), 0u);
+    EXPECT_EQ(m_manager.xrun_counts(Role::Duplex), AudioDeviceManager::XrunCounts{});
+
+    // Kept after a stop; the next initialise() starts from 0.
+    ASSERT_TRUE(m_manager.initialise(&m_input,
+                                     &m_output,
+                                     k_sample_rate,
+                                     k_buffer_size,
+                                     k_channels,
+                                     k_channels,
+                                     DeviceRoles::Duplex));
+    EXPECT_EQ(m_manager.late_callback_count(Role::Duplex), 0u);
 }
 
 // =============================================================================
@@ -425,6 +939,183 @@ TEST(HardwareTests, DISABLED_FullDuplex) {
 
     std::cout << "Duplex process calls: " << callback.m_process_call_count << "\n";
     EXPECT_GT(callback.m_process_call_count, 0);
+}
+
+// The whole path of an ALSA xrun, which no backend in CI can give: the first ALSA capture
+// device, its thread held for 500 ms in the first block (far past a 256-frame buffer), must
+// overrun, and miniaudio's recovery must reach xrun_counts(). Captures only; nothing plays.
+// On a Raspberry Pi without a sound server, or wherever an ALSA capture device opens:
+//   test_audio_io --gtest_also_run_disabled_tests
+//       --gtest_filter='HardwareTests.DISABLED_AlsaCaptureOverrunIsCounted'
+TEST(HardwareTests, DISABLED_AlsaCaptureOverrunIsCounted) {
+    using Role = AudioDeviceManager::DeviceRole;
+    const std::array backends{AudioBackend::Alsa};
+    AudioDeviceManager manager(backends);
+    if (!manager.backend()) { GTEST_SKIP() << "ALSA did not initialise"; }
+    const auto inputs = manager.enumerate_input_devices();
+    if (inputs.empty()) { GTEST_SKIP() << "no ALSA capture device"; }
+    std::cout << "\nUsing input device: " << inputs[0].m_name << "\n";
+
+    StallingCallback capture(std::chrono::milliseconds(500));
+    manager.add_capture_callback(&capture);
+    ASSERT_TRUE(manager.initialise(&inputs[0],
+                                   nullptr,
+                                   48000,
+                                   256,
+                                   1,
+                                   0,
+                                   AudioDeviceManager::DeviceRoles::Capture));
+    ASSERT_TRUE(manager.start_capture());
+    std::this_thread::sleep_for(std::chrono::seconds(1));  // the stall and some blocks after it
+    manager.stop_capture();
+    manager.remove_capture_callback(&capture);
+
+    const AudioDeviceManager::XrunCounts counts = manager.xrun_counts(Role::Capture);
+    std::cout << "Capture: " << capture.m_process_calls.load() << " blocks, " << counts.m_overruns
+              << " overruns\n";
+    EXPECT_GE(counts.m_overruns, 1u);
+    EXPECT_EQ(counts.m_underruns, 0u);
+}
+
+#if defined(THL_PLATFORM_LINUX)
+namespace {
+
+/// A field of a /proc/asound status or hw_params file ("hw_ptr      : 10566594",
+/// "buffer_size: 192"), if the file has it.
+std::optional<int64_t> proc_asound_field(const std::filesystem::path& file, std::string_view name) {
+    std::ifstream in(file);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind(name, 0) != 0) { continue; }
+        const size_t colon = line.find(':');
+        if (colon == std::string::npos) { continue; }
+        try {
+            return std::stoll(line.substr(colon + 1));
+        } catch (const std::exception&) { return std::nullopt; }
+    }
+    return std::nullopt;
+}
+
+/// The status file of the playback stream this process runs on an ALSA card, and its ring.
+struct ProcPlaybackStream {
+    std::filesystem::path m_status;
+    int64_t m_ring = 0;
+};
+
+std::optional<ProcPlaybackStream> running_playback_stream() {
+    const auto pid = static_cast<int64_t>(getpid());
+    std::error_code error;
+    for (const auto& card : std::filesystem::directory_iterator("/proc/asound", error)) {
+        if (card.path().filename().string().rfind("card", 0) != 0) { continue; }
+        for (const auto& pcm : std::filesystem::directory_iterator(card.path(), error)) {
+            const std::string name = pcm.path().filename().string();
+            if (name.rfind("pcm", 0) != 0 || name.back() != 'p') { continue; }
+            for (const auto& sub : std::filesystem::directory_iterator(pcm.path(), error)) {
+                const std::filesystem::path status = sub.path() / "status";
+                std::ifstream in(status);
+                const std::string text((std::istreambuf_iterator<char>(in)),
+                                       std::istreambuf_iterator<char>());
+                if (text.find("state: RUNNING") == std::string::npos ||
+                    proc_asound_field(status, "owner_pid") != pid) {
+                    continue;
+                }
+                const auto ring = proc_asound_field(sub.path() / "hw_params", "buffer_size");
+                if (ring) { return ProcPlaybackStream{.m_status = status, .m_ring = *ring}; }
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+#endif
+
+// The playback lead (#156) on a real ALSA card. miniaudio starts the playback PCM on an empty
+// ring and never stops it, so without the lead the writes stay behind the hardware for the whole
+// run (appl_ptr below hw_ptr in /proc/asound) and it plays stale frames; with it they are ahead,
+// and the start's correction is no underrun. A playback and a duplex device in turn, raw hw:
+// (exclusive) at 64-frame periods, playing silence. Wherever an ALSA card opens exclusive (the
+// phonograph's Pi with its service stopped); TANH_TEST_ALSA_DEVICE picks the card by a part of
+// its name, else the first:
+//   TANH_TEST_ALSA_DEVICE=Scarlett test_audio_io --gtest_also_run_disabled_tests
+//       --gtest_filter='HardwareTests.DISABLED_AlsaPlaybackWritesStayAheadOfTheHardware'
+TEST(HardwareTests, DISABLED_AlsaPlaybackWritesStayAheadOfTheHardware) {
+#if !defined(THL_PLATFORM_LINUX)
+    GTEST_SKIP() << "ALSA and /proc/asound are Linux's";
+#else
+    using Role = AudioDeviceManager::DeviceRole;
+    using Roles = AudioDeviceManager::DeviceRoles;
+    const std::array backends{AudioBackend::Alsa};
+    AudioDeviceManager manager(backends);
+    if (!manager.backend()) { GTEST_SKIP() << "ALSA did not initialise"; }
+    const char* const wanted = std::getenv("TANH_TEST_ALSA_DEVICE");
+    const auto pick = [wanted](const std::vector<AudioDeviceInfo>& devices) {
+        const auto it = std::find_if(devices.begin(), devices.end(), [wanted](const auto& d) {
+            return wanted == nullptr || d.m_name.find(wanted) != std::string::npos;
+        });
+        return it == devices.end() ? std::optional<AudioDeviceInfo>{} : std::optional(*it);
+    };
+    const auto output = pick(manager.enumerate_output_devices());
+    if (!output) {
+        GTEST_SKIP() << "no ALSA playback device" << (wanted ? " like " : "")
+                     << (wanted ? wanted : "");
+    }
+    const auto input = pick(manager.enumerate_input_devices());
+    std::cout << "\nUsing output device: " << output->m_name << "\n";
+
+    for (const Role role : {Role::Playback, Role::Duplex}) {
+        const bool duplex = role == Role::Duplex;
+        if (duplex && !input) {
+            std::cout << "No matching capture device: no duplex\n";
+            continue;
+        }
+        SCOPED_TRACE(duplex ? "duplex" : "playback");
+        CountingCallback callback;
+        if (duplex) {
+            manager.add_duplex_callback(&callback);
+        } else {
+            manager.add_playback_callback(&callback);
+        }
+        ASSERT_TRUE(manager.initialise(duplex ? &*input : nullptr,
+                                       &*output,
+                                       48000,
+                                       64,
+                                       duplex ? 2 : 0,
+                                       2,
+                                       duplex ? Roles::Duplex : Roles::Playback,
+                                       AudioDeviceManager::ShareMode::Exclusive));
+        ASSERT_TRUE(duplex ? manager.start_duplex() : manager.start_playback());
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));  // past the start
+
+        const std::optional<ProcPlaybackStream> stream = running_playback_stream();
+        int64_t lowest = std::numeric_limits<int64_t>::max();
+        int64_t highest = std::numeric_limits<int64_t>::min();
+        int samples = 0;
+        for (int i = 0; stream && i < 2000; ++i) {
+            const auto hw = proc_asound_field(stream->m_status, "hw_ptr");
+            const auto appl = proc_asound_field(stream->m_status, "appl_ptr");
+            if (!hw || !appl) { continue; }
+            lowest = std::min(lowest, *appl - *hw);
+            highest = std::max(highest, *appl - *hw);
+            ++samples;
+        }
+        const AudioDeviceManager::XrunCounts counts = manager.xrun_counts(role);
+        if (duplex) {
+            manager.stop_duplex();
+            manager.remove_duplex_callback(&callback);
+        } else {
+            manager.stop_playback();
+            manager.remove_playback_callback(&callback);
+        }
+        ASSERT_TRUE(stream) << "no running playback stream of this process in /proc/asound";
+        ASSERT_GT(samples, 0);
+        std::cout << (duplex ? "Duplex" : "Playback") << ": ring " << stream->m_ring
+                  << ", appl_ptr - hw_ptr " << lowest << " ... " << highest << " over " << samples
+                  << " samples, " << counts.m_underruns << " underruns\n";
+        EXPECT_GT(lowest, 0) << "the writes fell behind the hardware";
+        EXPECT_EQ(counts.m_underruns, 0u) << "the start's correction counted as an underrun";
+    }
+#endif
 }
 
 // =============================================================================

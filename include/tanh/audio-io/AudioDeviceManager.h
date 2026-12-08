@@ -9,8 +9,11 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <span>
 #include <vector>
 
+#include "AudioBackend.h"
 #include "AudioDeviceInfo.h"
 #include "AudioIODeviceCallback.h"
 
@@ -82,7 +85,8 @@ TANH_API bool is_classic_bluetooth_connected();
  * 1. Construct an AudioDeviceManager (initialises the audio context)
  * 2. Enumerate available devices using enumerateInputDevices() /
  * enumerateOutputDevices()
- * 3. Call initialise() with the desired device configuration
+ * 3. Call initialise() with the desired device configuration and, if only some
+ *    kinds of callback are used, the DeviceRoles to open
  * 4. Register callbacks using addPlaybackCallback(), addCaptureCallback(),
  *    and/or addDuplexCallback()
  * 5. Call startPlayback() (and optionally startCapture()/startDuplex())
@@ -141,6 +145,86 @@ public:
     enum class DeviceRole { Playback, Capture, Duplex };
 
     /**
+     * @brief A set of device roles: which devices initialise() opens.
+     *
+     * Combine roles with `|` and test for one with `&`:
+     *
+     * @code
+     * using Roles = AudioDeviceManager::DeviceRoles;
+     * const Roles roles = Roles::Playback | Roles::Capture;
+     * const bool has_duplex = (roles & Roles::Duplex) != Roles::None;  // false
+     * @endcode
+     *
+     * A caller that registers only a duplex callback asks for `Duplex` alone, so the card is
+     * not also held by an idle playback and an idle capture device (on raw ALSA without dmix
+     * those two would keep the duplex device from opening at all).
+     *
+     * @see initialise()
+     * @see open_device_roles()
+     */
+    enum class DeviceRoles : uint8_t {
+        None = 0,      ///< No role.
+        Playback = 1,  ///< The playback device; needs an output device.
+        Capture = 2,   ///< The capture device; needs an input device.
+        Duplex = 4,    ///< The duplex device; needs an input and an output device.
+        All = 7,       ///< Every role the given devices allow (initialise()'s default).
+    };
+
+    /// The union of two role sets.
+    friend constexpr DeviceRoles operator|(DeviceRoles lhs, DeviceRoles rhs) {
+        // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange) every bit mix is a set
+        return static_cast<DeviceRoles>(static_cast<uint8_t>(lhs) | static_cast<uint8_t>(rhs));
+    }
+
+    /// The intersection of two role sets.
+    friend constexpr DeviceRoles operator&(DeviceRoles lhs, DeviceRoles rhs) {
+        // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange) every bit mix is a set
+        return static_cast<DeviceRoles>(static_cast<uint8_t>(lhs) & static_cast<uint8_t>(rhs));
+    }
+
+    /**
+     * @brief How the devices initialise() opens share the hardware: miniaudio's share mode.
+     *
+     * Exclusive gives the device to this process alone. Which backends honour it
+     * (miniaudio 0.11.24):
+     * - ALSA: a device enumerated as `:card,dev` (miniaudio's default enumeration) opens
+     *   as `hw:card,dev` with the requested period; Shared tries `dmix:` (playback) and
+     *   `dsnoop:` (capture) first, whose period follows the dmix configuration. Another id
+     *   (`default`, ...) opens as given in either mode. Exclusive fails ("Device or resource
+     *   busy") while another client, such as a sound server, holds the card.
+     * - WASAPI (desktop Windows, not UWP): an exclusive-mode stream in the device's own format.
+     * - DirectSound: playback only, with the exclusive cooperative level; capture fails.
+     * - OSS: the device opened with `O_EXCL`.
+     * - AAudio: AAUDIO_SHARING_MODE_EXCLUSIVE, which AAudio may turn into shared.
+     * - PulseAudio (and PipeWire through it), JACK, Core Audio (macOS, iOS), WinMM, audio4,
+     *   OpenSL ES and Web Audio have no exclusive mode: the device does not open.
+     * - sndio and the null backend ignore it.
+     *
+     * A device that does not open logs miniaudio's reason; falling back to Shared is up to
+     * the caller.
+     *
+     * @see initialise()
+     */
+    enum class ShareMode {
+        Shared,     ///< Shared with other clients; miniaudio's default.
+        Exclusive,  ///< The device to this process alone, where the backend can.
+    };
+
+    /**
+     * @brief The xruns the backend reported for one device role.
+     *
+     * @see xrun_counts()
+     */
+    struct XrunCounts {
+        /// Playback side: the device ran out of frames to play.
+        uint64_t m_underruns = 0;
+        /// Capture side: captured frames were lost, the device was not read in time.
+        uint64_t m_overruns = 0;
+
+        friend constexpr bool operator==(const XrunCounts&, const XrunCounts&) = default;
+    };
+
+    /**
      * @brief Callback type for device notification events.
      *
      * This callback is invoked when device events occur, such as the device
@@ -166,9 +250,27 @@ public:
      * enumeration. Check isContextInitialised() to verify successful
      * initialisation.
      *
+     * The context tries miniaudio's default backend order (on Linux PulseAudio, then ALSA,
+     * then JACK) and keeps the first that initialises; backend() says which one it is.
+     *
      * @warning NOT real-time safe - performs system calls and allocations.
      */
     AudioDeviceManager();
+
+    /**
+     * @brief Constructs an AudioDeviceManager whose context tries the given backends.
+     *
+     * Tries @p backends in this order and keeps the first whose context initialises, e.g.
+     * `{AudioBackend::Alsa}` for raw ALSA with no sound server in between. A backend this
+     * platform does not build is skipped; if none initialises, is_context_initialised() is
+     * false and backend() is std::nullopt. An empty span behaves like the default
+     * constructor.
+     *
+     * @param backends The backends to try, first choice first. Only read during the call.
+     *
+     * @warning NOT real-time safe - performs system calls and allocations.
+     */
+    explicit AudioDeviceManager(std::span<const AudioBackend> backends);
 
 #if defined(THL_PLATFORM_ANDROID)
     /**
@@ -209,6 +311,13 @@ public:
     bool is_context_initialised() const;
 
     /**
+     * @brief The backend the audio context uses.
+     *
+     * @return The backend, or std::nullopt when the context did not initialise.
+     */
+    [[nodiscard]] std::optional<AudioBackend> backend() const;
+
+    /**
      * @brief Enumerates all available audio input (capture) devices.
      *
      * Queries the system for available input devices and returns their
@@ -239,8 +348,9 @@ public:
     /**
      * @brief Initialises the audio device with the specified configuration.
      *
-     * Sets up separate playback, capture, and (when both devices are provided)
-     * duplex audio devices depending on which device pointers are provided.
+     * Opens a playback device (needs @p output_device), a capture device (needs
+     * @p input_device) and a duplex device (needs both), each only if @p roles asks for it.
+     * With the default, DeviceRoles::All, every role the given devices allow is opened.
      *
      * @param input_device Pointer to the input device info, or nullptr for
      * output-only.
@@ -252,8 +362,14 @@ public:
      * load.
      * @param num_input_channels Number of input audio channels (default: 1).
      * @param num_output_channels Number of output audio channels (default: 1).
+     * @param roles The device roles to open (default: DeviceRoles::All). A requested role
+     *              the given devices do not allow is skipped.
+     * @param share_mode The share mode of every device this call opens (default:
+     *                   ShareMode::Shared); see ShareMode for what each backend does with it.
      *
-     * @return true if initialisation succeeded, false otherwise.
+     * @return true if at least one of the requested roles opened, false otherwise; then no
+     *         device is open and no callback was prepared. open_device_roles() says which
+     *         roles opened.
      *
      * @note At least one of input_device or output_device must be non-null.
      * @note The actual buffer size may differ from the requested size depending
@@ -268,7 +384,17 @@ public:
                     uint32_t sample_rate = 44100,
                     uint32_t buffer_size_in_frames = 512,
                     uint32_t num_input_channels = 1,
-                    uint32_t num_output_channels = 1);
+                    uint32_t num_output_channels = 1,
+                    DeviceRoles roles = DeviceRoles::All,
+                    ShareMode share_mode = ShareMode::Shared);
+
+    /**
+     * @brief The device roles the last initialise() opened.
+     *
+     * @return The open roles, or DeviceRoles::None before initialise(), after a failed one
+     *         and after shutdown().
+     */
+    [[nodiscard]] DeviceRoles open_device_roles() const;
 
     /**
      * @brief Shuts down the audio device and releases associated resources.
@@ -378,6 +504,59 @@ public:
      * @return true if duplex is actively processing audio, false otherwise.
      */
     bool is_duplex_running() const { return m_duplex_running.load(std::memory_order_relaxed); }
+
+    /**
+     * @brief The under- and overruns the backend reported for a device role since the last
+     *        initialise().
+     *
+     * Counted from what miniaudio 0.11.24 reports, which depends on the backend:
+     * - ALSA: each `-EPIPE` miniaudio recovers from, a capture overrun or a playback xrun the
+     *   driver raised. A playback ring that runs dry is not reported (late_callback_count()
+     *   shows it).
+     * - Every other backend: nothing, the counts stay 0.
+     *
+     * Why, backend by backend: audio_io.md, "Counting xruns".
+     *
+     * The playback role only has underruns, the capture role only overruns, the duplex role
+     * both. A role the last initialise() did not open reads 0. The counts go on through stop
+     * and start and keep their values after shutdown(); initialise() sets them to 0.
+     *
+     * Lock-free, from any thread. The audio thread counts with a relaxed atomic increment.
+     *
+     * @param role The device role to query.
+     * @return The counts of that role.
+     */
+    [[nodiscard]] XrunCounts xrun_counts(DeviceRole role) const;
+
+    /**
+     * @brief How often the callbacks of a device role fell a whole buffer behind the device,
+     *        since the last initialise().
+     *
+     * Each callback's start (core::uptime_ns()) is compared with what the previous callback's
+     * frames last at the device's rate. The time the callbacks fall behind adds up, an early
+     * callback paying it back (never below 0), with 0.1 % of each block allowed for the
+     * device's clock running apart from uptime_ns(). Each time the sum passes the device's
+     * buffer, one late callback is counted and the sum starts again from 0: a single callback
+     * counts when it starts more than the buffer plus the previous block after the previous
+     * one, callbacks that keep running slower than the device count once per buffer they fall
+     * behind, jitter that evens out counts nothing. The buffer is
+     * `internalPeriodSizeInFrames` × `internalPeriods` of the open device, at least two
+     * periods, of a duplex device the shorter of its two. The first callback after a start,
+     * or after the backend restarted the stream itself, is never late. A role the last
+     * initialise() did not open reads 0; the count goes on through stop and start and keeps
+     * its value after shutdown().
+     *
+     * A timing measurement on every backend, not an xrun the backend reported
+     * (xrun_counts()). On ALSA, falling a buffer behind means the hardware ring ran dry
+     * (playback) or overflowed (capture). What it means elsewhere, and what the buffer is on
+     * ALSA: audio_io.md, "Counting xruns".
+     *
+     * Lock-free, from any thread. The audio thread reads the clock once per callback.
+     *
+     * @param role The device role to query.
+     * @return The late callbacks of that role.
+     */
+    [[nodiscard]] uint64_t late_callback_count(DeviceRole role) const;
 
     /**
      * @brief Registers a playback audio callback to receive audio data.
@@ -739,7 +918,8 @@ private:
                                uint32_t sample_rate,
                                uint32_t buffer_size_in_frames,
                                uint32_t num_input_channels,
-                               uint32_t num_output_channels);
+                               uint32_t num_output_channels,
+                               ShareMode share_mode);
 
     void process_callbacks(DeviceRole role,
                            void* device,

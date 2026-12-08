@@ -26,6 +26,8 @@ target_sources(${PROJECT_NAME} PRIVATE
 	test_LinkAudioReceiver.cpp
 	test_MetronomePlayer.cpp
 	test_SamplePlayer.cpp
+	test_VarispeedHead.cpp
+	test_VarispeedWriter.cpp
 	test_Slicing.cpp
 	test_PitchBank.cpp
 	test_GrainEngine.cpp
@@ -49,6 +51,8 @@ target_sources(${PROJECT_NAME} PRIVATE
 	test_Compressor.cpp
 	test_LookaheadLimiter.cpp
 	test_Crossfade.cpp
+	test_Oversampler.cpp
+	test_Saturator.cpp
 )
 
 if(TARGET tanh_resonator)
@@ -110,6 +114,7 @@ target_link_libraries(${PROJECT_NAME}
 # Benchmark target
 add_executable(benchmark_dsp
 	benchmark_Granular.cpp
+	benchmark_Saturator.cpp
 )
 target_link_libraries(benchmark_dsp
 	PRIVATE
@@ -129,3 +134,25 @@ endif()
 tanh_copy_runtime_dlls(${PROJECT_NAME})
 
 tanh_register_gtests(${PROJECT_NAME})
+
+# An executable of its own, as test_core_allocation: it replaces the global operator new to
+# count what the saturator and its oversampler allocate once prepared. Not with ThreadSanitizer,
+# LeakSanitizer or MemorySanitizer, whose runtimes define these operators themselves.
+if(NOT (TANH_WITH_TSAN OR TANH_WITH_LSAN OR TANH_WITH_MSAN))
+	add_executable(test_dsp_allocation)
+
+	target_sources(test_dsp_allocation PRIVATE
+		test_DspAllocation.cpp
+	)
+
+	target_link_libraries(test_dsp_allocation
+		PRIVATE
+			tanh::DSP
+			gtest_main
+			gtest
+	)
+
+	tanh_copy_runtime_dlls(test_dsp_allocation)
+
+	tanh_register_gtests(test_dsp_allocation)
+endif()

@@ -8,6 +8,7 @@
 #include "core/Buffer.h"
 #include "core/BufferView.h"
 #include "core/Clock.h"
+#include "core/ControlLoop.h"
 #include "core/Dispatcher.h"
 #include "core/Exports.h"
 #include "core/History.h"

@@ -2,23 +2,36 @@
 #include <tanh/core/AbiNamespace.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "AlsaPlaybackLead.h"
+#include "AlsaXrunLog.h"
+#include "AudioBackendTable.h"
 #include "FirstCallbackPeriod.h"
+#include "XrunMonitor.h"
 #include "miniaudio.h"
+#include "tanh/audio-io/AudioBackend.h"
 #include "tanh/audio-io/AudioDeviceInfo.h"
 #include "tanh/audio-io/AudioIODeviceCallback.h"
 #include "tanh/core/AtomicSharedPtr.h"
+#include "tanh/core/Clock.h"
 #include "tanh/core/Logger.h"
 #include "tanh/core/threading/RCU.h"
+#include "tanh/utils/RealtimeSanitizer.h"
+
+#if defined(MA_SUPPORT_ALSA)
+#include <dlfcn.h>  // snd_pcm_get_params() from the libasound miniaudio opened
+#endif
 
 #if defined(THL_PLATFORM_ANDROID)
 #include <tanh/audio-io/AndroidAudioDevices.h>
@@ -118,6 +131,18 @@ struct AudioDeviceManager::Impl {
 
     LogCallback m_log_callback;
 
+    // The xruns the backend reported, per role: counted on the devices' threads, read anywhere.
+    audio_io::XrunMonitor m_xruns;
+
+    // ALSA: the playback writes kept ahead of the hardware pointer (#156), per role like the
+    // xruns; prepared only for an ALSA device with a playback side, inactive otherwise (a
+    // capture device's always), so the callers need no guard.
+    std::array<audio_io::AlsaPlaybackLead, audio_io::XrunMonitor::k_roles> m_playback_leads;
+
+    audio_io::AlsaPlaybackLead& playback_lead(AudioDeviceManager::DeviceRole role) {
+        return m_playback_leads[static_cast<size_t>(role)];
+    }
+
     // Device names passed to initialise()
     std::string m_output_device_name;
     std::string m_input_device_name;
@@ -167,6 +192,91 @@ DeviceNotificationType to_notification_type(ma_device_notification_type type) {
     }
     return DeviceNotificationType::Stopped;
 }
+
+/// One side of an open device (`ma_device::playback` or `capture`, two unnamed struct types)
+/// as the late-callback timing reads it.
+template <typename DeviceSide>
+audio_io::BufferSide buffer_side(const DeviceSide& side) {
+    return audio_io::BufferSide{
+        .m_period_frames = side.internalPeriodSizeInFrames,
+        .m_periods = side.internalPeriods,
+        .m_sample_rate = side.internalSampleRate,
+    };
+}
+
+/// The late-callback timing of @p role's device: its buffer and the callbacks' rate, or none
+/// when the role did not open.
+audio_io::RoleTiming role_timing(bool opened,
+                                 const ma_device& device,
+                                 AudioDeviceManager::DeviceRole role) {
+    if (!opened) { return {}; }
+    return audio_io::RoleTiming{
+        .m_late_after_ns = audio_io::late_after_ns(role,
+                                                   buffer_side(device.playback),
+                                                   buffer_side(device.capture)),
+        .m_sample_rate = device.sampleRate,
+    };
+}
+
+/// The frames of @p device's playback side that @p frames frames of its callback become:
+/// miniaudio resamples them before it writes them when its rate is not the card's. Rounded up.
+uint32_t playback_device_frames(const ma_device& device,
+                                uint32_t frames) noexcept TANH_NONBLOCKING_FUNCTION {
+    uint32_t const client_rate = device.sampleRate;
+    uint32_t const device_rate = device.playback.internalSampleRate;
+    if (client_rate == 0 || device_rate == 0 || client_rate == device_rate) { return frames; }
+    return static_cast<uint32_t>((uint64_t{frames} * device_rate + client_rate - 1) / client_rate);
+}
+
+#if defined(MA_SUPPORT_ALSA)
+// The playback lead works around miniaudio 0.11.24's ALSA playback start: an empty ring
+// (ma_device_start__alsa()) with the stop threshold at the boundary (its software parameters).
+// Check both again, and the members read below, before moving to another version.
+// NOLINTNEXTLINE(misc-redundant-expression): the MA_VERSION_* macros expand to literals.
+static_assert(MA_VERSION_MAJOR == 0 && MA_VERSION_MINOR == 11 && MA_VERSION_REVISION == 24,
+              "AlsaPlaybackLead works around miniaudio 0.11.24's ALSA playback start: check it");
+
+/// Prepares @p lead for @p device's playback PCM, an ALSA one of @p context: its ring as the
+/// card granted it (snd_pcm_get_params(), which miniaudio does not load: looked up in the
+/// libasound it opened, as the ring must be exact), the two calls miniaudio loaded. Without the
+/// ring it stays inactive, with a warning.
+void prepare_playback_lead(ma_context& context,
+                           ma_device& device,
+                           audio_io::AlsaPlaybackLead& lead,
+                           const char* label) {
+    using GetParams = int (*)(void* pcm, unsigned long* buffer_size, unsigned long* period_size);
+    void* const pcm = device.alsa.pPCMPlayback;
+    auto const get_params = reinterpret_cast<GetParams>(
+        context.alsa.asoundSO != nullptr ? dlsym(context.alsa.asoundSO, "snd_pcm_get_params")
+                                         : nullptr);
+    unsigned long ring_frames = 0;
+    unsigned long period_frames = 0;
+    if (pcm == nullptr || get_params == nullptr ||
+        get_params(pcm, &ring_frames, &period_frames) < 0 || ring_frames == 0) {
+        thl::Logger::logf(thl::Logger::LogLevel::Warning,
+                          "thl.audio_io.audio_device_manager",
+                          "%s: the ALSA playback ring's size is unknown: its writes are not kept "
+                          "ahead of the hardware",
+                          label);
+        return;
+    }
+    audio_io::AlsaPcmCalls calls;
+    calls.m_avail = reinterpret_cast<decltype(calls.m_avail)>(context.alsa.snd_pcm_avail);
+    calls.m_writei = reinterpret_cast<decltype(calls.m_writei)>(context.alsa.snd_pcm_writei);
+    ma_format const format = device.playback.internalFormat;
+    lead.prepare(pcm,
+                 calls,
+                 ring_frames,
+                 ma_get_bytes_per_frame(format, device.playback.internalChannels),
+                 format == ma_format_u8 ? uint8_t{0x80} : uint8_t{0});
+    thl::Logger::logf(thl::Logger::LogLevel::Debug,
+                      "thl.audio_io.audio_device_manager",
+                      "%s: ALSA playback ring %lu frames (period %lu), kept ahead of the hardware",
+                      label,
+                      ring_frames,
+                      period_frames);
+}
+#endif
 
 DeviceType to_device_type(ma_device_type type) {
     switch (type) {
@@ -225,6 +335,44 @@ void publish(CallbackList& list, AudioIODeviceCallback* callback) {
     });
 }
 
+using DeviceRoles = AudioDeviceManager::DeviceRoles;
+
+bool includes(DeviceRoles roles, DeviceRoles role) {
+    return (roles & role) != DeviceRoles::None;
+}
+
+/// The roles for a log line: "playback+capture+duplex", "duplex", "none".
+std::string roles_to_string(DeviceRoles roles) {
+    std::string text;
+    const auto append = [&text](const char* name) {
+        if (!text.empty()) { text += '+'; }
+        text += name;
+    };
+    if (includes(roles, DeviceRoles::Playback)) { append("playback"); }
+    if (includes(roles, DeviceRoles::Capture)) { append("capture"); }
+    if (includes(roles, DeviceRoles::Duplex)) { append("duplex"); }
+    return text.empty() ? std::string("none") : text;
+}
+
+using ShareMode = AudioDeviceManager::ShareMode;
+
+ma_share_mode to_ma_share_mode(ShareMode mode) {
+    switch (mode) {
+        case ShareMode::Shared: return ma_share_mode_shared;
+        case ShareMode::Exclusive: return ma_share_mode_exclusive;
+    }
+    return ma_share_mode_shared;
+}
+
+/// The share mode for a log line: "shared" or "exclusive".
+const char* share_mode_to_string(ShareMode mode) {
+    switch (mode) {
+        case ShareMode::Shared: return "shared";
+        case ShareMode::Exclusive: return "exclusive";
+    }
+    return "shared";
+}
+
 }  // namespace
 
 uint32_t AudioDeviceManager::clamp_buffer_size_for_bluetooth_route(uint32_t buffer_size_in_frames,
@@ -236,7 +384,10 @@ uint32_t AudioDeviceManager::clamp_buffer_size_for_bluetooth_route(uint32_t buff
     return (buffer_size_in_frames > max_frames) ? max_frames : buffer_size_in_frames;
 }
 
-AudioDeviceManager::AudioDeviceManager() : m_impl(std::make_unique<Impl>()) {
+AudioDeviceManager::AudioDeviceManager() : AudioDeviceManager(std::span<const AudioBackend>{}) {}
+
+AudioDeviceManager::AudioDeviceManager(std::span<const AudioBackend> backends)
+    : m_impl(std::make_unique<Impl>()) {
     m_impl->m_playback_user_data.m_manager = this;
     m_impl->m_playback_user_data.m_role = DeviceRole::Playback;
     m_impl->m_capture_user_data.m_manager = this;
@@ -256,8 +407,23 @@ AudioDeviceManager::AudioDeviceManager() : m_impl(std::make_unique<Impl>()) {
     configure_android_bluetooth_session();
 #endif
 
-    ma_result const result = ma_context_init(nullptr, 0, &ctx_config, &m_impl->m_context);
+    std::vector<ma_backend> order;
+    order.reserve(backends.size());
+    for (const AudioBackend backend : backends) { order.push_back(to_ma_backend(backend)); }
+
+    // No backends: nullptr, miniaudio's default order.
+    ma_result const result = ma_context_init(order.empty() ? nullptr : order.data(),
+                                             static_cast<ma_uint32>(order.size()),
+                                             &ctx_config,
+                                             &m_impl->m_context);
     m_impl->m_context_initialised = (result == MA_SUCCESS);
+
+    // Registered for the context's lifetime, so xruns are counted whether or not a log
+    // callback is set (set_log_callback() registers and unregisters only its own).
+    if (m_impl->m_context_initialised && m_impl->m_context.backend == ma_backend_alsa) {
+        audio_io::register_alsa_xrun_counter(*ma_context_get_log(&m_impl->m_context),
+                                             m_impl->m_xruns);
+    }
 }
 
 AudioDeviceManager::~AudioDeviceManager() {
@@ -270,6 +436,11 @@ AudioDeviceManager::~AudioDeviceManager() {
 
 bool AudioDeviceManager::is_context_initialised() const {
     return m_impl->m_context_initialised;
+}
+
+std::optional<AudioBackend> AudioDeviceManager::backend() const {
+    if (!m_impl->m_context_initialised) { return std::nullopt; }
+    return from_ma_backend(m_impl->m_context.backend);
 }
 
 void AudioDeviceManager::populate_sample_rates(std::vector<AudioDeviceInfo>& devices) const {
@@ -469,7 +640,8 @@ bool AudioDeviceManager::try_initialise_device(DeviceRole role,
                                                uint32_t sample_rate,
                                                uint32_t buffer_size_in_frames,
                                                uint32_t num_input_channels,
-                                               uint32_t num_output_channels) {
+                                               uint32_t num_output_channels,
+                                               ShareMode share_mode) {
     ma_device* device = nullptr;
     DeviceUserData const* user_data = nullptr;
     ma_device_type device_type = ma_device_type_playback;
@@ -528,12 +700,14 @@ bool AudioDeviceManager::try_initialise_device(DeviceRole role,
         dev_config.playback.pDeviceID = &output_device_id;
         dev_config.playback.format = ma_format_f32;
         dev_config.playback.channels = num_output_channels;
+        dev_config.playback.shareMode = to_ma_share_mode(share_mode);
     }
     if (role == DeviceRole::Capture || role == DeviceRole::Duplex) {
         std::memcpy(&input_device_id, input_device->device_id_ptr(), sizeof(input_device_id));
         dev_config.capture.pDeviceID = &input_device_id;
         dev_config.capture.format = ma_format_f32;
         dev_config.capture.channels = num_input_channels;
+        dev_config.capture.shareMode = to_ma_share_mode(share_mode);
     }
 
     // --- Platform-specific buffer configuration ---
@@ -607,7 +781,18 @@ bool AudioDeviceManager::try_initialise_device(DeviceRole role,
     }();
 
     // --- Open device ---
-    if (ma_device_init(&m_impl->m_context, &dev_config, device) != MA_SUCCESS) { return false; }
+    const ma_result init_result = ma_device_init(&m_impl->m_context, &dev_config, device);
+    if (init_result != MA_SUCCESS) {
+        thl::Logger::logf(thl::Logger::LogLevel::Warning,
+                          "thl.audio_io.audio_device_manager",
+                          "%s: could not open device '%s': %s",
+                          label,
+                          (role == DeviceRole::Playback || role == DeviceRole::Duplex)
+                              ? output_device->m_name.c_str()
+                              : input_device->m_name.c_str(),
+                          ma_result_description(init_result));
+        return false;
+    }
 
 #if defined(THL_PLATFORM_MACOS) || defined(THL_PLATFORM_IOS)
     // The render timestamp of the output unit, for set_block_host_time_us().
@@ -624,6 +809,14 @@ bool AudioDeviceManager::try_initialise_device(DeviceRole role,
         clock.m_valid = false;            // the device is not running yet
         clock.m_attached_unit = nullptr;  // a new device: its unit may reuse an old address
         attach_render_clock(*device, clock);
+    }
+#endif
+
+#if defined(MA_SUPPORT_ALSA)
+    // miniaudio starts an ALSA playback PCM on an empty ring and never stops it: the callbacks
+    // put its writes ahead of the hardware again (AlsaPlaybackLead.h).
+    if (role != DeviceRole::Capture && m_impl->m_context.backend == ma_backend_alsa) {
+        prepare_playback_lead(m_impl->m_context, *device, m_impl->playback_lead(role), label);
     }
 #endif
 
@@ -692,17 +885,22 @@ bool AudioDeviceManager::initialise(const AudioDeviceInfo* input_device,
                                     uint32_t sample_rate,
                                     uint32_t buffer_size_in_frames,
                                     uint32_t num_input_channels,
-                                    uint32_t num_output_channels) {
+                                    uint32_t num_output_channels,
+                                    DeviceRoles roles,
+                                    ShareMode share_mode) {
     if (!m_impl->m_context_initialised) { return false; }
 
+    const std::string requested_roles = roles_to_string(roles);
     thl::Logger::logf(thl::Logger::LogLevel::Info,
                       "thl.audio_io.audio_device_manager",
                       "Initialising AudioDeviceManager with sampleRate=%u, bufferSizeInFrames=%u, "
-                      "numInputChannels=%u, numOutputChannels=%u",
+                      "numInputChannels=%u, numOutputChannels=%u, roles=%s, shareMode=%s",
                       sample_rate,
                       buffer_size_in_frames,
                       num_input_channels,
-                      num_output_channels);
+                      num_output_channels,
+                      requested_roles.c_str(),
+                      share_mode_to_string(share_mode));
 
     shutdown();
 
@@ -721,30 +919,61 @@ bool AudioDeviceManager::initialise(const AudioDeviceInfo* input_device,
     m_impl->m_capture_burst_size = 0;
     m_impl->m_duplex_burst_size = 0;
 
-    bool any_initialised = false;
-    any_initialised |= try_initialise_device(DeviceRole::Playback,
-                                             input_device,
-                                             output_device,
-                                             sample_rate,
-                                             buffer_size_in_frames,
-                                             num_input_channels,
-                                             num_output_channels);
-    any_initialised |= try_initialise_device(DeviceRole::Capture,
-                                             input_device,
-                                             output_device,
-                                             sample_rate,
-                                             buffer_size_in_frames,
-                                             num_input_channels,
-                                             num_output_channels);
-    any_initialised |= try_initialise_device(DeviceRole::Duplex,
-                                             input_device,
-                                             output_device,
-                                             sample_rate,
-                                             buffer_size_in_frames,
-                                             num_input_channels,
-                                             num_output_channels);
+    // Each requested role whose devices were given; try_initialise_device() skips the others.
+    if (includes(roles, DeviceRoles::Playback)) {
+        try_initialise_device(DeviceRole::Playback,
+                              input_device,
+                              output_device,
+                              sample_rate,
+                              buffer_size_in_frames,
+                              num_input_channels,
+                              num_output_channels,
+                              share_mode);
+    }
+    if (includes(roles, DeviceRoles::Capture)) {
+        try_initialise_device(DeviceRole::Capture,
+                              input_device,
+                              output_device,
+                              sample_rate,
+                              buffer_size_in_frames,
+                              num_input_channels,
+                              num_output_channels,
+                              share_mode);
+    }
+    if (includes(roles, DeviceRoles::Duplex)) {
+        try_initialise_device(DeviceRole::Duplex,
+                              input_device,
+                              output_device,
+                              sample_rate,
+                              buffer_size_in_frames,
+                              num_input_channels,
+                              num_output_channels,
+                              share_mode);
+    }
 
-    if (!any_initialised) { return false; }
+    // The counts from 0 and each opened role's timing, before any of the devices starts.
+    m_impl->m_xruns.reset({
+        role_timing(m_impl->m_playback_device_initialised,
+                    m_impl->m_playback_device,
+                    DeviceRole::Playback),
+        role_timing(m_impl->m_capture_device_initialised,
+                    m_impl->m_capture_device,
+                    DeviceRole::Capture),
+        role_timing(m_impl->m_duplex_device_initialised,
+                    m_impl->m_duplex_device,
+                    DeviceRole::Duplex),
+    });
+
+    const DeviceRoles opened_roles = open_device_roles();
+    thl::Logger::logf(opened_roles == DeviceRoles::None ? thl::Logger::LogLevel::Warning
+                                                        : thl::Logger::LogLevel::Info,
+                      "thl.audio_io.audio_device_manager",
+                      "Device roles requested: %s, opened: %s, shareMode=%s",
+                      requested_roles.c_str(),
+                      roles_to_string(opened_roles).c_str(),
+                      share_mode_to_string(share_mode));
+
+    if (opened_roles == DeviceRoles::None) { return false; }
 
     auto prepare_callbacks = [](RCU<std::vector<AudioIODeviceCallback*>>& list,
                                 ma_device& device,
@@ -896,9 +1125,27 @@ void AudioDeviceManager::shutdown() {
         m_impl->m_duplex_actual_period_size.store(0, std::memory_order_relaxed);
     }
 #endif
+    // The PCMs are gone: no callback of a device opened later may write to them.
+    for (audio_io::AlsaPlaybackLead& lead : m_impl->m_playback_leads) { lead.release(); }
 
     m_impl->m_output_device_name.clear();
     m_impl->m_input_device_name.clear();
+}
+
+AudioDeviceManager::XrunCounts AudioDeviceManager::xrun_counts(DeviceRole role) const {
+    return m_impl->m_xruns.xruns(role);
+}
+
+uint64_t AudioDeviceManager::late_callback_count(DeviceRole role) const {
+    return m_impl->m_xruns.late_callbacks(role);
+}
+
+AudioDeviceManager::DeviceRoles AudioDeviceManager::open_device_roles() const {
+    DeviceRoles roles = DeviceRoles::None;
+    if (m_impl->m_playback_device_initialised) { roles = roles | DeviceRoles::Playback; }
+    if (m_impl->m_capture_device_initialised) { roles = roles | DeviceRoles::Capture; }
+    if (m_impl->m_duplex_device_initialised) { roles = roles | DeviceRoles::Duplex; }
+    return roles;
 }
 
 bool AudioDeviceManager::start_playback() {
@@ -907,6 +1154,7 @@ bool AudioDeviceManager::start_playback() {
         return false;
     }
 
+    m_impl->m_xruns.restart(DeviceRole::Playback);  // its first callback is never late
     ma_result const result = ma_device_start(&m_impl->m_playback_device);
     if (result != MA_SUCCESS) { return false; }
 
@@ -943,6 +1191,7 @@ bool AudioDeviceManager::start_capture() {
         std::memory_order_relaxed);
 #endif
 
+    m_impl->m_xruns.restart(DeviceRole::Capture);  // its first callback is never late
     ma_result const result = ma_device_start(&m_impl->m_capture_device);
     if (result != MA_SUCCESS) { return false; }
 
@@ -967,6 +1216,7 @@ bool AudioDeviceManager::start_duplex() {
         return false;
     }
 
+    m_impl->m_xruns.restart(DeviceRole::Duplex);  // its first callback is never late
     ma_result const result = ma_device_start(&m_impl->m_duplex_device);
     if (result != MA_SUCCESS) { return false; }
 
@@ -1458,6 +1708,9 @@ void AudioDeviceManager::process_callbacks(DeviceRole role,
     auto* device = static_cast<ma_device*>(device_ptr);
     if (!device) { return; }
 
+    // First, so that the time between two callbacks is the time between their starts.
+    m_impl->m_xruns.callback_started(role, core::uptime_ns(), frame_count);
+
     // Select per-role state.
     RCU<std::vector<AudioIODeviceCallback*>> const* callbacks = nullptr;
     std::atomic<bool>* audio_thread_registered = nullptr;
@@ -1664,6 +1917,16 @@ void AudioDeviceManager::data_callback(void* p_device_void,
                                             static_cast<float*>(p_output),
                                             static_cast<const float*>(p_input),
                                             frame_count);
+
+    // Right before miniaudio writes these frames (once this returns), on ALSA: the playback
+    // writes ahead of the hardware again if they fell behind (AlsaPlaybackLead.h); past a
+    // stream's start that is an underrun. Nothing on another backend or for capture.
+    Impl& impl = *user_data->m_manager->m_impl;
+    audio_io::AlsaPlaybackLead& lead = impl.playback_lead(user_data->m_role);
+    if (lead.keep_lead(playback_device_frames(*p_device, frame_count)) ==
+        audio_io::LeadStep::Underrun) {
+        impl.m_xruns.count(audio_io::XrunSide::Playback);
+    }
 }
 
 void AudioDeviceManager::notification_callback(const void* p_notification_void) {
@@ -1683,6 +1946,21 @@ void AudioDeviceManager::notification_callback(const void* p_notification_void) 
                                 : impl->m_duplex_render_clock);
     }
 #endif
+
+    // On ALSA the device's own thread, before its first read or write: an xrun the backend
+    // logs on this thread is this role's.
+    audio_io::XrunMonitor& xruns = user_data->m_manager->m_impl->m_xruns;
+    if (p_notification->type == ma_device_notification_type_started) {
+        xruns.device_started(user_data->m_role);
+        // A PCM started anew, on an empty ring: its first correction is the start's.
+        user_data->m_manager->m_impl->playback_lead(user_data->m_role).restart();
+    }
+    // A stream the backend started again itself, or anew: its first callback is no late one.
+    if (p_notification->type == ma_device_notification_type_started ||
+        p_notification->type == ma_device_notification_type_rerouted ||
+        p_notification->type == ma_device_notification_type_interruption_ended) {
+        xruns.restart(user_data->m_role);
+    }
 
     auto cb = atomic_load(user_data->m_manager->m_notification_callback);
     if (cb) { (*cb)(to_notification_type(p_notification->type)); }

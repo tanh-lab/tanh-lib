@@ -14,7 +14,7 @@ namespace thl::inline THL_ABI_NAMESPACE::midi {
 /// or when the class is not part of the app, DeviceManager::running() is false on Android
 /// and no input is listed.
 ///
-/// Mirrors thl::set_android_java_vm (AudioIO) and thl::net::set_android_java_vm (Net): the
+/// Mirrors thl::set_android_java_vm (AudioIO) and thl::net::http::set_android_java_vm (Net): the
 /// components are independent, so a consumer using several calls each. `java_vm` is the
 /// JavaVM*, passed as void* so that this header does not need <jni.h>. No-op on every
 /// other platform, so callers need no #ifdef.
