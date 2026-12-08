@@ -802,6 +802,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Fixed
 
+- `UdpReceiver::send()` and `UdpSender::send()` waited for room in a full send buffer only
+  once. With several threads sending on one socket, another thread could take the room the
+  wait had just reported, and the send failed although `k_send_timeout_ms` had not passed
+  (seen on the Android emulator: `NetUdp.SendsFromSeveralThreadsWhileItsThreadReceivesAndReplies`
+  lost two of 125 sends). The wait is now repeated until that time is up.
+
 - `AudioDeviceManager` handed miniaudio its data and notification callbacks through a cast of
   functions declared with `void` pointers. Calling a function through a pointer of another
   type is undefined behaviour; UBSan reported it as soon as a test opened a device (the null

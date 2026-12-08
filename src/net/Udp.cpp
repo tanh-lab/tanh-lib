@@ -346,23 +346,28 @@ AddressLength to_ipv4_mapped_address(const Endpoint& endpoint, sockaddr_storage&
 }
 
 /// Sends @p packet whole to @p to on @p socket. A non-blocking socket (a UdpReceiver's)
-/// reports a full send buffer instead of waiting: wait for room once, up to
-/// UdpReceiver::k_send_timeout_ms, rather than drop the datagram or wait for ever. A send
+/// reports a full send buffer instead of waiting: wait for room, in all up to
+/// UdpReceiver::k_send_timeout_ms, rather than drop the datagram or wait for ever. The wait
+/// is repeated within that time: when several threads send on one socket, another one can
+/// take the room a wait has just reported, and the send would block again. A send
 /// interrupted by a signal is repeated; no test can raise one at that moment, so that branch
 /// is untested.
 bool send_whole(NativeSocket socket,
                 std::span<const std::byte> packet,
                 const sockaddr_storage& to,
                 AddressLength length) noexcept {
-    bool waited = false;
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(UdpReceiver::k_send_timeout_ms);
     while (true) {
         const std::ptrdiff_t sent = send_to(socket, packet, to, length);
         if (sent >= 0) { return static_cast<size_t>(sent) == packet.size(); }
         const int error = last_error();
         if (is_interrupted(error)) { continue; }
-        if (waited || !would_block(error)) { return false; }
-        waited = true;
-        if (!wait_writable(socket, UdpReceiver::k_send_timeout_ms)) { return false; }
+        if (!would_block(error)) { return false; }
+        const auto left =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+        if (left.count() <= 0) { return false; }
+        if (!wait_writable(socket, static_cast<int>(left.count()))) { return false; }
     }
 }
 
