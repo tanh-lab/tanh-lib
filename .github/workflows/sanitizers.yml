@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   sanitize:
-    uses: tanh-lab/ci-actions/.github/workflows/build-sanitizer.yml@v0.4.0
+    uses: tanh-lab/ci-actions/.github/workflows/build-sanitizer.yml@v0.4.2
     with:
       matrix_file: .github/sanitizer_matrix.json
 

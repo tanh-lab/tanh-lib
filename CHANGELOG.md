@@ -478,7 +478,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   executables with `simctl spawn`, three at once. A macOS job that GitHub cancels before it
   starts, because it has no runner for it, no longer fails the `build_test`, `mobile` and
   `install` results (it caused 12 of 21 failed merge groups in two weeks); a job that ran and
-  failed, and a cancelled run, still do.
+  failed, and a cancelled run, still do. ci-actions 0.4.2 retries a transient GitHub API
+  error while it checks for such a job: one `HTTP 502` had failed the result anyway.
 - CI: `scripts/ci-times.py` and the `ci_times` workflow log how long every merge group and
   every pull request's checks took, on the `ci-metrics` branch, and draw the three charts at
   the bottom of the README; a run far above the median of the seven before it is listed there.
