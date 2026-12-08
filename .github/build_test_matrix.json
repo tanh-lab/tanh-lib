@@ -9,7 +9,7 @@
   "name": "Linux-ARM64",
   "os": "ubuntu-24.04-arm",
   "preset": "desktop-debug",
-  "pr": false
+  "pr": true
  },
  {
   "name": "macOS-arm64",

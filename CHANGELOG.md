@@ -481,7 +481,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   needs) and the full sweep of the merge queue is split over four jobs (one job took 23
   minutes). Linux arm64 and Windows arm64 are built and tested natively in the merge queue
   (`ubuntu-24.04-arm`, `windows-11-arm`); Windows arm64 was cross-compiled and never run.
-  The separate LSan job is gone: the ASan job detects leaks on Linux. The Android job uses
+  The separate LSan job is gone: the ASan job detects leaks on Linux. The sanitizers and
+  Linux arm64 run on pull requests too, not only in the merge queue. The Android job uses
   the runner's own NDK 27 and boots the emulator during the builds. The `macos-x64-debug`
   test preset no longer runs `RoutingEnabled.ToggleNeedsNoRebuildConcurrentWithAudio` and
   `MultitrackRecorder.SlowDiskCostsSilenceNotAlignment`: both are timing tests that are
