@@ -95,11 +95,13 @@ struct ModulationRouting {
 
     // The routing's place in its target's chain. A target with at least one
     // Multiply routing folds its Additive and Multiply routings in this order
-    // (ties by routing ID), sample by sample, in normalised units: the first
-    // enabled routing's contribution starts the chain, each further one adds
-    // to it (Additive) or multiplies it (Multiply); the result moves the
-    // target. A routing whose source is inactive at a sample contributes 0
-    // (adding) or 1 (multiplying). Targets without a Multiply routing just
+    // (ties by routing ID), sample by sample: the chain starts at 0 (no
+    // movement), each routing adds its contribution as a fraction of the
+    // target's range (Additive) or multiplies what the ones before it give by
+    // its contribution as a plain factor (Multiply, in any depth mode); the
+    // result moves the target. A Multiply with nothing before it leaves 0. A
+    // routing that is disabled, or whose source is inactive at a sample, is
+    // left out at that sample. Targets without a Multiply routing just
     // add, in any order. Multiply needs a global source and a global target
     // (on a polyphonic target it is treated as Additive, with a warning).
     int32_t m_chain_position = 0;

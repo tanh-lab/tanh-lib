@@ -179,12 +179,12 @@ TEST(RoutingChain, ADisabledRoutingLeavesTheChain) {
     ASSERT_TRUE(rig.matrix.set_routing_enabled("a", "p", false));
     ASSERT_TRUE(rig.matrix.set_routing_enabled("b", "p", true));
     rig.matrix.process(k_bs);
-    EXPECT_NEAR(p.load(0), 10.0f, 1.0e-5f);  // 0.5 starts the chain: 0.5 of the range
+    EXPECT_NEAR(p.load(0), 0.0f, 1.0e-5f);  // a Multiply with nothing before it: no movement
 }
 
-// An inactive source contributes nothing, at the head of a chain too: a Multiply there does not
-// start the chain at 1 (which moved the target by its whole range); the next active one does.
-TEST(RoutingChain, AnInactiveRoutingContributesNothingEvenAtTheHead) {
+// The chain starts at 0: a Multiply at its head scales nothing, active or not, and never moves the
+// target by its own factor; what follows it adds as usual.
+TEST(RoutingChain, AMultiplyAtTheHeadScalesNothing) {
     Rig rig;
     GatedSource gate{1.0f};
     rig.matrix.add_source("g", &gate);
@@ -195,7 +195,7 @@ TEST(RoutingChain, AnInactiveRoutingContributesNothingEvenAtTheHead) {
     rig.matrix.prepare(k_sr, k_bs);
 
     rig.matrix.process(k_bs);
-    EXPECT_NEAR(p.load(0), 14.0f, 1.0e-5f);  // 0.5 starts the chain, + 0.2: 0.7 of the range
+    EXPECT_NEAR(p.load(0), 4.0f, 1.0e-5f);  // 0 * 0.5, + 0.2
 
     gate.m_open = false;
     rig.matrix.process(k_bs);
@@ -232,6 +232,45 @@ TEST(RoutingChain, MultiplyAndOffsetMakeOneFactor) {
     rig.matrix.prepare(k_sr, k_bs);
     rig.matrix.process(k_bs);
     EXPECT_NEAR(p.load(0), 2.0f, 1.0e-5f);
+}
+
+// In env * amount a closed envelope gives no movement, not the amount.
+TEST(RoutingChain, AnInactiveHeadLeavesTheFactorWithNothingToScale) {
+    Rig rig;
+    GatedSource env{1.0f};
+    rig.matrix.add_source("env", &env);
+    rig.matrix.add_source("b", &rig.b);
+    auto p = rig.matrix.get_smart_handle<float>("p");
+    rig.matrix.add_routing(chained("env", 0.4f, CombineMode::Additive, 0));
+    rig.matrix.add_routing(chained("b", 1.0f, CombineMode::Multiply, 1));
+    rig.matrix.prepare(k_sr, k_bs);
+
+    rig.matrix.process(k_bs);
+    EXPECT_NEAR(p.load(0), 4.0f, 1.0e-5f);  // 0.4 * 0.5
+
+    env.m_open = false;
+    rig.matrix.process(k_bs);
+    EXPECT_NEAR(p.load(0), 0.0f, 1.0e-5f);
+}
+
+// A Multiply routing's depth is a plain factor in DepthMode::Absolute too, not a share of the
+// target's range: depth 1 on a -10 ... 10 target multiplies by the source, not by 1 / 20 of it.
+TEST(RoutingChain, AnAbsoluteMultiplyIsAPlainFactor) {
+    Rig rig;
+    rig.matrix.add_source("a", &rig.a);
+    rig.matrix.add_source("b", &rig.b);
+    auto p = rig.matrix.get_smart_handle<float>("p");
+    rig.matrix.add_routing(chained("a", 0.4f, CombineMode::Additive, 0));
+    auto factor = chained("b", 1.0f, CombineMode::Multiply, 1);
+    factor.m_depth_mode = DepthMode::Absolute;
+    rig.matrix.add_routing(factor);
+    rig.matrix.prepare(k_sr, k_bs);
+    rig.matrix.process(k_bs);
+    EXPECT_NEAR(p.load(0), 2.0f, 1.0e-5f);  // 0.2 * 0.5 of the range
+
+    ASSERT_TRUE(rig.matrix.update_routing_depth("b", "p", 2.0f));
+    rig.matrix.process(k_bs);
+    EXPECT_NEAR(p.load(0), 4.0f, 1.0e-5f);  // 0.2 * (0.5 * 2)
 }
 
 TEST(RoutingChain, WithoutMultiplyTheTargetJustAdds) {

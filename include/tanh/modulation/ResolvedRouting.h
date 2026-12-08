@@ -81,14 +81,15 @@ struct ResolvedRouting {
     // ModulationRouting::m_chain_position): the routing writes its
     // contribution, in normalised units, to m_chain_buffer instead of the
     // target, and the fold pass combines the target's routings in order.
-    // m_chain_depth / m_chain_offset are depth and offset in normalised
-    // units. m_chain_written: the routing wrote this block (an inactive
+    // m_chain_depth / m_chain_offset are depth and offset in the chain's
+    // units: a fraction of the target's range for Additive, a plain factor
+    // for Multiply. m_chain_written: the routing wrote this block (an inactive
     // routing, e.g. skipped during a gesture, is left out of the fold); the
-    // fold clears it every block, folded or not.
+    // fold clears it and m_chain_active every block, folded or not.
     int32_t m_chain_position = 0;
     mutable std::vector<float> m_chain_buffer;
-    // Per sample: whether the source was active there. An inactive sample
-    // contributes nothing, so it never starts the chain.
+    // Per sample: whether the source was active there. An inactive sample is
+    // left out of the fold.
     mutable std::vector<uint8_t> m_chain_active;
     mutable std::atomic<float> m_chain_depth{0.0f};
     mutable std::atomic<float> m_chain_offset{0.0f};

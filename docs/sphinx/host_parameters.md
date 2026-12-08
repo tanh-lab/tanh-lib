@@ -215,8 +215,9 @@ the parameter from its own modulation.
   by storing into the atomic: that bypasses automation, undo and listeners.
   Recorded gestures and other movement belong in modulation sources.
 - **Silencing a routing.** `update_routing_depth(id, 0)` silences an Additive
-  routing but not a Replace one (it still writes `src * 0` and wins the target).
-  Use `set_routing_enabled(id, false)`: the routing writes nothing, its held
+  routing only while its offset is 0 (a routing with an offset still moves the
+  target by it), and never a Replace one (it still writes `src * 0` and wins
+  the target). Use `set_routing_enabled(id, false)`: the routing writes nothing, its held
   value is dropped and nothing is rebuilt. `set_routings_enabled(batch)` flips
   several so that no block sees half of the change.
 - **Block size.** `process()` takes at most the prepared `samples_per_block`,
