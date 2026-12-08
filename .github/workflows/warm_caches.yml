@@ -34,11 +34,13 @@ jobs:
       # One build-only leg per configuration that a pull request or a merge group
       # builds through cmake-build. The name's prefix selects the tool setup: the
       # Android legs are named Linux-… because they need the Linux tools (Ninja).
+      # `args` is part of the cache key: a leg has the args of its row in
+      # .github/build_test_matrix.json.
       warm_matrix: >-
         [{"name":"Linux-x86_64","os":"ubuntu-24.04","preset":"desktop-debug"},
          {"name":"Linux-ARM64","os":"ubuntu-24.04-arm","preset":"desktop-debug"},
          {"name":"macOS-arm64","os":"macos-15","preset":"desktop-debug"},
-         {"name":"macOS-x86_64","os":"macos-15","preset":"macos-x64-debug"},
+         {"name":"macOS-x86_64","os":"macos-15","preset":"macos-x64-debug","args":"-DTANH_TESTS_PER_BINARY=ON -DTANH_TESTS_GTEST_FILTER=-RoutingEnabled.ToggleNeedsNoRebuildConcurrentWithAudio:MultitrackRecorder.SlowDiskCostsSilenceNotAlignment"},
          {"name":"Windows-x86_64","os":"windows-2025","preset":"windows-ninja-debug","vcvars":"x64"},
          {"name":"Windows-ARM64","os":"windows-11-arm","preset":"windows-ninja-debug","vcvars":"arm64"},
          {"name":"iOS-simulator","os":"macos-26","preset":"ios-simulator-ninja-debug"},

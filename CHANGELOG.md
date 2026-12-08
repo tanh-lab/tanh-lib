@@ -461,6 +461,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   translation units, so a compiler cache missed every one of them after each commit (CI hit
   about 10 %, the third-party sources only). Now a rebuild after a commit hits for every file
   but `core.cpp`.
+- New CMake option `TANH_TESTS_PER_BINARY` (with `TANH_TESTS_GTEST_FILTER`): one CTest test per
+  test executable instead of one per GoogleTest test. CI sets it for macOS x86_64, which runs
+  under Rosetta, where starting 2,000 processes took 3.2 minutes; as 35 processes the suite
+  takes about half a minute. The test directories register through `tanh_register_gtests()`
+  (`cmake/register-tests.cmake`).
 - CMake presets `windows-ninja-debug` (Ninja with MSVC from a vcvars environment, `/Z7`) and
   `ios-simulator-ninja-debug` (Ninja with the iOS toolchain file): what CI builds, because
   the Visual Studio and Xcode generators ignore a compiler launcher. The Visual Studio and

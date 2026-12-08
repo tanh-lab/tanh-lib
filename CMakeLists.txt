@@ -1027,6 +1027,7 @@ if (TANH_WITH_TESTS)
     # test-deps.cmake includes GoogleTest inside a function, which breaks test discovery on
     # older CMake (e.g. 3.28). Remove once tanh-tooling includes it at file scope.
     include(GoogleTest)
+    include(cmake/register-tests.cmake)
     tanh_fetch_googlebenchmark(VERSION v1.9.1)
     if (TANH_BUILD_CORE)
         add_subdirectory(test/core)

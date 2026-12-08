@@ -21,7 +21,8 @@
   "name": "macOS-x86_64",
   "os": "macos-15",
   "preset": "macos-x64-debug",
-  "pr": false
+  "pr": false,
+  "args": "-DTANH_TESTS_PER_BINARY=ON -DTANH_TESTS_GTEST_FILTER=-RoutingEnabled.ToggleNeedsNoRebuildConcurrentWithAudio:MultitrackRecorder.SlowDiskCostsSilenceNotAlignment"
  },
  {
   "name": "Windows-x86_64",

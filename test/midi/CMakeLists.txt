@@ -52,8 +52,4 @@ target_link_libraries(${PROJECT_NAME}
 
 tanh_copy_runtime_dlls(${PROJECT_NAME})
 
-if(CMAKE_CROSSCOMPILING)
-	gtest_add_tests(TARGET ${PROJECT_NAME})
-else()
-	gtest_discover_tests(${PROJECT_NAME})
-endif()
+tanh_register_gtests(${PROJECT_NAME})

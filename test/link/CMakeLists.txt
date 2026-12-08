@@ -27,11 +27,7 @@ tanh_copy_runtime_dlls(${PROJECT_NAME})
 
 # Every test that enables Link joins the network: never run two at once (ctest -j),
 # or they would discover each other.
-if(CMAKE_CROSSCOMPILING)
-	gtest_add_tests(TARGET ${PROJECT_NAME})
-else()
-	gtest_discover_tests(${PROJECT_NAME} PROPERTIES RESOURCE_LOCK link-network)
-endif()
+tanh_register_gtests(${PROJECT_NAME} PROPERTIES RESOURCE_LOCK link-network)
 
 # TEST-PLAN cases against a second, raw Link SDK peer in the same process (desktop
 # only: Ableton::Link is the C++ SDK target). Real network, so they carry the label
@@ -55,10 +51,5 @@ if(TARGET Ableton::Link)
 	if(TANH_OPERATING_SYSTEM STREQUAL "Windows")
 		link_pin_win32_winnt(test_link_peers)
 	endif()
-	if(CMAKE_CROSSCOMPILING)
-		gtest_add_tests(TARGET test_link_peers)
-	else()
-		gtest_discover_tests(test_link_peers
-			PROPERTIES LABELS link-peers RESOURCE_LOCK link-network TIMEOUT 120)
-	endif()
+	tanh_register_gtests(test_link_peers PROPERTIES LABELS link-peers RESOURCE_LOCK link-network TIMEOUT 120)
 endif()

@@ -62,6 +62,7 @@ Windows, WebAssembly and sanitizer presets.
 | `TANH_BUILD_GRAPH` | OFF | Build the Graph component (needs DSP) |
 | `TANH_BUILD_MIDI` | ON | Build the Midi component |
 | `TANH_WITH_TESTS` | ON | Build test targets |
+| `TANH_TESTS_PER_BINARY` | OFF | Register one CTest test per test executable instead of one per test (for where starting a process is slow, e.g. under Rosetta); `TANH_TESTS_GTEST_FILTER` is then their `--gtest_filter` |
 | `TANH_WITH_EXAMPLES` | ON | Build the example projects (iOS audio-io app) |
 | `TANH_WITH_DOCS` | OFF | Add the `sphinx-docs` target (Doxygen + Sphinx) |
 | `TANH_WITH_INSTALL` | ON | Add install targets and the `tanh` CMake package |
