@@ -2,9 +2,10 @@ name: warm_caches
 
 # The push-to-main cache warmer — the logic lives in tanh-lab/ci-actions'
 # reusable warm-caches workflow; this file keeps only tanh-lib's legs. See the
-# reusable workflow's header for why warming must happen on main's scope
-# (cmake-build injects the sccache launchers in preset mode, so every leg
-# compiles through the cache).
+# reusable workflow's header for why warming must happen on main's scope.
+# cmake-build compiles through ccache and saves the cache directory, one cache
+# entry per leg, only here: a preset without a leg below compiles cold in every
+# pull request and merge group.
 #
 # Stays on push to main, unlike the checks that moved into the merge queue: a
 # cache entry is restorable from other branches only when it was written on the
@@ -24,10 +25,27 @@ concurrency:
 jobs:
   warm:
     name: warm
+    # actions: write lets cmake-build delete the previous generation of each entry.
+    permissions:
+      contents: read
+      actions: write
     uses: tanh-lab/ci-actions/.github/workflows/warm-caches.yml@v0.3.17
     with:
-      # One build-only leg per platform family (the PR-tier presets).
+      # One build-only leg per configuration that a pull request or a merge group
+      # builds through cmake-build. The name's prefix selects the tool setup: the
+      # Android legs are named Linux-… because they need the Linux tools (Ninja).
+      # Windows-ARM64 has no leg: it builds with the Visual Studio generator,
+      # which ignores the compiler cache.
       warm_matrix: >-
         [{"name":"Linux-x86_64","os":"ubuntu-24.04","preset":"desktop-debug"},
          {"name":"macOS-arm64","os":"macos-15","preset":"desktop-debug"},
-         {"name":"Windows-x86_64","os":"windows-2025","preset":"windows-debug"}]
+         {"name":"macOS-x86_64","os":"macos-15","preset":"macos-x64-debug"},
+         {"name":"Windows-x86_64","os":"windows-2025","preset":"windows-ninja-debug","vcvars":"x64"},
+         {"name":"iOS-simulator","os":"macos-26","preset":"ios-simulator-ninja-debug"},
+         {"name":"Linux-Android-arm64","os":"ubuntu-24.04","preset":"android-debug","ndk":"r27b"},
+         {"name":"Linux-Android-x86_64","os":"ubuntu-24.04","preset":"android-emulator-debug","ndk":"r27b"},
+         {"name":"Linux-ASan-UBSan","os":"ubuntu-24.04","preset":"desktop-debug-asan"},
+         {"name":"Linux-TSan","os":"ubuntu-24.04","preset":"desktop-debug-tsan"},
+         {"name":"Linux-LSan","os":"ubuntu-24.04","preset":"desktop-debug-lsan"},
+         {"name":"Linux-RTSan","os":"ubuntu-24.04","preset":"desktop-debug-rtsan"},
+         {"name":"Linux-coverage","os":"ubuntu-24.04","preset":"desktop-coverage"}]

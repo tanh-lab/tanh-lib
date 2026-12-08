@@ -7,9 +7,10 @@
 #                         [WITH_JOURNALD] [ALIAS <name>])
 #
 # Defines <target> from the core sources under SOURCE_DIR, with everything the core needs:
-# the include directories, the PUBLIC definitions (TANH_VERSION, THL_LOG_COMPILED_MAX_LEVEL,
-# the THL_PLATFORM_* and build-type macros), Android's log library, the optional journald
-# sink, the symbol policy (cmake/tanh/symbol-policy.cmake) and the version properties.
+# the include directories, the PUBLIC definitions (THL_LOG_COMPILED_MAX_LEVEL, the
+# THL_PLATFORM_* and build-type macros), the version behind thl::core::get_version(),
+# Android's log library, the optional journald sink, the symbol policy
+# (cmake/tanh/symbol-policy.cmake) and the version properties.
 # tanh-lib's own tanh_core is defined through it.
 #
 # ABI_NAMESPACE names the inline namespace every tanh-lib declaration lives in:
@@ -117,11 +118,11 @@ function(tanh_add_core_library target)
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     )
 
-    target_compile_definitions(${target}
-        PUBLIC
-        # Version number
-        -DTANH_VERSION="${TANH_VERSION_FULL}"
-    )
+    # The version (`git describe`, so it changes with every commit) is defined for the one
+    # source that reads it. On the target it would be on every command line of the core and
+    # of everything built on it, and no compiler cache would ever hit after a commit.
+    set_property(SOURCE "${_src}/src/core.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "TANH_VERSION=\"${TANH_VERSION_FULL}\"")
     if(arg_LOG_COMPILED_MAX_LEVEL STREQUAL "AUTO")
         target_compile_definitions(${target}
             PUBLIC

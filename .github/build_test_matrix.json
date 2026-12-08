@@ -20,8 +20,9 @@
  {
   "name": "Windows-x86_64",
   "os": "windows-2025",
-  "preset": "windows-debug",
-  "pr": true
+  "preset": "windows-ninja-debug",
+  "pr": true,
+  "vcvars": "x64"
  },
  {
   "name": "Windows-ARM64",

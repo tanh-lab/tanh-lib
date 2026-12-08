@@ -454,6 +454,24 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **Breaking:** `TANH_VERSION` is no longer a PUBLIC compile definition of `tanh::Core`. It is
+  defined for `src/core.cpp` only; read the version with `thl::core::get_version()` (or
+  `TANH_VERSION` in CMake after `find_package(tanh)`). The value is `git describe`, which
+  changes with every commit: on the target it was on the command line of 250 of 278
+  translation units, so a compiler cache missed every one of them after each commit (CI hit
+  about 10 %, the third-party sources only). Now a rebuild after a commit hits for every file
+  but `core.cpp`.
+- CMake presets `windows-ninja-debug` (Ninja with MSVC from a vcvars environment, `/Z7`) and
+  `ios-simulator-ninja-debug` (Ninja with the iOS toolchain file): what CI builds, because
+  the Visual Studio and Xcode generators ignore a compiler launcher. The Visual Studio and
+  Xcode presets stay for development. An iOS build with another generator than Xcode puts
+  `-fobjc-arc` on every compile, as the toolchain's Xcode attribute does for Xcode.
+- CI: the compiler cache is ccache from a directory that is one Actions cache entry per
+  configuration, saved only by `warm_caches` on `main` (every configuration has a leg there),
+  instead of sccache with one cache entry per object; a cache outage is a cold build, not a
+  failed one. The iOS job boots the simulator during the build and runs the test bundles'
+  executables with `simctl spawn`, three at once.
+
 - `LFOSourceImpl` Smooth (parameter 8) now rounds the shape instead of slewing it: a centred
   Hann average over up to half a cycle (Smooth 1 = 0.5 cycles), so it looks the same at every
   rate and never delays the LFO, and Sine, Triangle, Saw, Saw Down and Square are scaled back

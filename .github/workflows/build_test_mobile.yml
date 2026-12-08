@@ -3,8 +3,10 @@ name: build_test_mobile
 # Mobile build + test on the shared ci-actions mobile runners (same drivers as
 # anira). Android builds arm64-v8a (build-only; no accelerated arm emulator on
 # x86 hosts) and x86_64, then runs the suite on the emulator through
-# cmake-test-android; iOS builds for the simulator and runs each test bundle
-# through cmake-test-ios-simulator.
+# cmake-test-android; iOS builds for the simulator with Ninja (the Xcode
+# generator ignores the compiler cache) and runs each test bundle's executable
+# with `simctl spawn`, three at once. The simulator starts booting before the
+# build: a cold boot takes two to five minutes on a hosted runner.
 
 on:
   merge_group:
@@ -23,13 +25,16 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - uses: tanh-lab/ci-actions/ios-simulator-boot@v0.3.17
       - uses: tanh-lab/ci-actions/setup-cpp-build-tools@v0.3.17
       - uses: tanh-lab/ci-actions/cmake-build@v0.3.17
         with:
-          PRESET: ios-simulator-debug
+          PRESET: ios-simulator-ninja-debug
       - uses: tanh-lab/ci-actions/cmake-test-ios-simulator@v0.3.17
         with:
-          PRESET: ios-simulator-debug
+          PRESET: ios-simulator-ninja-debug
+          MODE: spawn
+          JOBS: 3
 
   android:
     name: Android

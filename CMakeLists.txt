@@ -112,6 +112,14 @@ include(GNUInstallDirs)
 include(cmake/tanh/apple.cmake)
 tanh_apple_deployment_target(MACOS 12.0 IOS 14.0)
 
+# The iOS toolchain turns ARC on through an Xcode attribute (CLANG_ENABLE_OBJC_ARC), which
+# only the Xcode generator reads and which puts -fobjc-arc on every compile. Do the same
+# for a Ninja build of the iOS presets. Not by language: the .mm sources are compiled by
+# the C++ compiler, which goes by the extension.
+if(TANH_OPERATING_SYSTEM STREQUAL "iOS" AND NOT CMAKE_GENERATOR STREQUAL "Xcode")
+    add_compile_options(-fobjc-arc)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
