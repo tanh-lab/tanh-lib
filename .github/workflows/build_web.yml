@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: tanh-lab/ci-actions/cmake-build-wasm@v0.3.17
+      - uses: tanh-lab/ci-actions/cmake-build-wasm@feat/ccache-and-ios-spawn
         with:
           PRESET: wasm-release
 

@@ -29,7 +29,7 @@ jobs:
     permissions:
       contents: read
       actions: write
-    uses: tanh-lab/ci-actions/.github/workflows/warm-caches.yml@v0.3.17
+    uses: tanh-lab/ci-actions/.github/workflows/warm-caches.yml@feat/ccache-and-ios-spawn
     with:
       # One build-only leg per configuration that a pull request or a merge group
       # builds through cmake-build. The name's prefix selects the tool setup: the
