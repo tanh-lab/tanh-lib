@@ -106,8 +106,13 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
+      - name: stub on pull requests
+        if: github.event_name == 'pull_request'
+        run: echo "stub - the real run happens in the merge queue"
+      # The macOS leg does not fail the result when GitHub has no runner for it.
       - name: aggregate
-        run: |
-          [ "${{ github.event_name }}" = "pull_request" ] && { echo "stub: real run happens in the merge queue"; exit 0; }
-          [ "${{ needs.install.result }}" = "success" ] || exit 1
-          [ "${{ needs.install_modulation.result }}" = "success" ] || exit 1
+        if: github.event_name != 'pull_request'
+        uses: tanh-lab/ci-actions/aggregate-result@feat/ccache-and-ios-spawn
+        with:
+          NEEDS: ${{ toJSON(needs) }}
+          TOLERATE_UNSTARTED_LABELS: macos

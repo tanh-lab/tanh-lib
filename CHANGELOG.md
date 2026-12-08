@@ -470,7 +470,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   configuration, saved only by `warm_caches` on `main` (every configuration has a leg there),
   instead of sccache with one cache entry per object; a cache outage is a cold build, not a
   failed one. The iOS job boots the simulator during the build and runs the test bundles'
-  executables with `simctl spawn`, three at once.
+  executables with `simctl spawn`, three at once. A macOS job that GitHub cancels before it
+  starts, because it has no runner for it, no longer fails the `build_test`, `mobile` and
+  `install` results (it caused 12 of 21 failed merge groups in two weeks); a job that ran and
+  failed, and a cancelled run, still do.
 
 - `LFOSourceImpl` Smooth (parameter 8) now rounds the shape instead of slewing it: a centred
   Hann average over up to half a cycle (Smooth 1 = 0.5 cycles), so it looks the same at every

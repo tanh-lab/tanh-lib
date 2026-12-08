@@ -67,7 +67,10 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
+      # The iOS job runs on a macOS runner: when GitHub has none for it, the result
+      # does not fail (aggregate-result); when it ran and failed, it does.
       - name: aggregate
-        run: |
-          [ "${{ needs.ios.result }}" = "success" ] || exit 1
-          [ "${{ needs.android.result }}" = "success" ] || exit 1
+        uses: tanh-lab/ci-actions/aggregate-result@feat/ccache-and-ios-spawn
+        with:
+          NEEDS: ${{ toJSON(needs) }}
+          TOLERATE_UNSTARTED_LABELS: macos
