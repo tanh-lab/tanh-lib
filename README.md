@@ -4,7 +4,7 @@ How long the merge queue and the pull request checks take. Written by the
 `ci_times` workflow from `scripts/ci-times.py`; the data is `ci-times.jsonl`.
 
 Last 10 merges: 30 min from entering the queue to merged, 2.7 tries per merge.
-Last 10 green merge groups: 27 min per run. Last 10 green pull request runs: 19 min.
+Last 10 green merge groups: 27 min per run. Last 10 green pull request runs: 18 min.
 
 A dot on the top edge of a chart is beyond its axis; its value is written next to it.
 
@@ -29,6 +29,7 @@ More than 1.5 times and 3 minutes above the median of the 7 runs before them, ne
 
 | Date | Chart | Pull request | Took | Median before | Tries or slowest workflow |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-08 | Pull request checks | #166 | 35 min | 16 min | build_test_mobile |
 | 2026-12-07 | Entering the merge queue until merged | #163 | 484 min | 28 min | 10 |
 | 2026-12-03 | Entering the merge queue until merged | #160 | 521 min | 32 min | 6 |
 | 2026-12-02 | One green merge-group run | #158 | 42 min | 26 min | clang_tidy |
@@ -41,14 +42,13 @@ More than 1.5 times and 3 minutes above the median of the 7 runs before them, ne
 | 2026-11-24 | One green merge-group run | #108 | 42 min | 22 min | clang_tidy |
 | 2026-11-24 | One green merge-group run | #113 | 39 min | 22 min | clang_tidy |
 | 2026-11-24 | Pull request checks | #108 | 32 min | 16 min | build_test_mobile |
-| 2026-11-24 | One green merge-group run | #109 | 36 min | 21 min | clang_tidy |
+| 2026-11-24 | One green merge-group run | #109 | 36 min | 18 min | clang_tidy |
 | 2026-11-23 | Pull request checks | #109 | 264 min | 12 min | build_test_mobile |
-| 2026-11-23 | Entering the merge queue until merged | #103 | 188 min | 52 min | 3 |
+| 2026-11-23 | Entering the merge queue until merged | #103 | 188 min | 53 min | 3 |
 | 2026-11-23 | One green merge-group run | #106 | 34 min | 17 min | clang_tidy |
 | 2026-11-23 | Entering the merge queue until merged | #106 | 78 min | 26 min | 2 |
 | 2026-11-23 | Pull request checks | #107 | 22 min | 11 min | clang_tidy |
 | 2026-11-23 | Entering the merge queue until merged | #107 | 165 min | 25 min | 6 |
-| 2026-11-22 | Entering the merge queue until merged | #102 | 159 min | 24 min | 3 |
 
 ## Last merges
 

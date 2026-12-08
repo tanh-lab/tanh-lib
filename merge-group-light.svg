@@ -24,7 +24,9 @@
 <circle cx="60.0" cy="178.7" r="4" fill="#84b9f3" stroke="#ffffff" stroke-width="2"/>
 <circle cx="78.4" cy="214.9" r="4" fill="#84b9f3" stroke="#ffffff" stroke-width="2"/>
 <circle cx="85.3" cy="216.9" r="4" fill="#84b9f3" stroke="#ffffff" stroke-width="2"/>
+<circle cx="119.2" cy="215.3" r="4" fill="#84b9f3" stroke="#ffffff" stroke-width="2"/>
 <circle cx="187.3" cy="214.0" r="4" fill="#84b9f3" stroke="#ffffff" stroke-width="2"/>
+<circle cx="188.4" cy="210.7" r="4" fill="#84b9f3" stroke="#ffffff" stroke-width="2"/>
 <circle cx="221.4" cy="200.3" r="4" fill="#84b9f3" stroke="#ffffff" stroke-width="2"/>
 <circle cx="224.3" cy="142.9" r="4" fill="#84b9f3" stroke="#ffffff" stroke-width="2"/>
 <circle cx="230.9" cy="192.8" r="4" fill="#84b9f3" stroke="#ffffff" stroke-width="2"/>
@@ -45,7 +47,7 @@
 <circle cx="715.9" cy="170.4" r="4" fill="#84b9f3" stroke="#ffffff" stroke-width="2"/>
 <circle cx="733.3" cy="169.1" r="4" fill="#84b9f3" stroke="#ffffff" stroke-width="2"/>
 <circle cx="756.0" cy="241.1" r="4" fill="#84b9f3" stroke="#ffffff" stroke-width="2"/>
-<path d="M60.0,214.9 L78.4,214.9 L85.3,214.9 L187.3,214.4 L221.4,214.0 L224.3,207.2 L230.9,200.3 L251.9,200.3 L256.5,196.1 L260.5,192.8 L262.4,142.9 L268.4,142.9 L287.7,177.0 L294.6,138.3 L297.3,151.2 L322.7,151.2 L328.9,177.0 L546.6,177.0 L550.2,177.4 L580.9,177.4 L584.1,177.4 L715.9,177.4 L733.3,173.3 L756.0,173.3" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M60.0,214.9 L78.4,214.9 L85.3,214.9 L119.2,215.1 L187.3,214.9 L188.4,214.4 L221.4,214.0 L224.3,214.0 L230.9,210.7 L251.9,200.3 L256.5,196.1 L260.5,192.8 L262.4,142.9 L268.4,142.9 L287.7,177.0 L294.6,138.3 L297.3,151.2 L322.7,151.2 L328.9,177.0 L546.6,177.0 L550.2,177.4 L580.9,177.4 L584.1,177.4 L715.9,177.4 L733.3,173.3 L756.0,173.3" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="756.0" cy="173.3" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
 <text x="766.0" y="177.3" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#191919">27 min</text>
 <text x="766.0" y="191.3" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#666666">median of 7</text>

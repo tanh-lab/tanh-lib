@@ -23,8 +23,10 @@
 <text x="717.3" y="308" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#9c9c9c">07 Dec</text>
 <circle cx="60.0" cy="268.1" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
 <circle cx="78.2" cy="269.2" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="85.3" cy="274.5" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="84.4" cy="249.4" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="119.2" cy="274.2" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
 <circle cx="183.8" cy="175.9" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="188.4" cy="273.5" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
 <circle cx="217.9" cy="171.7" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
 <circle cx="223.3" cy="231.9" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
 <circle cx="226.8" cy="155.5" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
@@ -45,7 +47,7 @@
 <circle cx="715.9" cy="266.7" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
 <circle cx="722.0" cy="78.0" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
 <circle cx="756.0" cy="278.5" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<path d="M60.0,269.2 L78.2,269.2 L85.3,269.2 L183.8,268.7 L217.9,268.1 L223.3,250.0 L226.8,231.9 L251.9,231.9 L256.5,231.9 L259.7,231.9 L262.1,235.6 L262.5,235.6 L287.7,248.2 L294.1,248.2 L297.3,248.2 L322.7,248.2 L328.2,248.2 L543.5,248.1 L550.2,263.5 L580.9,263.5 L571.9,263.5 L715.9,266.7 L722.0,248.1 L756.0,266.7" fill="none" stroke="#338ced" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M60.0,268.1 L78.2,268.1 L84.4,268.1 L119.2,268.7 L183.8,268.1 L188.4,268.7 L217.9,268.1 L223.3,249.4 L226.8,231.9 L251.9,231.9 L256.5,231.9 L259.7,235.6 L262.1,235.6 L262.5,235.6 L287.7,248.2 L294.1,248.2 L297.3,248.2 L322.7,248.2 L328.2,248.2 L543.5,248.1 L550.2,263.5 L580.9,263.5 L571.9,263.5 L715.9,266.7 L722.0,248.1 L756.0,266.7" fill="none" stroke="#338ced" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="756.0" cy="266.7" r="4" fill="#338ced" stroke="#191919" stroke-width="2"/>
 <text x="766.0" y="270.7" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#efefef">28 min</text>
 <text x="766.0" y="284.7" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#9c9c9c">median of 7</text>
