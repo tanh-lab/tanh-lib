@@ -1,6 +1,7 @@
 name: sanitizers
 
-# ASan/UBSan, TSan, LSan and RTSan over the sanitizer presets — the logic lives
+# ASan/UBSan (with leak detection: no separate LSan leg), TSan and RTSan over
+# the sanitizer presets — the logic lives
 # in tanh-lab/ci-actions' reusable build-sanitizer workflow; this file keeps
 # only tanh-lib's facts (triggers, the matrix file). The matrix lives in
 # .github/sanitizer_matrix.json (see the reusable workflow's header for the row

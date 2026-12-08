@@ -3,7 +3,8 @@ name: build_test_mobile
 # Mobile build + test on the shared ci-actions mobile runners (same drivers as
 # anira). Android builds arm64-v8a (build-only; no accelerated arm emulator on
 # x86 hosts) and x86_64, then runs the suite on the emulator through
-# cmake-test-android; iOS builds for the simulator with Ninja (the Xcode
+# cmake-test-android; the emulator is installed and booted in the background
+# while the builds run. iOS builds for the simulator with Ninja (the Xcode
 # generator ignores the compiler cache) and runs each test bundle's executable
 # with `simctl spawn`, three at once. The simulator starts booting before the
 # build: a cold boot takes two to five minutes on a hosted runner.
@@ -24,7 +25,12 @@ jobs:
     name: iOS
     runs-on: macos-26
     steps:
+      # With the tags: the version's major.minor is the ABI namespace, which is in a
+      # generated header every source includes. A checkout without them names it
+      # v0_0, and nothing would hit the compiler cache main saves.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: tanh-lab/ci-actions/ios-simulator-boot@feat/ccache-and-ios-spawn
       - uses: tanh-lab/ci-actions/setup-cpp-build-tools@feat/ccache-and-ios-spawn
         with:
@@ -46,10 +52,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: tanh-lab/ci-actions/setup-cpp-build-tools@feat/ccache-and-ios-spawn
-      - uses: nttld/setup-ndk@v1
         with:
-          ndk-version: r27b
+          fetch-depth: 0 # the tags, as for iOS
+      # Download and boot of the emulator run during the two builds.
+      - uses: tanh-lab/ci-actions/android-emulator-boot@feat/ccache-and-ios-spawn
+      - uses: tanh-lab/ci-actions/setup-cpp-build-tools@feat/ccache-and-ios-spawn
+      # The runner's own NDK 27.x, a download of r27b only when it has none. The
+      # same as in warm_caches, or the compiler cache would never hit.
+      - uses: tanh-lab/ci-actions/android-ndk@feat/ccache-and-ios-spawn
+        with:
+          VERSION: r27b
       - name: build arm64-v8a
         uses: tanh-lab/ci-actions/cmake-build@feat/ccache-and-ios-spawn
         with:

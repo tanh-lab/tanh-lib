@@ -34,18 +34,17 @@ jobs:
       # One build-only leg per configuration that a pull request or a merge group
       # builds through cmake-build. The name's prefix selects the tool setup: the
       # Android legs are named Linux-… because they need the Linux tools (Ninja).
-      # Windows-ARM64 has no leg: it builds with the Visual Studio generator,
-      # which ignores the compiler cache.
       warm_matrix: >-
         [{"name":"Linux-x86_64","os":"ubuntu-24.04","preset":"desktop-debug"},
+         {"name":"Linux-ARM64","os":"ubuntu-24.04-arm","preset":"desktop-debug"},
          {"name":"macOS-arm64","os":"macos-15","preset":"desktop-debug"},
          {"name":"macOS-x86_64","os":"macos-15","preset":"macos-x64-debug"},
          {"name":"Windows-x86_64","os":"windows-2025","preset":"windows-ninja-debug","vcvars":"x64"},
+         {"name":"Windows-ARM64","os":"windows-11-arm","preset":"windows-ninja-debug","vcvars":"arm64"},
          {"name":"iOS-simulator","os":"macos-26","preset":"ios-simulator-ninja-debug"},
          {"name":"Linux-Android-arm64","os":"ubuntu-24.04","preset":"android-debug","ndk":"r27b"},
          {"name":"Linux-Android-x86_64","os":"ubuntu-24.04","preset":"android-emulator-debug","ndk":"r27b"},
          {"name":"Linux-ASan-UBSan","os":"ubuntu-24.04","preset":"desktop-debug-asan"},
          {"name":"Linux-TSan","os":"ubuntu-24.04","preset":"desktop-debug-tsan"},
-         {"name":"Linux-LSan","os":"ubuntu-24.04","preset":"desktop-debug-lsan"},
          {"name":"Linux-RTSan","os":"ubuntu-24.04","preset":"desktop-debug-rtsan"},
          {"name":"Linux-coverage","os":"ubuntu-24.04","preset":"desktop-coverage"}]

@@ -6,6 +6,12 @@
   "pr": true
  },
  {
+  "name": "Linux-ARM64",
+  "os": "ubuntu-24.04-arm",
+  "preset": "desktop-debug",
+  "pr": false
+ },
+ {
   "name": "macOS-arm64",
   "os": "macos-15",
   "preset": "desktop-debug",
@@ -26,9 +32,9 @@
  },
  {
   "name": "Windows-ARM64",
-  "os": "windows-2025",
-  "preset": "windows-arm64-debug",
-  "pr": false,
-  "build_only": true
+  "os": "windows-11-arm",
+  "preset": "windows-ninja-debug",
+  "vcvars": "arm64",
+  "pr": false
  }
 ]

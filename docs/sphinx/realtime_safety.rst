@@ -55,4 +55,4 @@ Configure with ``-DTANH_WITH_RTSAN=ON`` (Clang 20 or newer) or use the
 ``desktop-debug-rtsan`` preset. Every ``TANH_NONBLOCKING_FUNCTION`` then aborts
 the test on the first allocation, lock, sleep or blocking syscall it reaches,
 with a stack trace. The ``sanitizers`` workflow runs this leg in the merge
-queue alongside ASan/UBSan, TSan and LSan.
+queue alongside ASan/UBSan (which detects leaks too) and TSan.

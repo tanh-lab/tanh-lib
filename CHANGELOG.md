@@ -474,6 +474,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   starts, because it has no runner for it, no longer fails the `build_test`, `mobile` and
   `install` results (it caused 12 of 21 failed merge groups in two weeks); a job that ran and
   failed, and a cancelled run, still do.
+- CI: clang-tidy no longer builds before it checks (the configure step makes everything it
+  needs) and the full sweep of the merge queue is split over four jobs (one job took 23
+  minutes). Linux arm64 and Windows arm64 are built and tested natively in the merge queue
+  (`ubuntu-24.04-arm`, `windows-11-arm`); Windows arm64 was cross-compiled and never run.
+  The separate LSan job is gone: the ASan job detects leaks on Linux. The Android job uses
+  the runner's own NDK 27 and boots the emulator during the builds. The `macos-x64-debug`
+  test preset no longer runs `RoutingEnabled.ToggleNeedsNoRebuildConcurrentWithAudio` and
+  `MultitrackRecorder.SlowDiskCostsSilenceNotAlignment`: both are timing tests that are
+  flaky under Rosetta, where CI runs that preset, and they run on every other platform.
 
 - `LFOSourceImpl` Smooth (parameter 8) now rounds the shape instead of slewing it: a centred
   Hann average over up to half a cycle (Smooth 1 = 0.5 cycles), so it looks the same at every
