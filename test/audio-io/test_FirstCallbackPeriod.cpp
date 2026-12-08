@@ -16,9 +16,13 @@ namespace rt = thl::Logger::rt;
 
 namespace {
 
-/// Collects what reaches the logger's callback sink. The real-time queue is drained by the
-/// test (no drain thread), so a record that shows up before the drain was logged
-/// synchronously, on the calling thread: what the audio thread must never do.
+/// Collects the period warnings that reach the logger's callback sink. The real-time queue
+/// is drained by the test (no drain thread), so a warning that shows up before the drain was
+/// logged synchronously, on the calling thread: what the audio thread must never do.
+///
+/// Only the period warning is kept. When the whole test executable runs as one process (on
+/// Android, in an iOS bundle), set_callback() first replays what earlier tests logged while
+/// no callback was set.
 class FirstCallbackPeriod : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -33,6 +37,7 @@ protected:
         rt::enable_manual_drain(true);
         rt::drain();  // what earlier tests left in the queue
         thl::Logger::set_callback([this](const LogRecord& record) {
+            if (record.m_message.find("first callback frameCount") == std::string::npos) { return; }
             const std::scoped_lock lock(m_mutex);
             m_records.push_back(record);
         });
