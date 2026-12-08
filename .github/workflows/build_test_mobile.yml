@@ -43,6 +43,11 @@ jobs:
           PRESET: ios-simulator-ninja-debug
           MODE: spawn
           JOBS: 3
+          # Launched as apps, alone, after the spawned bundles: the audio tests (a
+          # spawned process that talks to the simulator's audio server can be aborted
+          # on an RPC timeout) and Core's timing tests (ControlLoop is late while two
+          # other bundles load the three cores).
+          LAUNCH_BINARIES: test_audio_io test_core
 
   android:
     name: Android

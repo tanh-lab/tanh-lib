@@ -616,6 +616,18 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Fixed
 
+- `AudioDeviceManager`'s audio callback logged through the synchronous sinks, which lock and
+  allocate: a warning when the first callback's frame count is not the prepared period, and
+  on Android the measured Bluetooth SCO rate. Both go through the real-time log queue now,
+  and whether the SCO rate is measured is decided in `start_capture()` (a JNI call and a
+  string search ran on every callback). Tests: `FirstCallbackPeriod.*`, on the period check
+  alone, which is marked non-blocking so that RealtimeSanitizer reports a blocking call in it.
+
+- `AudioDeviceManager` handed miniaudio its data and notification callbacks through a cast of
+  functions declared with `void` pointers. Calling a function through a pointer of another
+  type is undefined behaviour; UBSan reported it as soon as a test opened a device (the null
+  backend tests). miniaudio now gets functions of its own types that forward to them.
+
 - `Parameter::notify()` notified only from the group of the first path segment, so a
   listener on `synth.filter` never heard a `notify()` of `synth.filter.cutoff`. It now takes
   the route of a write, from the parameter's own group up to the root, and so does
