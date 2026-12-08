@@ -671,10 +671,17 @@ bool AudioDeviceManager::try_initialise_device(DeviceRole role,
     ma_device_config dev_config = ma_device_config_init(device_type);
     dev_config.sampleRate = sample_rate;
     dev_config.noFixedSizedCallback = MA_TRUE;
+    // miniaudio calls these through its own function types. The callbacks are declared with
+    // void pointers (the header does not include miniaudio), and calling a function through
+    // a pointer of another type is undefined behaviour, which UBSan reports: so each is
+    // given a function of miniaudio's exact type that forwards to it.
     dev_config.dataCallback =
-        reinterpret_cast<ma_device_data_proc>(&AudioDeviceManager::data_callback);
-    dev_config.notificationCallback =
-        reinterpret_cast<ma_device_notification_proc>(&AudioDeviceManager::notification_callback);
+        [](ma_device* p_device, void* p_output, const void* p_input, ma_uint32 frame_count) {
+            data_callback(p_device, p_output, p_input, frame_count);
+        };
+    dev_config.notificationCallback = [](const ma_device_notification* p_notification) {
+        notification_callback(p_notification);
+    };
     dev_config.pUserData = const_cast<DeviceUserData*>(user_data);
 #if defined(THL_PLATFORM_ANDROID)
     dev_config.aaudio.allowSetBufferCapacity = MA_TRUE;

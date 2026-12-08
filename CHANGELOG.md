@@ -802,6 +802,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Fixed
 
+- `AudioDeviceManager` handed miniaudio its data and notification callbacks through a cast of
+  functions declared with `void` pointers. Calling a function through a pointer of another
+  type is undefined behaviour; UBSan reported it as soon as a test opened a device (the null
+  backend tests). miniaudio now gets functions of its own types that forward to them.
+
 - `AudioDeviceManager` keeps an ALSA playback or duplex device's writes ahead of the hardware
   pointer. miniaudio 0.11.24 starts the playback PCM on an empty ring and never stops it, so the
   writes could stay behind the hardware for the whole run, which then played the frames of one
