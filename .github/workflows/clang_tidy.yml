@@ -64,7 +64,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
-      - uses: tanh-lab/ci-actions/changed-files@feat/ccache-and-ios-spawn
+      - uses: tanh-lab/ci-actions/changed-files@v0.4.0
         id: changed
         with:
           FULL_SWEEP_PATTERN: ${{ env.TIDY_SWEEP_PATTERN }}
@@ -100,7 +100,7 @@ jobs:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     steps:
       - uses: actions/checkout@v4
-      - uses: tanh-lab/ci-actions/setup-cpp-build-tools@feat/ccache-and-ios-spawn
+      - uses: tanh-lab/ci-actions/setup-cpp-build-tools@v0.4.0
       # Configure only (see the header): the compile database, the generated
       # header and the fetched dependencies.
       - name: configure
@@ -163,7 +163,7 @@ jobs:
           EOF
       # Skipped on an empty list (the pull request's .cpp changes are outside
       # this configuration): the action would read an empty FILES as "sweep SOURCES".
-      - uses: tanh-lab/ci-actions/clang-tidy-check@feat/ccache-and-ios-spawn
+      - uses: tanh-lab/ci-actions/clang-tidy-check@v0.4.0
         if: steps.select.outputs.files != ''
         with:
           SOURCES: ${{ env.TIDY_SOURCES }}

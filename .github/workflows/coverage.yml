@@ -37,7 +37,7 @@ concurrency:
 jobs:
   coverage:
     name: coverage
-    uses: tanh-lab/ci-actions/.github/workflows/coverage.yml@feat/ccache-and-ios-spawn
+    uses: tanh-lab/ci-actions/.github/workflows/coverage.yml@v0.4.0
     permissions:
       contents: read
       id-token: write # Codecov's tokenless OIDC upload
