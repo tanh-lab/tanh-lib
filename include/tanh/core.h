@@ -11,6 +11,7 @@
 #include "core/ControlLoop.h"
 #include "core/Dispatcher.h"
 #include "core/Exports.h"
+#include "core/History.h"
 #include "core/Logger.h"
 #include "core/MemoryBlock.h"
 #include "core/RingBuffer.h"

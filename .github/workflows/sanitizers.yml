@@ -1,11 +1,13 @@
 name: sanitizers
 
-# ASan/UBSan, TSan, LSan and RTSan over the sanitizer presets — the logic lives
+# ASan/UBSan (with leak detection: no separate LSan leg), TSan and RTSan over
+# the sanitizer presets — the logic lives
 # in tanh-lab/ci-actions' reusable build-sanitizer workflow; this file keeps
 # only tanh-lib's facts (triggers, the matrix file). The matrix lives in
 # .github/sanitizer_matrix.json (see the reusable workflow's header for the row
-# schema). Queue-gated: pull requests report only the instant result stub
-# (tier policy).
+# schema). Runs on pull requests too: a finding there costs nothing, in the
+# merge queue it costs a failed try and a re-queue, and with the compiler cache
+# the three Linux legs are short.
 #
 # Two things the shared workflow brings that the previous local copy lacked:
 # UBSAN_OPTIONS=halt_on_error=1 (UBSan defaults to print-and-continue, so the
@@ -25,8 +27,7 @@ concurrency:
 
 jobs:
   sanitize:
-    if: github.event_name != 'pull_request'
-    uses: tanh-lab/ci-actions/.github/workflows/build-sanitizer.yml@v0.3.17
+    uses: tanh-lab/ci-actions/.github/workflows/build-sanitizer.yml@v0.4.0
     with:
       matrix_file: .github/sanitizer_matrix.json
 
@@ -38,6 +39,5 @@ jobs:
     steps:
       - name: aggregate
         run: |
-          [ "${{ github.event_name }}" = "pull_request" ] && { echo "stub: real run happens in the merge queue"; exit 0; }
           echo "workflow result: ${{ needs.sanitize.result }}"
           [ "${{ needs.sanitize.result }}" = "success" ] || exit 1

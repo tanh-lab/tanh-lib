@@ -466,7 +466,13 @@ private:
     template <typename T>
     void write_value(ParameterRecord* record, const T& value);
 
-    void notify_after_write(ParameterRecord* record, ParameterListener* source);
+    // A new record for `key` holding the definition's default; not yet in the State.
+    std::unique_ptr<ParameterRecord> make_record(std::string_view key, ParameterDefinition def);
+    // Puts `record` into the storage and the indices, then notifies.
+    void add_record(std::string_view key, std::unique_ptr<ParameterRecord> record);
+
+    // Notifies from the parameter's own group up to the root.
+    void notify_parameter(ParameterRecord* record, ParameterListener* source) const;
 
     template <typename T>
     ParameterHandle<T> make_handle(ParameterRecord* record) const;

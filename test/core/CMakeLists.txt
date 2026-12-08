@@ -18,6 +18,7 @@ target_sources(${PROJECT_NAME} PRIVATE
 	test_Thread.cpp
 	test_ControlLoop.cpp
 	test_WavReader.cpp
+	test_History.cpp
 )
 
 target_link_libraries(${PROJECT_NAME}
@@ -29,11 +30,7 @@ target_link_libraries(${PROJECT_NAME}
 
 tanh_copy_runtime_dlls(${PROJECT_NAME})
 
-if(CMAKE_CROSSCOMPILING)
-	gtest_add_tests(TARGET ${PROJECT_NAME})
-else()
-	gtest_discover_tests(${PROJECT_NAME})
-endif()
+tanh_register_gtests(${PROJECT_NAME})
 
 # An executable of its own: it replaces the global operator new and operator delete to
 # count the allocations of a call and to make the n-th one fail, which no other test
@@ -57,9 +54,5 @@ if(NOT (TANH_WITH_TSAN OR TANH_WITH_LSAN OR TANH_WITH_MSAN))
 
 	tanh_copy_runtime_dlls(test_core_allocation)
 
-	if(CMAKE_CROSSCOMPILING)
-		gtest_add_tests(TARGET test_core_allocation)
-	else()
-		gtest_discover_tests(test_core_allocation)
-	endif()
+	tanh_register_gtests(test_core_allocation)
 endif()

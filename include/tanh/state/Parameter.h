@@ -79,10 +79,12 @@ struct ParameterRecord {
     /// Identity (set once after map insertion, never modified)
     std::string_view m_key;
 
-    /// Mutable runtime state (non-RT only, separate cache line from m_cache)
-    /// Bumped by every write through State (set, set_by_id, from_json), not by
-    /// ParameterHandle::store(): the host-change stamp a ModulationMatrix over
-    /// this State reads (ParameterBinding::m_host_change_stamp).
+    /// Mutable runtime state (separate cache line from m_cache).
+    /// The host-change stamp a ModulationMatrix over this State reads
+    /// (ParameterBinding::m_host_change_stamp). Bumped by every write through
+    /// State (set, set_by_id, from_json) and by ParameterHandle::store_as_host_change(),
+    /// which runs on the audio thread (a lock-free fetch_add, release); not by
+    /// ParameterHandle::store().
     std::atomic<uint64_t> m_change_stamp{0};
     std::atomic<bool> m_in_gesture{false};
     std::string m_string_value;  // mutex-protected for String-typed parameters
@@ -260,7 +262,8 @@ public:
     /**
      * @brief Notifies all listeners about this parameter.
      *
-     * Triggers parameter change callbacks for registered listeners.
+     * Triggers parameter change callbacks for the listeners of the parameter's
+     * group and of every group above it, as a write does.
      * If source is provided, source->m_strategy controls which listeners
      * receive the notification.
      *

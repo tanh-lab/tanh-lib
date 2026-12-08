@@ -204,6 +204,7 @@ void GrainProcessorImpl::handle_gate(const VoiceParams& params) {
     // envelope has died on its own — not when a one-shot released it.
     bool const rising = params.m_playing && !m_last_playing_state;
     bool const rearm = params.m_playing && !envelope_active && !m_one_shot_done;
+    if (rising) { ++m_notes_started; }
     if (rising || rearm) {
         m_one_shot_done = false;
         m_envelope.note_on();
@@ -226,6 +227,14 @@ void GrainProcessorImpl::handle_gate(const VoiceParams& params) {
         m_envelope.note_off();
     }
     m_last_playing_state = params.m_playing;
+}
+
+GrainSchedule GrainProcessorImpl::grain_schedule() const {
+    if (!m_was_sounding || m_active_mode == EngineMode::Sample || m_one_shot_done) { return {}; }
+    return {
+        .m_next = static_cast<uint32_t>(m_grain_engine.frames_to_next_grain()),
+        .m_interval = static_cast<uint32_t>(std::max<size_t>(1, m_grain_engine.grain_interval())),
+        .m_active = true};
 }
 
 bool GrainProcessorImpl::is_sounding() const {

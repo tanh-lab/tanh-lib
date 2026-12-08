@@ -24,9 +24,12 @@ concurrency:
 jobs:
   build_test:
     name: build_test
-    uses: tanh-lab/ci-actions/.github/workflows/build-test.yml@v0.3.17
+    uses: tanh-lab/ci-actions/.github/workflows/build-test.yml@v0.4.0
     with:
       tier: ${{ inputs.tier || '' }}
+      # A macOS leg that never got a hosted runner does not fail the result
+      # (aggregate-result); a leg that ran and failed does.
+      tolerate_unstarted_labels: macos
 
   # Modulation without State, the configuration of hosts that bring their own
   # parameter store through a ParameterBackend: State-free tests only.
@@ -37,7 +40,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # git-version.cmake reads the nearest tag
-      - uses: tanh-lab/ci-actions/setup-cpp-build-tools@v0.3.17
+      - uses: tanh-lab/ci-actions/setup-cpp-build-tools@v0.4.0
       - name: build and test
         shell: bash
         run: |
@@ -62,8 +65,7 @@ jobs:
         run: |
           test "$(grep -rho 'tanh-lab/ci-actions[^@]*@v[0-9.]*' .github/workflows/ | grep -o 'v[0-9.]*$' | sort -u | wc -l)" -eq 1
       - name: aggregate
-        run: |
-          echo "workflow result: ${{ needs.build_test.result }}"
-          echo "modulation without State: ${{ needs.modulation_without_state.result }}"
-          [ "${{ needs.build_test.result }}" = "success" ] || exit 1
-          [ "${{ needs.modulation_without_state.result }}" = "success" ] || exit 1
+        uses: tanh-lab/ci-actions/aggregate-result@v0.4.0
+        with:
+          NEEDS: ${{ toJSON(needs) }}
+          TOLERATE_UNSTARTED_LABELS: macos

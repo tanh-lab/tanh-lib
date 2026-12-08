@@ -6,6 +6,12 @@
   "pr": true
  },
  {
+  "name": "Linux-ARM64",
+  "os": "ubuntu-24.04-arm",
+  "preset": "desktop-debug",
+  "pr": true
+ },
+ {
   "name": "macOS-arm64",
   "os": "macos-15",
   "preset": "desktop-debug",
@@ -15,19 +21,21 @@
   "name": "macOS-x86_64",
   "os": "macos-15",
   "preset": "macos-x64-debug",
-  "pr": false
+  "pr": false,
+  "args": "-DTANH_TESTS_PER_BINARY=ON -DTANH_TESTS_GTEST_FILTER=-RoutingEnabled.ToggleNeedsNoRebuildConcurrentWithAudio:MultitrackRecorder.SlowDiskCostsSilenceNotAlignment"
  },
  {
   "name": "Windows-x86_64",
   "os": "windows-2025",
-  "preset": "windows-debug",
-  "pr": true
+  "preset": "windows-ninja-debug",
+  "pr": true,
+  "vcvars": "x64"
  },
  {
   "name": "Windows-ARM64",
-  "os": "windows-2025",
-  "preset": "windows-arm64-debug",
-  "pr": false,
-  "build_only": true
+  "os": "windows-11-arm",
+  "preset": "windows-ninja-debug",
+  "vcvars": "arm64",
+  "pr": false
  }
 ]

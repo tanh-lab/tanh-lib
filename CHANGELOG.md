@@ -145,6 +145,26 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   timer, without changing the system-wide timer resolution. It needs nothing but Core's clock,
   so it is Core's (Apache-2.0, like the rest of Core) rather than Peripherals'. Tests:
   `ControlLoop.*`. Docs: `components.rst` (Core, "The control loop").
+- `thl::History` (Core): a linear undo / redo history. A step is a name and an ordered list
+  of entries (`History::Entry`, already applied when pushed; or `push(name, undo, redo)` with
+  two functions); undo runs a step in reverse, redo forward, a new step drops the redo side.
+  `begin_step()` / `end_step()` (`History::Scope`) nest into one step, `History::Suspend`
+  drops pushes, a lone push may `merge()` into the lone step before it. Recorders
+  (`History::Recorder`) are flushed before a step opens, before it closes, before an undo or
+  redo and in `mark_clean()`. A clean point (`mark_clean()`, `is_clean()`), limits by steps
+  and bytes (default 200 steps, 16 MiB; the newest step is never dropped),
+  `remove_entries(owner)`, listeners and `generation()`. One control thread, no lock. Tests:
+  `History.*`. Guide: `docs/sphinx/undo.md`.
+- `thl::StateHistory` (State): records the parameter changes of a `State` (by default those
+  of `Persistence::Preset` parameters) as steps of a `History`. A lone write is a step named
+  after the parameter and merges with the next write of the same key within 500 ms
+  (`set_merge_window()`, `set_clock()`); a gesture, also one over several keys (an XY pad),
+  is one step; everything inside a `History::Scope` (a randomize, an undoable preset load) is
+  one entry of that step. Writes from another thread, inside `History::Suspend`, during an
+  undo, of other scopes and of strings above 64 KiB leave no step. Undo and redo write every
+  value of the step silently (a host change for a ModulationMatrix), exactly as stored, then
+  notify each parameter once; a key that is gone or changed its type is skipped and logged
+  (`thl.state.history`). `reset()` after `State::clear()`. Tests: `StateHistory.*`.
 - `thl::Persistence` on `ParameterDefinition` (`.persistence(...)`): where a parameter's value
   is saved, `Preset` (default), `Session`, `Application` or `Transient`. `State::values_to_json()`
   and `State::from_json()` take a `PersistenceSet` of the scopes to write or read (default: all,
@@ -176,9 +196,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   is stretched onto the nearest of 1, 2, 4, 8 or 16 bars; `BarsN` is a looper over N
   bars from the loop line that records until `disarm()`, starts as what plays,
   overwrites only where the finger is down and hands the loop over at every release,
-  so it plays smoothed and transformed between touches (one undo step per take). The
+  so it plays smoothed and transformed between touches. The recorder keeps no undo of
+  its own: `set_history(History*)` (message thread, the history's thread) makes a take,
+  `load_lane()` and `clear()` one step each of a shared `thl::History`, next to parameter
+  steps and other recorders' steps; the revisions of one take are one step, undo and redo
+  republish the kept lane under a new take id, and a load inside `History::Suspend` leaves
+  no step. Without a history nothing can be undone, and a take that keeps nothing deletes
+  the lane it replaced for good. The
   recorder is a facade over tested parts: `detail::MotionTakeRecorder`,
-  `detail::MotionLaneStore` (hand-over slots, RCU publication, undo),
+  `detail::MotionLaneStore` (hand-over slots, RCU publication, history entries),
   `detail::MotionLanePlayer` (phase, playback length, reverse, jumps, render ramp) and
   `detail::MotionCompositor` (touch over playback over hold). The transport flags are
   the only jump detector; a jump never aborts a running take. UI commands are
@@ -292,6 +318,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   on a `ma_log` of the test's own), `AudioDeviceManagerRoles.NoXrunsAreReportedOnTheNullBackend`,
   `AudioDeviceManagerRoles.ACallbackHeldPastTheBufferMakesTheNextOneLate`, and the opt-in
   `HardwareTests.DISABLED_AlsaCaptureOverrunIsCounted`.
+- `LFOSourceImpl`: three waveforms. `Noise` eases from one random target to the next each
+  cycle (smooth, unlike S&H). `Steps` and `Table` read a table the host provides through
+  `table_size()` / `table_value()`: one entry per step, or a Catmull-Rom curve through the entries that wraps back to the
+  first entry (a drawn shape). `restart_cycle(phase)` starts a new cycle (a new S&H / Noise value)
+  at a phase, e.g. on a note; a new cycle reached through `set_phase()` draws a new Noise target too. Tests: `LFOSource.{StepsHoldsOneTableEntryPerStep,TableInterpolatesAndWrapsToTheFirstEntry,EmptyTableOutputsZero,NoiseIsContinuousAndInRange,SetPhaseJumpsTheCycle,RestartCycleDrawsANewSampleAndHoldValue}`.
+- `GrainEngine::triggered_count()` and `GrainProcessorImpl::grains_triggered()` /
+  `notes_started()` / `gate_held()`: running counts of started grains and notes (wrapping) and
+  the gate as last seen, so a host can clock or gate a modulator from a voice. Test:
+  `GrainEngine.TriggeredCountCountsEveryStartedGrain`.
 - MIDI as notes, controllers and modulation sources, on top of the packets. `midi::EventStream`
   turns a block's packets into `midi::Event`s once per block: `EventDecoder` gives MIDI 1.0 and
   MIDI 2.0 one float form (7 to 32 bits scaled to 0 to 1, pitch bend to -1 to 1, an RPN / NRPN
@@ -606,6 +641,52 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   names in `thl::net::http` (`tanh/net/http/AssetStore.h`); `set_android_java_vm()`
   (`tanh/net/AndroidHttp.h`) is `http::set_android_java_vm()` (`tanh/net/http/Android.h`).
   `tanh/net/http.h` includes all three. Members and enumerators are unchanged.
+- **Breaking:** `TANH_VERSION` is no longer a PUBLIC compile definition of `tanh::Core`. It is
+  defined for `src/core.cpp` only; read the version with `thl::core::get_version()` (or
+  `TANH_VERSION` in CMake after `find_package(tanh)`). The value is `git describe`, which
+  changes with every commit: on the target it was on the command line of 250 of 278
+  translation units, so a compiler cache missed every one of them after each commit (CI hit
+  about 10 %, the third-party sources only). Now a rebuild after a commit hits for every file
+  but `core.cpp`.
+- New CMake option `TANH_TESTS_PER_BINARY` (with `TANH_TESTS_GTEST_FILTER`): one CTest test per
+  test executable instead of one per GoogleTest test. CI sets it for macOS x86_64, which runs
+  under Rosetta, where starting 2,000 processes took 3.2 minutes; as 35 processes the suite
+  takes about half a minute. The test directories register through `tanh_register_gtests()`
+  (`cmake/register-tests.cmake`).
+- CMake presets `windows-ninja-debug` (Ninja with MSVC from a vcvars environment, `/Z7`) and
+  `ios-simulator-ninja-debug` (Ninja with the iOS toolchain file): what CI builds, because
+  the Visual Studio and Xcode generators ignore a compiler launcher. The Visual Studio and
+  Xcode presets stay for development. An iOS build with another generator than Xcode puts
+  `-fobjc-arc` on every compile, as the toolchain's Xcode attribute does for Xcode.
+- CI: the compiler cache is ccache from a directory that is one Actions cache entry per
+  configuration, saved only by `warm_caches` on `main` (every configuration has a leg there),
+  instead of sccache with one cache entry per object; a cache outage is a cold build, not a
+  failed one. The iOS job boots the simulator during the build and runs the test bundles'
+  executables with `simctl spawn`, three at once. A macOS job that GitHub cancels before it
+  starts, because it has no runner for it, no longer fails the `build_test`, `mobile` and
+  `install` results (it caused 12 of 21 failed merge groups in two weeks); a job that ran and
+  failed, and a cancelled run, still do.
+- CI: `scripts/ci-times.py` and the `ci_times` workflow log how long every merge group and
+  every pull request's checks took, on the `ci-metrics` branch, and draw the three charts at
+  the bottom of the README; a run far above the median of the seven before it is listed there.
+- CI: clang-tidy no longer builds before it checks (the configure step makes everything it
+  needs) and the full sweep of the merge queue is split over four jobs (one job took 23
+  minutes). Linux arm64 and Windows arm64 are built and tested natively in the merge queue
+  (`ubuntu-24.04-arm`, `windows-11-arm`); Windows arm64 was cross-compiled and never run.
+  The separate LSan job is gone: the ASan job detects leaks on Linux. The sanitizers and
+  Linux arm64 run on pull requests too, not only in the merge queue. The Android job uses
+  the runner's own NDK 27 and boots the emulator during the builds. The `macos-x64-debug`
+  test preset no longer runs `RoutingEnabled.ToggleNeedsNoRebuildConcurrentWithAudio` and
+  `MultitrackRecorder.SlowDiskCostsSilenceNotAlignment`: both are timing tests that are
+  flaky under Rosetta, where CI runs that preset, and they run on every other platform.
+
+- `LFOSourceImpl` Smooth (parameter 8) now rounds the shape instead of slewing it: a centred
+  Hann average over up to half a cycle (Smooth 1 = 0.5 cycles), so it looks the same at every
+  rate and never delays the LFO, and Sine, Triangle, Saw, Saw Down and Square are scaled back
+  to their full swing. S&H and Noise smooth across their latch using the cycle before and after.
+  `Steps` keeps the one-pole glide (up to ~1 s). Tests:
+  `LFOSource.{SmoothRoundsSquareEdgesAndKeepsItsPeaksAndTiming,SmoothKeepsASineAtFullSwingWithoutDelay,StepsGlideSlewsTowardEachStep}`.
+
 - `ThreadPriority::RealTime` on Apple platforms: the time-constraint policy above instead of
   `QOS_CLASS_USER_INTERACTIVE` alone. A RealTime thread must block regularly: the kernel
   demotes one that runs about a second without blocking (see `RealtimeConstraint`).
@@ -731,6 +812,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   `AlsaPlaybackLead.*`, `AlsaPlaybackLeadTest.*`, and the opt-in
   `HardwareTests.DISABLED_AlsaPlaybackWritesStayAheadOfTheHardware`. Docs: `audio_io.md`, "A
   playback ring the writes fell behind".
+- `Parameter::notify()` notified only from the group of the first path segment, so a
+  listener on `synth.filter` never heard a `notify()` of `synth.filter.cutoff`. It now takes
+  the route of a write, from the parameter's own group up to the root, and so does
+  `StateGroup::notify_parameter_change()` from any group. Test:
+  `StateTests.ManualNotificationReachesNestedGroup`.
+- `State::create(key, value)` notified listeners with the float default and stored the real
+  value afterwards, so a listener saw a rounded double, a wrong int above 2^24 or an empty
+  string at creation. The value is stored before the notification. Test:
+  `StateTests.CreationNotificationSeesInitialValue`.
 - `AudioDeviceManager::add_playback_callback()`, `add_capture_callback()` and
   `add_duplex_callback()` call `prepare_to_play()` before the callback joins the list the audio
   thread reads, as documented. On a running device the audio thread could call `process()` on a

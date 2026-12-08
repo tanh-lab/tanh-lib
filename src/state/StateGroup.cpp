@@ -327,24 +327,19 @@ void StateGroup::remove_listener(ParameterListener* listener) {
 }
 
 void StateGroup::notify_parameter_change(std::string_view path) {
-    auto [group, param_name] = resolve_path(path);
-    if (!group || !group->m_root_state) { return; }
-
     m_root_state->ensure_thread_registered();
 
-    try {
-        m_root_state->m_temp_buffer_1().clear();
+    auto [group, param_name] = resolve_path(path);
 
-        std::string_view const group_path = group->get_full_path();
-        detail::join_path(group_path, param_name, m_root_state->m_temp_buffer_1());
-        Parameter const param =
-            group->m_root_state->get_parameter_from_root(m_root_state->m_temp_buffer_1());
+    // Not temp buffer 1: get_full_path() of a nested group returns it.
+    std::string_view const group_path = group->get_full_path();
+    detail::join_path(group_path, param_name, m_root_state->m_temp_buffer_3());
 
-        notify_listeners(param);
-    } catch (const StateKeyNotFoundException&) {
-        // Parameter may not exist — silently ignore
-        return;
-    }
+    // Parameter may not exist — silently ignore
+    ParameterRecord* const record = m_root_state->get_record(m_root_state->m_temp_buffer_3());
+    if (!record) { return; }
+
+    m_root_state->notify_parameter(record, nullptr);
 }
 
 void StateGroup::notify_listeners(const Parameter& param, ParameterListener* source) const {

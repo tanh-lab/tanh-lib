@@ -133,11 +133,7 @@ endif()
 
 tanh_copy_runtime_dlls(${PROJECT_NAME})
 
-if(CMAKE_CROSSCOMPILING)
-	gtest_add_tests(TARGET ${PROJECT_NAME})
-else()
-	gtest_discover_tests(${PROJECT_NAME})
-endif()
+tanh_register_gtests(${PROJECT_NAME})
 
 # An executable of its own, as test_core_allocation: it replaces the global operator new to
 # count what the saturator and its oversampler allocate once prepared. Not with ThreadSanitizer,
@@ -158,9 +154,5 @@ if(NOT (TANH_WITH_TSAN OR TANH_WITH_LSAN OR TANH_WITH_MSAN))
 
 	tanh_copy_runtime_dlls(test_dsp_allocation)
 
-	if(CMAKE_CROSSCOMPILING)
-		gtest_add_tests(TARGET test_dsp_allocation)
-	else()
-		gtest_discover_tests(test_dsp_allocation)
-	endif()
+	tanh_register_gtests(test_dsp_allocation)
 endif()

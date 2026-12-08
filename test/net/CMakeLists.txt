@@ -51,11 +51,7 @@ target_link_libraries(${PROJECT_NAME}
 
 tanh_copy_runtime_dlls(${PROJECT_NAME})
 
-if(CMAKE_CROSSCOMPILING)
-	gtest_add_tests(TARGET ${PROJECT_NAME})
-else()
-	gtest_discover_tests(${PROJECT_NAME})
-endif()
+tanh_register_gtests(${PROJECT_NAME})
 
 # An executable of its own, as test_core_allocation: it replaces the global operator new to
 # count what OSC parsing and building allocate. Not with ThreadSanitizer, LeakSanitizer or
@@ -76,9 +72,5 @@ if(TANH_NET_OSC AND NOT (TANH_WITH_TSAN OR TANH_WITH_LSAN OR TANH_WITH_MSAN))
 
 	tanh_copy_runtime_dlls(test_net_osc_allocation)
 
-	if(CMAKE_CROSSCOMPILING)
-		gtest_add_tests(TARGET test_net_osc_allocation)
-	else()
-		gtest_discover_tests(test_net_osc_allocation)
-	endif()
+	tanh_register_gtests(test_net_osc_allocation)
 endif()

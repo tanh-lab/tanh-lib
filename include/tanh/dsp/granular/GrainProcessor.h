@@ -21,6 +21,14 @@
 
 namespace thl::inline THL_ABI_NAMESPACE::dsp::granular {
 
+// Where a voice's grains fall in its next block: the first `m_next` frames in,
+// then every `m_interval` while the density holds.
+struct GrainSchedule {
+    uint32_t m_next = 0;
+    uint32_t m_interval = 1;
+    bool m_active = false;
+};
+
 // One granular voice: the BaseProcessor facade the host subclasses to bind
 // parameters. It owns what is common to every engine mode — the parameter
 // snapshot, the master ADSR and note logic, the mode-change fade — and
@@ -47,6 +55,19 @@ public:
     // The master ADSR, read-only — e.g. for the host to publish its stage and
     // level for display. Audio thread only, between process() calls.
     const thl::dsp::utils::ADSR& get_envelope() const { return m_envelope; }
+    // Running counts a host compares between reads (they wrap at 2^32) and
+    // the gate as last seen — e.g. to clock or gate a modulator from this
+    // voice. Audio thread only, between process() calls.
+    [[nodiscard]] uint32_t grains_triggered() const { return m_grain_engine.triggered_count(); }
+    [[nodiscard]] uint32_t notes_started() const { return m_notes_started; }
+    [[nodiscard]] bool gate_held() const { return m_last_playing_state; }
+    // When this voice's grains start in the next block, from the trigger clock
+    // as the last block left it — e.g. to start a modulator on a grain in the
+    // same block, ahead of render. Inactive while the voice is silent, plays
+    // the Sample mode or has finished its one pass. A note-on in the next
+    // block restarts the clock, and a density change there moves every grain
+    // after the first. Audio thread only, between process() calls.
+    [[nodiscard]] GrainSchedule grain_schedule() const;
 
     void set_visualization_listener(GrainVisualizationListener* listener);
     void add_visualization_listener(GrainVisualizationListener* listener);
@@ -159,7 +180,8 @@ private:
 
     // Note logic
     bool m_last_playing_state{false};
-    bool m_was_sounding{false};  // silence() runs once per idle stretch
+    uint32_t m_notes_started{0};  // rising gates, see notes_started()
+    bool m_was_sounding{false};   // silence() runs once per idle stretch
     size_t m_playback_elapsed_samples{0};
     // One-shot latch: the head reached End and the envelope was released.
     // While the gate is still held the ADSR reaching idle must not re-trigger

@@ -656,3 +656,146 @@ TEST(StateTests, SetGestureFromSubgroupMatchesRootGesture) {
     state.set("synth.vol", 0.4f);
     EXPECT_EQ(1, filtered.m_count);  // fires again
 }
+
+// =============================================================================
+// Notification route tests
+// =============================================================================
+
+// notify() and notify_parameter_change() take the route of a write: from the
+// parameter's own group up to the root, each listener once.
+TEST(StateTests, ManualNotificationReachesNestedGroup) {
+    State state;
+    StateGroup* synth = state.create_group("synth");
+    StateGroup* filter = synth->create_group("filter");
+    filter->create("cutoff", 0.5);
+
+    TestParameterListener root_listener;
+    TestParameterListener synth_listener;
+    TestParameterListener filter_listener;
+    state.add_listener(&root_listener);
+    synth->add_listener(&synth_listener);
+    filter->add_listener(&filter_listener);
+
+    auto expect_counts = [&](int count) {
+        EXPECT_EQ(count, root_listener.m_notification_count);
+        EXPECT_EQ(count, synth_listener.m_notification_count);
+        EXPECT_EQ(count, filter_listener.m_notification_count);
+    };
+
+    // A write, for reference
+    state.set("synth.filter.cutoff", 0.25);
+    expect_counts(1);
+
+    state.get_parameter("synth.filter.cutoff").notify();
+    expect_counts(2);
+    EXPECT_EQ("synth.filter.cutoff", filter_listener.m_last_path);
+    EXPECT_DOUBLE_EQ(0.25, filter_listener.m_last_value_double);
+
+    state.notify_parameter_change("synth.filter.cutoff");
+    expect_counts(3);
+    EXPECT_EQ("synth.filter.cutoff", filter_listener.m_last_path);
+
+    synth->notify_parameter_change("filter.cutoff");
+    expect_counts(4);
+
+    filter->notify_parameter_change("cutoff");
+    expect_counts(5);
+    EXPECT_EQ("synth.filter.cutoff", root_listener.m_last_path);
+
+    // An unknown parameter is ignored
+    filter->notify_parameter_change("resonance");
+    expect_counts(5);
+}
+
+TEST(StateTests, ManualNotificationHonoursSourceStrategy) {
+    class CountingListener : public ParameterListener {
+    public:
+        explicit CountingListener(NotifyStrategies strategy) : ParameterListener(strategy) {}
+        void on_parameter_changed(const Parameter&) override { m_count++; }
+        int m_count = 0;
+    };
+
+    State state;
+    StateGroup* synth = state.create_group("synth");
+    StateGroup* filter = synth->create_group("filter");
+    filter->create("cutoff", 0.5);
+
+    CountingListener others(NotifyStrategies::Others);
+    CountingListener self(NotifyStrategies::Self);
+    CountingListener none(NotifyStrategies::None);
+    TestParameterListener root_listener;
+    filter->add_listener(&others);
+    filter->add_listener(&self);
+    filter->add_listener(&none);
+    state.add_listener(&root_listener);
+
+    Parameter const param = state.get_parameter("synth.filter.cutoff");
+
+    // Others: everyone but the source
+    param.notify(&others);
+    EXPECT_EQ(0, others.m_count);
+    EXPECT_EQ(1, self.m_count);
+    EXPECT_EQ(1, none.m_count);
+    EXPECT_EQ(1, root_listener.m_notification_count);
+
+    // Self: only the source
+    param.notify(&self);
+    EXPECT_EQ(0, others.m_count);
+    EXPECT_EQ(2, self.m_count);
+    EXPECT_EQ(1, none.m_count);
+    EXPECT_EQ(1, root_listener.m_notification_count);
+
+    // None: nobody
+    param.notify(&none);
+    EXPECT_EQ(0, others.m_count);
+    EXPECT_EQ(2, self.m_count);
+    EXPECT_EQ(1, none.m_count);
+    EXPECT_EQ(1, root_listener.m_notification_count);
+}
+
+// =============================================================================
+// Creation notification value tests
+// =============================================================================
+
+// A listener sees the value a parameter is created with, not its float default.
+TEST(StateTests, CreationNotificationSeesInitialValue) {
+    constexpr double k_double = 0.1;  // not representable as float
+    static_assert(static_cast<double>(static_cast<float>(k_double)) != k_double);
+    constexpr int k_int = (1 << 24) + 1;  // above 2^24: rounded as float
+    const std::string k_string = "a string value";
+
+    State state;
+    double seen_double = 0.0;
+    int seen_int = 0;
+    float seen_float = 0.0f;
+    bool seen_bool = false;
+    std::string seen_string;
+
+    CallbackListener cb([&](const Parameter& param) {
+        switch (param.get_type()) {
+            case ParameterType::Double: seen_double = param.to<double>(); break;
+            case ParameterType::Int: seen_int = param.to<int>(); break;
+            case ParameterType::Float: seen_float = param.to<float>(); break;
+            case ParameterType::Bool: seen_bool = param.to<bool>(); break;
+            case ParameterType::String: seen_string = param.to<std::string>(true); break;
+        }
+    });
+    state.add_listener(&cb);
+
+    state.create("values.double", k_double);
+    state.create("values.int", k_int);
+    state.create("values.float", 0.3f);
+    state.create("values.bool", true);
+    state.create("values.string", k_string);
+
+    EXPECT_EQ(k_double, seen_double);
+    EXPECT_EQ(k_int, seen_int);
+    EXPECT_EQ(0.3f, seen_float);
+    EXPECT_TRUE(seen_bool);
+    EXPECT_EQ(k_string, seen_string);
+
+    // And the stored values are the same
+    EXPECT_EQ(k_double, state.get<double>("values.double"));
+    EXPECT_EQ(k_int, state.get<int>("values.int"));
+    EXPECT_EQ(k_string, state.get<std::string>("values.string", true));
+}

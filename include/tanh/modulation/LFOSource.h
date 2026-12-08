@@ -4,7 +4,9 @@
 #include <tanh/core/Exports.h>
 #include <tanh/modulation/ModulationSource.h>
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 
 namespace thl::inline THL_ABI_NAMESPACE::modulation {
@@ -16,6 +18,9 @@ enum class LFOWaveform {
     SawDown = 3,  // ramp down: +1 -> -1 across one cycle
     Square = 4,
     SampleAndHold = 5,
+    Noise = 6,  // smooth random: a fresh target every cycle, eased into from the last
+    Steps = 7,  // the host's table (table_size() / table_value()), one step per entry
+    Table = 8,  // the host's table read as a drawn shape, interpolated between entries
 };
 
 enum class LFOPolarity { Bipolar = 0, Unipolar = 1 };
@@ -51,7 +56,8 @@ protected:
         PulseWidth = 5,   // float 0..1, square duty cycle (0.5 = symmetric)
         Depth = 6,        // float 0..1, scales output amplitude
         Polarity = 7,     // int LFOPolarity (0 bipolar, 1 unipolar)
-        Smooth = 8,       // float 0..1, slew time (0 = instant, 1 = ~1s tau)
+        Smooth = 8,       // float 0..1: rounds the shape over up to half a cycle
+                          // (centred, peaks kept); Steps: glide time (1 = ~1s tau)
         FadeIn = 9,       // float seconds, time for fade-in ramp 0 -> 1
         NumParameters = 10
     };
@@ -64,9 +70,24 @@ protected:
     /// missed (or already took). Audio thread.
     void set_phase(double phase) noexcept;
 
+    /// Starts a new cycle at @p phase (unwrapped, as for set_phase()), e.g. on a note:
+    /// S&H latches and Noise draws a fresh target even if the cycle number is the same.
+    /// Audio thread.
+    void restart_cycle(double phase) noexcept;
+
+    /// The table Steps and Table read, in [-1, 1]; a host that uses them
+    /// overrides both. Called on the audio thread at the decimation rate, so
+    /// it must be real-time safe. An empty table outputs 0.
+    [[nodiscard]] virtual size_t table_size() const { return 0; }
+    [[nodiscard]] virtual float table_value(size_t /*index*/) const { return 0.0f; }
+
 private:
     template <typename T>
     T get_parameter(Parameter parameter, uint32_t modulation_offset = 0);
+
+    // Steps / Table at `phase` (wrapped to [0, 1)): one entry per step, or a
+    // Catmull-Rom curve through the entries that wraps from the last to the first.
+    float sample_table(float phase, bool interpolate) const;
 
     virtual float get_parameter_float(Parameter parameter, uint32_t modulation_offset = 0) = 0;
     virtual int get_parameter_int(Parameter parameter, uint32_t modulation_offset = 0) = 0;
@@ -80,6 +101,29 @@ private:
     // value on phase wrap for SampleAndHold.
     float next_random();
 
+    // A new cycle began: S&H latches, Noise moves on to a fresh target.
+    void start_new_cycle();
+
+    // Latches the first S&H values (this cycle's, the one before and the next).
+    void ensure_held();
+
+    // The raw shape at `rel` cycles from this cycle's start (unoffset phase;
+    // -1 < rel < 2): S&H and Noise read the neighbouring cycles' values, the
+    // periodic shapes wrap.
+    float shape_at(float rel, LFOWaveform waveform, float phase_offset, float pulse_width) const;
+
+    // The shape around `rel`, averaged over `window` cycles with a Hann
+    // window: centred, so smoothing rounds corners without delaying the LFO.
+    float windowed_at(float rel,
+                      float window,
+                      LFOWaveform waveform,
+                      float phase_offset,
+                      float pulse_width) const;
+
+    // Smoothing scales a periodic shape's peak back to 1 by this factor;
+    // cached for the last (waveform, window, pulse width).
+    float smooth_gain(LFOWaveform waveform, float window, float pulse_width);
+
     double m_sample_rate = 48000.0;
     float m_phase = 0.0f;
     float m_phase_increment = 0.0f;
@@ -88,12 +132,30 @@ private:
     bool m_cycle_valid = false;
     uint32_t m_samples_until_update = 0;
 
-    // S&H state — latched on phase wrap.
+    // S&H state — latched on phase wrap. The previous and next cycles'
+    // values are kept for smoothing across the latch.
+    float m_held_prev = 0.0f;
     float m_held_value = 0.0f;
+    float m_held_next = 0.0f;
     bool m_held_initialized = false;
 
-    // Smoothing (one-pole slew) state.
+    // Noise state: the cycle eases from m_noise_from to m_noise_to; on wrap
+    // the target becomes the start and a fresh target is drawn. The knots
+    // before and after are kept for smoothing across the wrap.
+    float m_noise_prev = 0.0f;
+    float m_noise_from = 0.0f;
+    float m_noise_to = 0.0f;
+    float m_noise_next = 0.0f;
+
+    // Smoothing: the last output value (Steps glide slews it), the Hann
+    // weights (filled in prepare) and the cached peak gain.
+    static constexpr size_t k_smooth_taps = 33;
+    std::array<float, k_smooth_taps> m_smooth_weights{};
     float m_smoothed_value = 0.0f;
+    LFOWaveform m_gain_waveform = LFOWaveform::Sine;
+    float m_gain_window = -1.0f;
+    float m_gain_pulse_width = -1.0f;
+    float m_gain = 1.0f;
 
     // Fade-in envelope state.
     float m_fade_in_value = 1.0f;

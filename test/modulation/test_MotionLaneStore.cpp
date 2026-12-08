@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <tanh/core/History.h>
 #include <tanh/modulation/MotionLane.h>
 #include <tanh/modulation/MotionLaneProcessing.h>
 #include <tanh/modulation/detail/MotionLaneStore.h>
@@ -6,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 using thl::modulation::LoopEnd;
@@ -63,6 +65,13 @@ std::unique_ptr<MotionLaneStore> make_store() {
 MotionLaneSource select(MotionLaneStore& store) {
     const auto scope = store.read_scope();
     return store.select(scope.data());
+}
+
+// A revision of take @p serial, published as a recorder's service() would.
+void publish_revision(MotionLaneStore& store, const Take& take, uint32_t serial) {
+    (void)select(store);  // frees the slots of earlier revisions
+    ASSERT_TRUE(store.submit(take.view(), serial));
+    ASSERT_TRUE(store.service());
 }
 
 }  // namespace
@@ -127,10 +136,11 @@ TEST(MotionLaneStore, SlotPlaysUntilItsLaneIsRead) {
 }
 
 TEST(MotionLaneStore, RevisionsOfOneTakeAreOneUndoStep) {
+    thl::History history;
     auto store = make_store();
     const Take before(400, 0.0f);
-    ASSERT_GT(store->load(lane_of(before), k_max_points), 0u);
-    store->clear_history();
+    ASSERT_GT(store->load(lane_of(before), k_max_points), 0u);  // no history yet: no step
+    store->set_history(&history, store.get());
     const Take first(400, 0.05f);
     const Take second(400, 0.1f);
     ASSERT_TRUE(store->submit(first.view(), 7));
@@ -139,9 +149,12 @@ TEST(MotionLaneStore, RevisionsOfOneTakeAreOneUndoStep) {
     ASSERT_TRUE(store->submit(second.view(), 7));
     EXPECT_TRUE(store->service());
     EXPECT_EQ(store->lane().m_channels[0], second.m_x);
-    ASSERT_TRUE(store->undo());
+    EXPECT_EQ(history.num_steps(), 1u);
+    EXPECT_EQ(history.undo_name(), std::string(MotionLaneStore::k_take_step));
+    ASSERT_TRUE(history.undo());
     EXPECT_EQ(store->lane().m_channels[0], before.m_x);
-    ASSERT_TRUE(store->redo());
+    EXPECT_FALSE(history.can_undo());
+    ASSERT_TRUE(history.redo());
     EXPECT_EQ(store->lane().m_channels[0], second.m_x);
 
     // The next take is its own step.
@@ -149,8 +162,120 @@ TEST(MotionLaneStore, RevisionsOfOneTakeAreOneUndoStep) {
     const Take next(400, 0.15f);
     ASSERT_TRUE(store->submit(next.view(), 8));
     EXPECT_TRUE(store->service());
-    ASSERT_TRUE(store->undo());
+    EXPECT_EQ(history.num_steps(), 2u);
+    ASSERT_TRUE(history.undo());
     EXPECT_EQ(store->lane().m_channels[0], second.m_x);
+}
+
+// Another store's take and an unrelated step in between do not split a take.
+TEST(MotionLaneStore, InterleavedRevisionsOfATakeAreOneStep) {
+    thl::History history;
+    auto a = make_store();
+    auto b = make_store();
+    a->set_history(&history, a.get());
+    b->set_history(&history, b.get());
+    int parameter = 0;
+    const Take a1(400, 0.01f);
+    const Take a2(400, 0.02f);
+    const Take a3(400, 0.03f);
+    const Take b1(400, 0.11f);
+    const Take b2(400, 0.12f);
+
+    publish_revision(*a, a1, 3);
+    publish_revision(*b, b1, 3);
+    parameter = 1;
+    history.push("Parameter", [&] { parameter = 0; }, [&] { parameter = 1; });
+    publish_revision(*a, a2, 3);
+    publish_revision(*b, b2, 3);
+    publish_revision(*a, a3, 3);
+    EXPECT_EQ(history.num_steps(), 3u);  // a's take, b's take, the parameter
+
+    ASSERT_TRUE(history.undo());  // the parameter
+    EXPECT_EQ(parameter, 0);
+    EXPECT_EQ(a->lane().m_channels[0], a3.m_x);
+    EXPECT_EQ(b->lane().m_channels[0], b2.m_x);
+    ASSERT_TRUE(history.undo());  // b's take
+    EXPECT_TRUE(b->lane().empty());
+    EXPECT_EQ(a->lane().m_channels[0], a3.m_x);
+    ASSERT_TRUE(history.undo());  // a's take, all three revisions
+    EXPECT_TRUE(a->lane().empty());
+    EXPECT_FALSE(history.can_undo());
+
+    ASSERT_TRUE(history.redo());
+    EXPECT_EQ(a->lane().m_channels[0], a3.m_x);
+    ASSERT_TRUE(history.redo());
+    EXPECT_EQ(b->lane().m_channels[0], b2.m_x);
+    ASSERT_TRUE(history.redo());
+    EXPECT_EQ(parameter, 1);
+}
+
+TEST(MotionLaneStore, RevisionAfterAnUndoIsANewStep) {
+    thl::History history;
+    auto store = make_store();
+    store->set_history(&history, store.get());
+    const Take loaded(400, 0.0f);
+    const Take first(400, 0.05f);
+    const Take second(400, 0.1f);
+    ASSERT_GT(store->load(lane_of(loaded), k_max_points), 0u);
+    publish_revision(*store, first, 5);
+    ASSERT_TRUE(history.undo());
+    EXPECT_EQ(store->lane().m_channels[0], loaded.m_x);
+    publish_revision(*store, second, 5);  // the same take goes on: a new step
+    EXPECT_FALSE(history.can_redo());
+    EXPECT_EQ(history.num_steps(), 2u);
+    ASSERT_TRUE(history.undo());
+    EXPECT_EQ(store->lane().m_channels[0], loaded.m_x);
+    ASSERT_TRUE(history.undo());
+    EXPECT_TRUE(store->lane().empty());
+}
+
+TEST(MotionLaneStore, RevisionAfterMarkCleanIsANewStep) {
+    thl::History history;
+    auto store = make_store();
+    store->set_history(&history, store.get());
+    const Take loaded(400, 0.0f);
+    const Take first(400, 0.05f);
+    const Take second(400, 0.1f);
+    ASSERT_GT(store->load(lane_of(loaded), k_max_points), 0u);
+    publish_revision(*store, first, 5);
+    history.mark_clean();
+    publish_revision(*store, second, 5);
+    EXPECT_EQ(history.num_steps(), 3u);
+    EXPECT_FALSE(history.is_clean());
+    ASSERT_TRUE(history.undo());
+    EXPECT_EQ(store->lane().m_channels[0], first.m_x);
+    EXPECT_TRUE(history.is_clean());
+    ASSERT_TRUE(history.undo());
+    EXPECT_EQ(store->lane().m_channels[0], loaded.m_x);
+}
+
+TEST(MotionLaneStore, SuspendedLoadAndEmptyOverEmptyLeaveNoStep) {
+    thl::History history;
+    auto store = make_store();
+    store->set_history(&history, store.get());
+    EXPECT_GT(store->clear(), 0u);  // an empty lane replacing an empty lane
+    EXPECT_GT(store->load(MotionLane{}, k_max_points), 0u);
+    EXPECT_EQ(history.num_steps(), 0u);
+    const Take take;
+    {
+        const thl::History::Suspend suspend(history);
+        ASSERT_GT(store->load(lane_of(take), k_max_points), 0u);
+    }
+    EXPECT_EQ(store->lane().m_channels[0], take.m_x);
+    EXPECT_EQ(history.num_steps(), 0u);
+    EXPECT_FALSE(history.can_undo());
+}
+
+TEST(MotionLaneStore, WithoutAHistoryNothingIsKept) {
+    auto store = make_store();
+    EXPECT_EQ(store->history(), nullptr);
+    const Take take;
+    ASSERT_GT(store->load(lane_of(take), k_max_points), 0u);
+    publish_revision(*store, Take(400, 0.1f), 1);
+    EXPECT_GT(store->clear(), 0u);
+    thl::History unrelated;
+    EXPECT_FALSE(unrelated.undo());
+    EXPECT_TRUE(store->lane().empty());
 }
 
 TEST(MotionLaneStore, SmoothedLanePlaysItsSmoothedCurve) {
@@ -208,16 +333,23 @@ TEST(MotionLaneStore, LoadValidatesAndClamps) {
 }
 
 TEST(MotionLaneStore, ClearIsAnUndoStep) {
+    thl::History history;
     auto store = make_store();
+    store->set_history(&history, store.get());
     const Take take;
     ASSERT_GT(store->load(lane_of(take), k_max_points), 0u);
     const uint32_t id = store->clear();
     EXPECT_GT(id, 0u);
     EXPECT_TRUE(store->lane().empty());
     EXPECT_TRUE(select(*store).empty());
-    ASSERT_TRUE(store->undo());
+    EXPECT_EQ(history.undo_name(), std::string(MotionLaneStore::k_clear_step));
+    ASSERT_TRUE(history.undo());
     EXPECT_EQ(store->lane().m_channels[0], take.m_x);
     EXPECT_GT(store->lane().m_take_id, id);
+    EXPECT_EQ(select(*store).m_id, store->lane().m_take_id);  // the restored lane plays
+    EXPECT_EQ(history.undo_name(), std::string(MotionLaneStore::k_load_step));
+    ASSERT_TRUE(history.undo());  // and the load before it
+    EXPECT_TRUE(store->lane().empty());
 }
 
 // A clear drops the take running at the time and any later one until the audio thread ends it.

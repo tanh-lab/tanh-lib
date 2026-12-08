@@ -5,11 +5,11 @@ Modular, real-time-safe C++20 audio library. Independently buildable
 components, all in namespace ``thl``:
 
 - **tanh::Core** — Dispatcher, Logger (with a real-time path), RCU, lock-free
-  queue, generic buffers, header-only WAV decoder, a fixed-rate control loop
+  queue, generic buffers, header-only WAV decoder, a fixed-rate control loop, undo history
 - **tanh::Parameters** — parameter definitions, ranges, modulation scopes and
   lookup errors, shared by State and Modulation
-- **tanh::State** — hierarchical parameter storage with RCU lock-free reads and
-  JSON serialization
+- **tanh::State** — hierarchical parameter storage with RCU lock-free reads,
+  JSON serialization and undo of parameter changes
 - **tanh::DSP** — processors, effects, filters, sample player / looper,
   slicing, pitch banks, granular engine, Rings resonator model (also available
   alone as ``tanh::Resonator``)
@@ -43,6 +43,7 @@ Platforms: macOS 12+, iOS 14+, Android, Linux, Windows, WebAssembly.
    host_parameters
    transport
    motion_recording
+   undo
    sampler
    slicing
    pitch
@@ -71,7 +72,7 @@ block in pieces that start where its modulated parameters change.
 notes that used to live in the README. :doc:`host_parameters` drives the
 matrix from a host's parameter store; :doc:`transport` covers musical time
 (``TransportInfo``, host/internal/Link clocks) and Ableton Link;
-:doc:`motion_recording` records and loops gestures (a slider, an XY pad). :doc:`sampler`, :doc:`slicing` and :doc:`pitch` describe the sample playback
+:doc:`motion_recording` records and loops gestures (a slider, an XY pad); :doc:`undo` makes parameter edits undoable. :doc:`sampler`, :doc:`slicing` and :doc:`pitch` describe the sample playback
 components, :doc:`saturation` the oversampled saturator, :doc:`midi` the internal MIDI format, :doc:`net` networking: UDP, OSC with the
 State bridge and HTTPS asset delivery, :doc:`peripherals` the switches and angle sensors of an
 installation.

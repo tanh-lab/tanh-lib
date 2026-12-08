@@ -278,6 +278,7 @@ void GrainEngine::trigger_grain(const Source& src,
                 src.m_index,
                 params);
     prime_grain(static_cast<size_t>(grain - m_grains.data()), m_block_sources, params);
+    ++m_triggered_count;
 
     if (m_viz == nullptr) { return; }
     auto const total = static_cast<float>(src.m_frames);
