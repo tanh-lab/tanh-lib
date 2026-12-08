@@ -107,8 +107,9 @@ jobs:
         run: cmake --preset "$TIDY_PRESET"
       # What is checked is what this configuration compiles: the compile
       # database's translation units under TIDY_SOURCES; on a pull request those
-      # of them the pull request changes, on a sweep every TIDY_SHARDS-th one
-      # (sorted, so the shards are disjoint and together complete).
+      # of them the pull request changes, on a sweep every TIDY_SHARDS-th one of
+      # the list sorted by file size (so the shards are disjoint, together
+      # complete and about equally heavy).
       # clang-tidy-check selects by directory (find SOURCES -name '*.cpp'), which
       # also finds the sources of other platforms (src/dsp/fft/RealFftAccelerate.cpp,
       # the Android and Windows back ends) and the install consumer
@@ -143,7 +144,10 @@ jobs:
           if os.environ["SWEEP"] == "true":
               index = int(os.environ["SHARD_INDEX"])
               count = int(os.environ["SHARD_COUNT"])
-              files = sorted(units)[index::count]
+              # Largest first, dealt out in turn: every shard gets the same share of
+              # large and small files, which evens out their run times.
+              by_size = sorted(units, key=lambda path: (-os.path.getsize(path), path))
+              files = sorted(by_size[index::count])
               print(f"sweep, shard {index + 1} of {count}: {len(files)} of the {len(units)} translation units")
           else:
               changed = set(os.environ["CHANGED"].splitlines())
