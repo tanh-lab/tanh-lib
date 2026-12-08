@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -1376,26 +1377,28 @@ void ModulationMatrix::rebuild_schedule_with_lock() {
             config.m_routings_by_source[r.m_source].push_back(&r);
         }
 
+        // One chain per chain target, in the order the routings first name it
+        // (deterministic, unlike the set of target pointers).
         config.m_chains.clear();
-        for (const auto* target : chain_targets) {
-            ChainTarget chain;
-            chain.m_target = const_cast<ResolvedTarget*>(target);
-            for (const auto& r : config.m_routings) {
-                if (r.m_target == target && !r.m_chain_buffer.empty()) {
-                    chain.m_routings.push_back(&r);
+        for (const auto& r : config.m_routings) {
+            if (r.m_chain_buffer.empty()) { continue; }
+            auto it = std::ranges::find(config.m_chains, r.m_target, &ChainTarget::m_target);
+            if (it == config.m_chains.end()) {
+                ChainTarget chain;
+                chain.m_target = r.m_target;
+                const auto* range = r.m_target->m_range;
+                if (range != nullptr && !r.m_target->m_uses_normalized_buffer) {
+                    chain.m_scale = range->m_max - range->m_min;
                 }
+                config.m_chains.push_back(std::move(chain));
+                it = std::prev(config.m_chains.end());
             }
-            std::sort(chain.m_routings.begin(),
-                      chain.m_routings.end(),
-                      [](const auto* a, const auto* b) {
-                          return a->m_chain_position != b->m_chain_position
-                                     ? a->m_chain_position < b->m_chain_position
-                                     : a->m_id < b->m_id;
-                      });
-            if (target->m_range != nullptr && !target->m_uses_normalized_buffer) {
-                chain.m_scale = target->m_range->m_max - target->m_range->m_min;
-            }
-            config.m_chains.push_back(std::move(chain));
+            it->m_routings.push_back(&r);
+        }
+        for (auto& chain : config.m_chains) {
+            std::ranges::sort(chain.m_routings, {}, [](const ResolvedRouting* r) {
+                return std::pair{r->m_chain_position, r->m_id};
+            });
         }
     });
 

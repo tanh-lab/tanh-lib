@@ -86,14 +86,15 @@ struct ResolvedRouting {
     // for Multiply. m_chain_written: the routing wrote this block (an inactive
     // routing, e.g. skipped during a gesture, is left out of the fold); the
     // fold clears it and m_chain_active every block, folded or not.
+    // (Ordered by size with the fields around them, for the padding check.)
     int32_t m_chain_position = 0;
+    mutable std::atomic<float> m_chain_depth{0.0f};
+    mutable std::atomic<float> m_chain_offset{0.0f};
+    mutable bool m_chain_written = false;
     mutable std::vector<float> m_chain_buffer;
     // Per sample: whether the source was active there. An inactive sample is
     // left out of the fold.
     mutable std::vector<uint8_t> m_chain_active;
-    mutable std::atomic<float> m_chain_depth{0.0f};
-    mutable std::atomic<float> m_chain_offset{0.0f};
-    mutable bool m_chain_written = false;
 
     // Replace range — maps source [0,1] to [min, max] in plain parameter units.
     // Only meaningful when m_has_replace_range is true and combine mode is
