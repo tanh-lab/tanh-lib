@@ -26,6 +26,10 @@
 #include <sys/resource.h>
 #endif
 
+#if defined(THL_PLATFORM_IOS)
+#include <TargetConditionals.h>  // TARGET_OS_SIMULATOR
+#endif
+
 #if defined(THL_PLATFORM_LINUX)
 #include <unistd.h>  // getpid(): the playback stream of this process in /proc/asound
 #endif
@@ -630,6 +634,13 @@ TEST_F(AudioDeviceManagerShareMode, BothModesOpenTheDuplexDeviceOnTheNullBackend
 // there: in the iOS simulator and macOS (Core Audio) and on a desktop with a sound server
 // (PulseAudio, JACK). Nothing opens, so nothing plays.
 TEST(AudioDeviceManager, ExclusiveFailsWhereTheBackendHasNoExclusiveMode) {
+#if defined(THL_PLATFORM_IOS) && TARGET_OS_SIMULATOR
+    // On the simulator, listing the devices after the tests above have started and stopped
+    // some ends, in some runs, in an abort inside AudioToolbox: AURemoteIO's RPC to the
+    // simulator's audio server times out after 10 s (_ReportRPCTimeout). macOS runs this test
+    // on the same backend.
+    GTEST_SKIP() << "the iOS simulator's audio server can time out while the devices are listed";
+#endif
     AudioDeviceManager manager;
     const std::optional<AudioBackend> backend = manager.backend();
     const std::array without_exclusive_mode{AudioBackend::PulseAudio,
