@@ -474,6 +474,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   starts, because it has no runner for it, no longer fails the `build_test`, `mobile` and
   `install` results (it caused 12 of 21 failed merge groups in two weeks); a job that ran and
   failed, and a cancelled run, still do.
+- CI: `scripts/ci-times.py` and the `ci_times` workflow log how long every merge group and
+  every pull request's checks took, on the `ci-metrics` branch, and draw the three charts at
+  the bottom of the README; a run far above the median of the seven before it is listed there.
 - CI: clang-tidy no longer builds before it checks (the configure step makes everything it
   needs) and the full sweep of the merge queue is split over four jobs (one job took 23
   minutes). Linux arm64 and Windows arm64 are built and tested natively in the merge queue

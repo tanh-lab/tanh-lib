@@ -1,0 +1,61 @@
+name: ci_times
+
+# The history of how long CI takes: scripts/ci-times.py logs every merge group
+# and every pull request head commit (minutes from the first run created until
+# the last required check finished) and draws the charts at the bottom of the
+# README. Log, charts and tables live on the ci-metrics branch, which only this
+# workflow writes.
+#
+# Runs after every merge (the merge group that just landed is complete then),
+# once a day for the pull request runs in between, and by hand. A run far above
+# the median of the seven before it is listed in the branch's README and, when
+# it is from the last two days, printed here as a warning.
+
+on:
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ci_times
+  cancel-in-progress: false
+
+permissions:
+  contents: write # the ci-metrics branch
+  actions: read
+  pull-requests: read
+
+jobs:
+  log:
+    name: log CI times
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: check out the ci-metrics branch, or start it
+        run: |
+          if git fetch origin ci-metrics:ci-metrics 2> /dev/null; then
+            git worktree add metrics ci-metrics
+          else
+            git worktree add --orphan -b ci-metrics metrics
+          fi
+      - name: log and draw
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/ci-times.py collect --log metrics/ci-times.jsonl --days 30
+          python3 scripts/ci-times.py render --log metrics/ci-times.jsonl --out metrics
+          cat metrics/README.md >> "$GITHUB_STEP_SUMMARY"
+      - name: commit
+        working-directory: metrics
+        run: |
+          git add -A
+          if git diff --cached --quiet; then
+            echo "nothing new"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "CI times up to $(date -u +%Y-%m-%d)"
+          git push origin ci-metrics
