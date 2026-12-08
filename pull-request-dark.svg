@@ -14,63 +14,64 @@
 <text x="44" y="82.0" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="end" fill="#9c9c9c">40</text>
 <text x="44" y="68" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="end" fill="#9c9c9c">min</text>
 <text x="70.0" y="308" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#9c9c9c">18 Nov</text>
-<text x="191.1" y="308" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#9c9c9c">22 Nov</text>
-<text x="265.8" y="308" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#9c9c9c">24 Nov</text>
-<text x="340.5" y="308" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#9c9c9c">26 Nov</text>
-<text x="415.2" y="308" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#9c9c9c">28 Nov</text>
-<text x="564.7" y="308" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#9c9c9c">02 Dec</text>
-<text x="746.0" y="308" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#9c9c9c">07 Dec</text>
+<text x="184.7" y="308" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#9c9c9c">22 Nov</text>
+<text x="255.8" y="308" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#9c9c9c">24 Nov</text>
+<text x="326.9" y="308" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#9c9c9c">26 Nov</text>
+<text x="398.0" y="308" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#9c9c9c">28 Nov</text>
+<text x="540.2" y="308" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#9c9c9c">02 Dec</text>
+<text x="717.9" y="308" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#9c9c9c">07 Dec</text>
 <circle cx="60.0" cy="179.9" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="77.7" cy="78.0" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="85.6" cy="172.1" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="122.3" cy="213.7" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="123.4" cy="217.9" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="124.9" cy="184.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="190.8" cy="251.7" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="190.8" cy="212.7" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="191.1" cy="230.9" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="194.1" cy="233.0" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="194.7" cy="231.9" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="195.2" cy="211.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="199.8" cy="222.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="224.9" cy="230.9" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="229.2" cy="171.1" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="231.7" cy="203.8" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="235.2" cy="234.5" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="236.4" cy="78.0" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="263.0" cy="219.4" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="266.6" cy="194.5" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="270.1" cy="212.7" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="271.2" cy="117.0" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="272.6" cy="196.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="272.8" cy="190.3" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="298.6" cy="209.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="306.2" cy="203.3" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="307.0" cy="201.2" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="314.2" cy="211.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="342.0" cy="197.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="419.6" cy="211.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="422.0" cy="205.4" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="422.4" cy="221.0" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="427.7" cy="201.2" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="454.8" cy="78.0" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="465.0" cy="173.2" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="567.9" cy="111.3" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="571.3" cy="78.0" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="574.5" cy="209.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="598.2" cy="188.2" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="600.4" cy="208.5" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="607.0" cy="185.1" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="610.2" cy="208.0" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="748.9" cy="143.5" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<circle cx="756.0" cy="200.2" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
-<path d="M60.0,172.1 L77.7,172.1 L85.6,172.1 L122.3,176.0 L123.4,179.9 L124.9,182.3 L190.8,184.6 L190.8,212.7 L191.1,213.7 L194.1,217.9 L194.7,230.9 L195.2,230.9 L199.8,230.9 L224.9,230.9 L229.2,230.9 L231.7,222.6 L235.2,222.6 L236.4,211.6 L263.0,219.4 L266.6,203.8 L270.1,203.8 L271.2,203.8 L272.6,196.6 L272.8,194.5 L298.6,196.6 L306.2,196.6 L307.0,201.2 L314.2,201.2 L342.0,201.2 L419.6,203.3 L422.0,205.4 L422.4,205.4 L427.7,205.4 L454.8,205.4 L465.0,201.2 L567.9,201.2 L571.3,173.2 L574.5,173.2 L598.2,173.2 L600.4,173.2 L607.0,185.1 L610.2,188.2 L748.9,188.2 L756.0,200.2" fill="none" stroke="#338ced" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="756.0" cy="200.2" r="4" fill="#338ced" stroke="#191919" stroke-width="2"/>
-<text x="766.0" y="204.2" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#efefef">16 min</text>
-<text x="766.0" y="218.2" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#9c9c9c">median of 7</text>
-<text x="236.4" y="69.0" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#efefef">#109 264 min</text>
+<circle cx="76.9" cy="78.0" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="84.3" cy="172.1" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="119.2" cy="213.7" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="120.4" cy="217.9" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="121.8" cy="184.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="184.5" cy="251.7" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="184.5" cy="212.7" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="184.7" cy="230.9" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="187.5" cy="233.0" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="188.1" cy="231.9" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="188.6" cy="211.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="193.1" cy="222.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="216.9" cy="230.9" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="221.0" cy="171.1" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="223.3" cy="203.8" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="226.7" cy="234.5" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="227.8" cy="78.0" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="253.1" cy="219.4" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="256.6" cy="194.5" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="259.8" cy="212.7" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="261.0" cy="117.0" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="262.2" cy="196.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="262.5" cy="190.3" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="287.0" cy="209.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="294.2" cy="203.3" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="295.0" cy="201.2" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="301.9" cy="211.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="328.3" cy="197.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="402.1" cy="211.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="404.4" cy="205.4" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="404.8" cy="221.0" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="409.8" cy="201.2" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="435.6" cy="78.0" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="445.3" cy="173.2" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="543.2" cy="111.3" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="546.5" cy="78.0" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="549.5" cy="209.6" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="572.0" cy="188.2" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="574.1" cy="208.5" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="580.5" cy="185.1" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="583.4" cy="208.0" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="715.4" cy="143.5" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="722.2" cy="200.2" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<circle cx="756.0" cy="175.2" r="4" fill="#1757ac" stroke="#191919" stroke-width="2"/>
+<path d="M60.0,172.1 L76.9,172.1 L84.3,172.1 L119.2,176.0 L120.4,179.9 L121.8,182.3 L184.5,184.6 L184.5,212.7 L184.7,213.7 L187.5,217.9 L188.1,230.9 L188.6,230.9 L193.1,230.9 L216.9,230.9 L221.0,230.9 L223.3,222.6 L226.7,222.6 L227.8,211.6 L253.1,219.4 L256.6,203.8 L259.8,203.8 L261.0,203.8 L262.2,196.6 L262.5,194.5 L287.0,196.6 L294.2,196.6 L295.0,201.2 L301.9,201.2 L328.3,201.2 L402.1,203.3 L404.4,205.4 L404.8,205.4 L409.8,205.4 L435.6,205.4 L445.3,201.2 L543.2,201.2 L546.5,173.2 L549.5,173.2 L572.0,173.2 L574.1,173.2 L580.5,185.1 L583.4,188.2 L715.4,188.2 L722.2,200.2 L756.0,188.2" fill="none" stroke="#338ced" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="756.0" cy="188.2" r="4" fill="#338ced" stroke="#191919" stroke-width="2"/>
+<text x="766.0" y="192.2" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#efefef">19 min</text>
+<text x="766.0" y="206.2" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#9c9c9c">median of 7</text>
+<text x="227.8" y="69.0" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#efefef">#109 264 min</text>
 <text x="82.0" y="69.0" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#efefef">75 min</text>
-<text x="571.3" y="69.0" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#efefef">#159 60 min</text>
-<text x="454.8" y="69.0" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#efefef">#135 57 min</text>
-<text x="567.9" y="102.3" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#efefef">#158</text>
+<text x="546.5" y="69.0" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#efefef">#159 60 min</text>
+<text x="435.6" y="69.0" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#efefef">#135 57 min</text>
+<text x="543.2" y="102.3" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#efefef">#158</text>
 </svg>

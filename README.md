@@ -3,7 +3,7 @@
 How long the merge queue and the pull request checks take. Written by the
 `ci_times` workflow from `scripts/ci-times.py`; the data is `ci-times.jsonl`.
 
-Last 10 merges: 44 min from entering the queue to merged, 2.8 tries per merge.
+Last 10 merges: 30 min from entering the queue to merged, 2.7 tries per merge.
 Last 10 green merge groups: 27 min per run. Last 10 green pull request runs: 19 min.
 
 A dot on the top edge of a chart is beyond its axis; its value is written next to it.
@@ -54,6 +54,7 @@ More than 1.5 times and 3 minutes above the median of the 7 runs before them, ne
 
 | Merged | Pull request | Queue to merged | Tries |
 | --- | --- | --- | --- |
+| 2026-12-08 14:18 | #164 | 11 min | 1 |
 | 2026-12-07 23:16 | #163 | 484 min | 10 |
 | 2026-12-07 11:29 | #162 | 28 min | 1 |
 | 2026-12-03 18:29 | #160 | 521 min | 6 |
@@ -73,4 +74,3 @@ More than 1.5 times and 3 minutes above the median of the 7 runs before them, ne
 | 2026-11-23 19:57 | #103 | 188 min | 3 |
 | 2026-11-23 15:41 | #106 | 78 min | 2 |
 | 2026-11-23 13:29 | #107 | 165 min | 6 |
-| 2026-11-22 14:23 | #102 | 159 min | 3 |
