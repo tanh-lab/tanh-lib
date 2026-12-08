@@ -8,10 +8,6 @@
         "preset": "desktop-debug-tsan"
     },
     {
-        "name": "LSan",
-        "preset": "desktop-debug-lsan"
-    },
-    {
         "name": "RTSan",
         "preset": "desktop-debug-rtsan"
     }

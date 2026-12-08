@@ -112,6 +112,14 @@ include(GNUInstallDirs)
 include(cmake/tanh/apple.cmake)
 tanh_apple_deployment_target(MACOS 12.0 IOS 14.0)
 
+# The iOS toolchain turns ARC on through an Xcode attribute (CLANG_ENABLE_OBJC_ARC), which
+# only the Xcode generator reads and which puts -fobjc-arc on every compile. Do the same
+# for a Ninja build of the iOS presets. Not by language: the .mm sources are compiled by
+# the C++ compiler, which goes by the extension.
+if(TANH_OPERATING_SYSTEM STREQUAL "iOS" AND NOT CMAKE_GENERATOR STREQUAL "Xcode")
+    add_compile_options(-fobjc-arc)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -1019,6 +1027,7 @@ if (TANH_WITH_TESTS)
     # test-deps.cmake includes GoogleTest inside a function, which breaks test discovery on
     # older CMake (e.g. 3.28). Remove once tanh-tooling includes it at file scope.
     include(GoogleTest)
+    include(cmake/register-tests.cmake)
     tanh_fetch_googlebenchmark(VERSION v1.9.1)
     if (TANH_BUILD_CORE)
         add_subdirectory(test/core)

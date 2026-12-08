@@ -36,7 +36,7 @@ target_compile_definitions(test_abi_namespace PRIVATE
     ABI_EXPECTED_MAIN_NAMESPACE="${_main_namespace}"
     ABI_EXPECTED_B_NAMESPACE="test_b")
 tanh_copy_runtime_dlls(test_abi_namespace)
-gtest_discover_tests(test_abi_namespace)
+tanh_register_gtests(test_abi_namespace)
 
 # The symbols of every component and of the second core library.
 if(TANH_BINARY_FORMAT STREQUAL "ELF")

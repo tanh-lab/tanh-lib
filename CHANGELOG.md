@@ -454,6 +454,45 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **Breaking:** `TANH_VERSION` is no longer a PUBLIC compile definition of `tanh::Core`. It is
+  defined for `src/core.cpp` only; read the version with `thl::core::get_version()` (or
+  `TANH_VERSION` in CMake after `find_package(tanh)`). The value is `git describe`, which
+  changes with every commit: on the target it was on the command line of 250 of 278
+  translation units, so a compiler cache missed every one of them after each commit (CI hit
+  about 10 %, the third-party sources only). Now a rebuild after a commit hits for every file
+  but `core.cpp`.
+- New CMake option `TANH_TESTS_PER_BINARY` (with `TANH_TESTS_GTEST_FILTER`): one CTest test per
+  test executable instead of one per GoogleTest test. CI sets it for macOS x86_64, which runs
+  under Rosetta, where starting 2,000 processes took 3.2 minutes; as 35 processes the suite
+  takes about half a minute. The test directories register through `tanh_register_gtests()`
+  (`cmake/register-tests.cmake`).
+- CMake presets `windows-ninja-debug` (Ninja with MSVC from a vcvars environment, `/Z7`) and
+  `ios-simulator-ninja-debug` (Ninja with the iOS toolchain file): what CI builds, because
+  the Visual Studio and Xcode generators ignore a compiler launcher. The Visual Studio and
+  Xcode presets stay for development. An iOS build with another generator than Xcode puts
+  `-fobjc-arc` on every compile, as the toolchain's Xcode attribute does for Xcode.
+- CI: the compiler cache is ccache from a directory that is one Actions cache entry per
+  configuration, saved only by `warm_caches` on `main` (every configuration has a leg there),
+  instead of sccache with one cache entry per object; a cache outage is a cold build, not a
+  failed one. The iOS job boots the simulator during the build and runs the test bundles'
+  executables with `simctl spawn`, three at once. A macOS job that GitHub cancels before it
+  starts, because it has no runner for it, no longer fails the `build_test`, `mobile` and
+  `install` results (it caused 12 of 21 failed merge groups in two weeks); a job that ran and
+  failed, and a cancelled run, still do.
+- CI: `scripts/ci-times.py` and the `ci_times` workflow log how long every merge group and
+  every pull request's checks took, on the `ci-metrics` branch, and draw the three charts at
+  the bottom of the README; a run far above the median of the seven before it is listed there.
+- CI: clang-tidy no longer builds before it checks (the configure step makes everything it
+  needs) and the full sweep of the merge queue is split over four jobs (one job took 23
+  minutes). Linux arm64 and Windows arm64 are built and tested natively in the merge queue
+  (`ubuntu-24.04-arm`, `windows-11-arm`); Windows arm64 was cross-compiled and never run.
+  The separate LSan job is gone: the ASan job detects leaks on Linux. The sanitizers and
+  Linux arm64 run on pull requests too, not only in the merge queue. The Android job uses
+  the runner's own NDK 27 and boots the emulator during the builds. The `macos-x64-debug`
+  test preset no longer runs `RoutingEnabled.ToggleNeedsNoRebuildConcurrentWithAudio` and
+  `MultitrackRecorder.SlowDiskCostsSilenceNotAlignment`: both are timing tests that are
+  flaky under Rosetta, where CI runs that preset, and they run on every other platform.
+
 - `LFOSourceImpl` Smooth (parameter 8) now rounds the shape instead of slewing it: a centred
   Hann average over up to half a cycle (Smooth 1 = 0.5 cycles), so it looks the same at every
   rate and never delays the LFO, and Sine, Triangle, Saw, Saw Down and Square are scaled back

@@ -62,6 +62,7 @@ Windows, WebAssembly and sanitizer presets.
 | `TANH_BUILD_GRAPH` | OFF | Build the Graph component (needs DSP) |
 | `TANH_BUILD_MIDI` | ON | Build the Midi component |
 | `TANH_WITH_TESTS` | ON | Build test targets |
+| `TANH_TESTS_PER_BINARY` | OFF | Register one CTest test per test executable instead of one per test (for where starting a process is slow, e.g. under Rosetta); `TANH_TESTS_GTEST_FILTER` is then their `--gtest_filter` |
 | `TANH_WITH_EXAMPLES` | ON | Build the example projects (iOS audio-io app) |
 | `TANH_WITH_DOCS` | OFF | Add the `sphinx-docs` target (Doxygen + Sphinx) |
 | `TANH_WITH_INSTALL` | ON | Add install targets and the `tanh` CMake package |
@@ -133,3 +134,24 @@ tanh-lib is licensed per component:
   proprietary licence from Ableton) on desktop and LinkKit (proprietary only) on
   iOS. A product built with the option must meet Link's terms: be GPL-compatible
   or hold Ableton's proprietary Link licence.
+
+## CI times
+
+How long the merge queue and the pull request checks take, logged after every merge and once
+a day by the `ci_times` workflow (`scripts/ci-times.py`). The
+[`ci-metrics` branch](https://github.com/tanh-lab/tanh-lib/tree/ci-metrics) has the log and the
+tables: the last merges with their number of tries, and every run far above the median of the
+seven before it. A dot on the top edge of a chart is beyond its axis.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tanh-lab/tanh-lib/ci-metrics/time-to-merge-dark.svg">
+  <img alt="Minutes from entering the merge queue until merged, per pull request" src="https://raw.githubusercontent.com/tanh-lab/tanh-lib/ci-metrics/time-to-merge-light.svg">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tanh-lab/tanh-lib/ci-metrics/merge-group-dark.svg">
+  <img alt="Minutes of one green merge-group run" src="https://raw.githubusercontent.com/tanh-lab/tanh-lib/ci-metrics/merge-group-light.svg">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tanh-lab/tanh-lib/ci-metrics/pull-request-dark.svg">
+  <img alt="Minutes of the pull request checks, per head commit" src="https://raw.githubusercontent.com/tanh-lab/tanh-lib/ci-metrics/pull-request-light.svg">
+</picture>
