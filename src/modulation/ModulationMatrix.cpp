@@ -541,7 +541,30 @@ void ModulationMatrix::remove_source(const std::string_view id) {
 
 uint32_t ModulationMatrix::add_routing(const ModulationRouting& routing) {
     std::scoped_lock const lock(m_writer_mutex);
+    const uint32_t id = add_routing_no_rebuild_with_lock(routing);
+    if (id != k_invalid_routing_id) { rebuild_schedule_with_lock(); }
+    return id;
+}
 
+std::vector<uint32_t> ModulationMatrix::replace_routings(
+    const std::function<bool(const ModulationRouting&)>& remove,
+    std::span<const ModulationRouting> additions) {
+    std::scoped_lock const lock(m_writer_mutex);
+    const size_t before = m_user_routings.size();
+    if (remove) { std::erase_if(m_user_routings, remove); }
+    std::vector<uint32_t> ids;
+    ids.reserve(additions.size());
+    for (const auto& routing : additions) {
+        ids.push_back(add_routing_no_rebuild_with_lock(routing));
+    }
+    const bool changed =
+        m_user_routings.size() != before ||
+        std::ranges::any_of(ids, [](uint32_t id) { return id != k_invalid_routing_id; });
+    if (changed) { rebuild_schedule_with_lock(); }
+    return ids;
+}
+
+uint32_t ModulationMatrix::add_routing_no_rebuild_with_lock(const ModulationRouting& routing) {
     // Reject duplicate (source, target) pair.
     for (const auto& existing : m_user_routings) {
         if (existing.m_source_id == routing.m_source_id &&
@@ -587,7 +610,6 @@ uint32_t ModulationMatrix::add_routing(const ModulationRouting& routing) {
     const uint32_t id = m_next_routing_id++;
     m_user_routings.push_back(routing);
     m_user_routings.back().m_id = id;
-    rebuild_schedule_with_lock();
     return id;
 }
 
