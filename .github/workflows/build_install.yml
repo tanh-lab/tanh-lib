@@ -44,7 +44,7 @@ jobs:
             shared: OFF
     steps:
       - uses: actions/checkout@v4
-      - uses: tanh-lab/ci-actions/setup-cpp-build-tools@v0.4.0
+      - uses: tanh-lab/ci-actions/setup-cpp-build-tools@v0.4.2
       - name: build and install tanh::Core
         shell: bash
         run: |
@@ -57,7 +57,7 @@ jobs:
           cmake --install build-install
           find prefix -type f | sort
       - name: build and run the consumer against the prefix
-        uses: tanh-lab/ci-actions/install-consume-check@v0.4.0
+        uses: tanh-lab/ci-actions/install-consume-check@v0.4.2
         with:
           PREFIX: ${{ github.workspace }}/prefix
           CONSUMER_DIR: test/install
@@ -80,7 +80,7 @@ jobs:
             shared: OFF
     steps:
       - uses: actions/checkout@v4
-      - uses: tanh-lab/ci-actions/setup-cpp-build-tools@v0.4.0
+      - uses: tanh-lab/ci-actions/setup-cpp-build-tools@v0.4.2
       - name: build and install tanh::Modulation without State
         shell: bash
         run: |
@@ -93,7 +93,7 @@ jobs:
           cmake --install build-install
           find prefix -type f | sort
       - name: build and run the consumer against the prefix
-        uses: tanh-lab/ci-actions/install-consume-check@v0.4.0
+        uses: tanh-lab/ci-actions/install-consume-check@v0.4.2
         with:
           PREFIX: ${{ github.workspace }}/prefix
           CONSUMER_DIR: test/install-modulation
@@ -112,7 +112,7 @@ jobs:
       # The macOS leg does not fail the result when GitHub has no runner for it.
       - name: aggregate
         if: github.event_name != 'pull_request'
-        uses: tanh-lab/ci-actions/aggregate-result@v0.4.0
+        uses: tanh-lab/ci-actions/aggregate-result@v0.4.2
         with:
           NEEDS: ${{ toJSON(needs) }}
           TOLERATE_UNSTARTED_LABELS: macos
