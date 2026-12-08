@@ -27,6 +27,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: tanh-lab/ci-actions/ios-simulator-boot@feat/ccache-and-ios-spawn
       - uses: tanh-lab/ci-actions/setup-cpp-build-tools@feat/ccache-and-ios-spawn
+        with:
+          PLATFORM: iOS
       - uses: tanh-lab/ci-actions/cmake-build@feat/ccache-and-ios-spawn
         with:
           PRESET: ios-simulator-ninja-debug
