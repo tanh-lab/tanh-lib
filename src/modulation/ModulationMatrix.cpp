@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -46,6 +47,58 @@
 #endif
 
 using namespace thl::modulation;
+
+namespace {
+// Additive and Multiply add into the target's additive buffer (Multiply via a
+// chain fold); Replace and ReplaceHold replace it.
+constexpr bool is_chained_mode(CombineMode mode) {
+    return mode == CombineMode::Additive || mode == CombineMode::Multiply;
+}
+
+// A chain routing writes, per sample, its contribution in normalised units and
+// whether its source was active there; the fold skips inactive samples. Both
+// write paths (bulk and per sample) go through this.
+void write_chain_sample(const ResolvedRouting& routing, size_t i, float source_sample, bool active)
+    TANH_NONBLOCKING_FUNCTION {
+    if (i >= routing.m_chain_buffer.size()) { return; }
+    routing.m_chain_buffer[i] =
+        active ? source_sample * routing.m_chain_depth.load(std::memory_order_relaxed) +
+                     routing.m_chain_offset.load(std::memory_order_relaxed)
+               : 0.0f;
+    routing.m_chain_active[i] = active ? 1 : 0;
+}
+
+// A routing's depth or offset (in its depth mode's units) as a fraction of the
+// target's range: the units a chain is folded in.
+float to_normalised(float value, DepthMode mode, const ResolvedTarget& target) {
+    if (mode == DepthMode::Normalized || target.m_range == nullptr) { return value; }
+    const float span = target.m_range->m_max - target.m_range->m_min;
+    return span != 0.0f ? value / span : value;
+}
+
+// A routing's depth or offset in the units its chain folds: Additive moves the
+// target (a fraction of its range), Multiply scales what came before it (a
+// plain factor, in any depth mode).
+float to_chain_units(float value,
+                     CombineMode combine,
+                     DepthMode mode,
+                     const ResolvedTarget& target) {
+    return combine == CombineMode::Multiply ? value : to_normalised(value, mode, target);
+}
+
+// After a fold (or a skipped one): no routing of @p chain counts as written or
+// active, so a sample a routing does not write next block (a cyclic routing
+// skipped mid-block during a gesture) is left out instead of folded stale.
+template <typename Chain>
+void clear_chain_samples(const Chain& chain, size_t num_samples) TANH_NONBLOCKING_FUNCTION {
+    for (const auto* r : chain.m_routings) {
+        r->m_chain_written = false;
+        std::fill_n(r->m_chain_active.begin(),
+                    std::min(num_samples, r->m_chain_active.size()),
+                    uint8_t{0});
+    }
+}
+}  // namespace
 
 ModulationMatrix::ModulationMatrix(ParameterBackend& backend) : m_backend(backend) {
     register_global_scope_and_reader();
@@ -452,6 +505,10 @@ void ModulationMatrix::process_with_scope(const ProcessingConfig& config,
         }
     }
 
+    // 4a. Chains: fold each chain target's routings in their order into its
+    //     additive buffer.
+    fold_chains_with_scope(config, num_samples);
+
     // 4b. Host hand-over of the targets shared with the host: blends the
     //     composed Replace output with the base value and flags the ramp's
     //     change points, so it runs after every routing and before step 5.
@@ -647,17 +704,22 @@ ModulationRouting* ModulationMatrix::find_user_routing_with_lock(uint32_t routin
 
 float ModulationMatrix::compute_depth_precomputed(const ModulationRouting& routing,
                                                   const ResolvedTarget& target) {
+    return compute_precomputed(routing, target, routing.m_depth);
+}
+
+float ModulationMatrix::compute_precomputed(const ModulationRouting& routing,
+                                            const ResolvedTarget& target,
+                                            float value) {
     const auto* range = target.m_range;
-    if (!range) { return routing.m_depth; }
+    if (!range) { return value; }
 
     const float span = range->m_max - range->m_min;
     const bool is_replace = routing.m_combine_mode == CombineMode::Replace ||
                             routing.m_combine_mode == CombineMode::ReplaceHold;
     if (target.m_uses_normalized_buffer && !is_replace) {
-        return routing.m_depth_mode == DepthMode::Absolute ? routing.m_depth / span
-                                                           : routing.m_depth;
+        return to_normalised(value, routing.m_depth_mode, target);  // the chains' units too
     }
-    return routing.m_depth_mode == DepthMode::Normalized ? routing.m_depth * span : routing.m_depth;
+    return routing.m_depth_mode == DepthMode::Normalized ? value * span : value;
 }
 
 bool ModulationMatrix::update_routing_depth_with_lock(ModulationRouting& user_routing,
@@ -674,11 +736,57 @@ bool ModulationMatrix::update_routing_depth_with_lock(ModulationRouting& user_ro
             if (r.m_id == id) {
                 r.m_depth.store(new_depth, std::memory_order_relaxed);
                 r.m_depth_abs_precomputed.store(precomputed, std::memory_order_relaxed);
+                r.m_chain_depth.store(to_chain_units(new_depth,
+                                                     r.m_combine_mode,
+                                                     user_routing.m_depth_mode,
+                                                     tgt_it->second),
+                                      std::memory_order_relaxed);
                 break;
             }
         }
     });
     return true;
+}
+
+bool ModulationMatrix::update_routing_offset_with_lock(ModulationRouting& user_routing,
+                                                       float new_offset) {
+    user_routing.m_offset = new_offset;
+
+    auto tgt_it = m_targets.find(user_routing.m_target_id);
+    if (tgt_it == m_targets.end()) { return false; }
+
+    const float precomputed = compute_precomputed(user_routing, tgt_it->second, new_offset);
+    const uint32_t id = user_routing.m_id;
+    m_config.read([&](const ProcessingConfig& config) {
+        for (const auto& r : config.m_routings) {
+            if (r.m_id == id) {
+                r.m_offset_abs_precomputed.store(precomputed, std::memory_order_relaxed);
+                r.m_chain_offset.store(to_chain_units(new_offset,
+                                                      r.m_combine_mode,
+                                                      user_routing.m_depth_mode,
+                                                      tgt_it->second),
+                                       std::memory_order_relaxed);
+                break;
+            }
+        }
+    });
+    return true;
+}
+
+bool ModulationMatrix::update_routing_offset(std::string_view source_id,
+                                             std::string_view target_id,
+                                             float new_offset) {
+    std::scoped_lock const lock(m_writer_mutex);
+    auto* routing = find_user_routing_with_lock(source_id, target_id);
+    if (!routing) { return false; }
+    return update_routing_offset_with_lock(*routing, new_offset);
+}
+
+bool ModulationMatrix::update_routing_offset(uint32_t routing_id, float new_offset) {
+    std::scoped_lock const lock(m_writer_mutex);
+    auto* routing = find_user_routing_with_lock(routing_id);
+    if (!routing) { return false; }
+    return update_routing_offset_with_lock(*routing, new_offset);
 }
 
 bool ModulationMatrix::update_routing_replace_range_with_lock(ModulationRouting& user_routing,
@@ -1049,6 +1157,9 @@ void ModulationMatrix::rebuild_schedule_with_lock() {
 
     // ── Pass 2: Resolve routings ────────────────────────────────────────
     std::vector<ResolvedRouting> new_routings;
+    // The Multiply routings that add on a polyphonic target now: each is warned
+    // about once while it stays so, and again if it comes back after a change.
+    std::unordered_set<uint32_t> poly_multiply;
     for (auto& routing : m_user_routings) {
         auto src_it = m_sources.find(routing.m_source_id);
         auto tgt_it = m_targets.find(routing.m_target_id);
@@ -1092,13 +1203,35 @@ void ModulationMatrix::rebuild_schedule_with_lock() {
             }
         }
 
+        // Multiply folds a mono chain: on a polyphonic target it adds.
+        CombineMode combine_mode = routing.m_combine_mode;
+        if (combine_mode == CombineMode::Multiply && routing_mode != RoutingMode::GlobalToGlobal) {
+            poly_multiply.insert(routing.m_id);
+            if (!m_warned_poly_multiply.contains(routing.m_id)) {
+                thl::Logger::logf(
+                    thl::Logger::LogLevel::Warning,
+                    "modulation",
+                    "Multiply routing '%s' -> '%s' on a polyphonic target adds instead.",
+                    routing.m_source_id.c_str(),
+                    routing.m_target_id.c_str());
+            }
+            combine_mode = CombineMode::Additive;
+        }
+
         ResolvedRouting r;
         r.m_id = routing.m_id;
         r.m_source = src_it->second;
         r.m_target = &tgt_it->second;
         r.m_depth.store(routing.m_depth, std::memory_order_relaxed);
         r.m_depth_mode = routing.m_depth_mode;
-        r.m_combine_mode = routing.m_combine_mode;
+        r.m_combine_mode = combine_mode;
+        r.m_chain_position = routing.m_chain_position;
+        r.m_chain_depth.store(
+            to_chain_units(routing.m_depth, combine_mode, routing.m_depth_mode, tgt_it->second),
+            std::memory_order_relaxed);
+        r.m_chain_offset.store(
+            to_chain_units(routing.m_offset, combine_mode, routing.m_depth_mode, tgt_it->second),
+            std::memory_order_relaxed);
         r.m_routing_mode = routing_mode;
         r.m_max_decimation = routing.m_max_decimation;
         r.m_replace_priority = routing.m_replace_priority;
@@ -1159,7 +1292,25 @@ void ModulationMatrix::rebuild_schedule_with_lock() {
         // Pre-compute effective depth for the RT hot path.
         r.m_depth_abs_precomputed.store(compute_depth_precomputed(routing, tgt_it->second),
                                         std::memory_order_relaxed);
+        r.m_offset_abs_precomputed.store(
+            compute_precomputed(routing, tgt_it->second, routing.m_offset),
+            std::memory_order_relaxed);
         new_routings.push_back(r);
+    }
+    m_warned_poly_multiply = std::move(poly_multiply);
+
+    // Chain targets: a global target with a Multiply routing. Its Additive and
+    // Multiply routings write to their own buffers, folded in chain order
+    // after the schedule.
+    std::unordered_set<const ResolvedTarget*> chain_targets;
+    for (const auto& r : new_routings) {
+        if (r.m_combine_mode == CombineMode::Multiply) { chain_targets.insert(r.m_target); }
+    }
+    for (auto& r : new_routings) {
+        if (chain_targets.contains(r.m_target) && is_chained_mode(r.m_combine_mode)) {
+            r.m_chain_buffer.assign(m_samples_per_block, 0.0f);
+            r.m_chain_active.assign(m_samples_per_block, 0);
+        }
     }
 
     // Build target → owning source map (for dependency graph).
@@ -1246,6 +1397,30 @@ void ModulationMatrix::rebuild_schedule_with_lock() {
         config.m_routings_by_source.clear();
         for (const auto& r : config.m_routings) {
             config.m_routings_by_source[r.m_source].push_back(&r);
+        }
+
+        // One chain per chain target, in the order the routings first name it
+        // (deterministic, unlike the set of target pointers).
+        config.m_chains.clear();
+        for (const auto& r : config.m_routings) {
+            if (r.m_chain_buffer.empty()) { continue; }
+            auto it = std::ranges::find(config.m_chains, r.m_target, &ChainTarget::m_target);
+            if (it == config.m_chains.end()) {
+                ChainTarget chain;
+                chain.m_target = r.m_target;
+                const auto* range = r.m_target->m_range;
+                if (range != nullptr && !r.m_target->m_uses_normalized_buffer) {
+                    chain.m_scale = range->m_max - range->m_min;
+                }
+                config.m_chains.push_back(std::move(chain));
+                it = std::prev(config.m_chains.end());
+            }
+            it->m_routings.push_back(&r);
+        }
+        for (auto& chain : config.m_chains) {
+            std::ranges::sort(chain.m_routings, {}, [](const ResolvedRouting* r) {
+                return std::pair{r->m_chain_position, r->m_id};
+            });
         }
     });
 
@@ -1547,17 +1722,31 @@ void apply_routing_global_to_global(const ResolvedRouting& routing,
     auto* mb = routing.m_target->m_mono.load(std::memory_order_acquire);
     if (mb == nullptr) { return; }
     const auto& src_output = source->get_output_buffer();
-    if (routing.m_combine_mode == CombineMode::Additive) {
+    if (is_chained_mode(routing.m_combine_mode)) {
         if (!mb->m_has_additive) { return; }
+        // A chain target's routing writes its contribution for the fold pass.
+        if (!routing.m_chain_buffer.empty()) {
+            const bool fully_active = source->is_fully_active();
+            for (size_t i = 0; i < num_samples; ++i) {
+                write_chain_sample(
+                    routing,
+                    i,
+                    src_output[i],
+                    fully_active || source->get_output_active_at(static_cast<uint32_t>(i)) != 0);
+            }
+            routing.m_chain_written = true;
+            return;
+        }
         const float depth = routing.m_depth_abs_precomputed.load(std::memory_order_relaxed);
+        const float offset = routing.m_offset_abs_precomputed.load(std::memory_order_relaxed);
         if (source->is_fully_active()) {
             for (size_t i = 0; i < num_samples; ++i) {
-                mb->m_additive_buffer[i] += src_output[i] * depth;
+                mb->m_additive_buffer[i] += src_output[i] * depth + offset;
             }
         } else {
             for (size_t i = 0; i < num_samples; ++i) {
                 if (source->get_output_active_at(static_cast<uint32_t>(i))) {
-                    mb->m_additive_buffer[i] += src_output[i] * depth;
+                    mb->m_additive_buffer[i] += src_output[i] * depth + offset;
                 }
             }
         }
@@ -1614,15 +1803,16 @@ void apply_routing_scoped_to_scoped(const ResolvedRouting& routing,
     auto* vb = routing.m_target->m_voice.load(std::memory_order_acquire);
     if (vb == nullptr) { return; }
     const uint32_t nv = std::min(source->num_voices(), vb->m_num_voices);
-    if (routing.m_combine_mode == CombineMode::Additive) {
+    if (is_chained_mode(routing.m_combine_mode)) {
         // See flag-gate rationale on apply_routing_mono_to_mono.
         if (!vb->m_has_additive) { return; }
         const float depth = routing.m_depth_abs_precomputed.load(std::memory_order_relaxed);
+        const float offset = routing.m_offset_abs_precomputed.load(std::memory_order_relaxed);
         if (source->is_fully_active()) {
             for (uint32_t v = 0; v < nv; ++v) {
                 const float* in = source->voice_output(v);
                 float* out = vb->additive_voice(v);
-                for (size_t i = 0; i < num_samples; ++i) { out[i] += in[i] * depth; }
+                for (size_t i = 0; i < num_samples; ++i) { out[i] += in[i] * depth + offset; }
             }
         } else {
             for (uint32_t v = 0; v < nv; ++v) {
@@ -1630,7 +1820,7 @@ void apply_routing_scoped_to_scoped(const ResolvedRouting& routing,
                 const uint8_t* src_active = source->voice_output_active(v);
                 float* out = vb->additive_voice(v);
                 for (size_t i = 0; i < num_samples; ++i) {
-                    if (src_active[i]) { out[i] += in[i] * depth; }
+                    if (src_active[i]) { out[i] += in[i] * depth + offset; }
                 }
             }
         }
@@ -1693,20 +1883,23 @@ void apply_routing_global_to_scoped(const ResolvedRouting& routing,
     const auto& src_output = source->get_output_buffer();
     auto* vb = routing.m_target->m_voice.load(std::memory_order_acquire);
     if (vb == nullptr) { return; }
-    if (routing.m_combine_mode == CombineMode::Additive) {
+    if (is_chained_mode(routing.m_combine_mode)) {
         if (!vb->m_has_additive) { return; }
         const float depth = routing.m_depth_abs_precomputed.load(std::memory_order_relaxed);
+        const float offset = routing.m_offset_abs_precomputed.load(std::memory_order_relaxed);
         if (source->is_fully_active()) {
             for (uint32_t v = 0; v < vb->m_num_voices; ++v) {
                 float* out = vb->additive_voice(v);
-                for (size_t i = 0; i < num_samples; ++i) { out[i] += src_output[i] * depth; }
+                for (size_t i = 0; i < num_samples; ++i) {
+                    out[i] += src_output[i] * depth + offset;
+                }
             }
         } else {
             for (uint32_t v = 0; v < vb->m_num_voices; ++v) {
                 float* out = vb->additive_voice(v);
                 for (size_t i = 0; i < num_samples; ++i) {
                     if (source->get_output_active_at(static_cast<uint32_t>(i))) {
-                        out[i] += src_output[i] * depth;
+                        out[i] += src_output[i] * depth + offset;
                     }
                 }
             }
@@ -1803,10 +1996,16 @@ void apply_modulation_sample_mono(const ResolvedRouting& routing,
                                   uint64_t block_offset) TANH_NONBLOCKING_FUNCTION {
     auto* mb = routing.m_target->m_mono.load(std::memory_order_acquire);
     if (mb == nullptr) { return; }
-    if (routing.m_combine_mode == CombineMode::Additive) {
+    if (is_chained_mode(routing.m_combine_mode)) {
         if (!mb->m_has_additive) { return; }
+        if (!routing.m_chain_buffer.empty()) {
+            write_chain_sample(routing, i, src_sample, src_active);
+            routing.m_chain_written = true;
+            return;
+        }
         const float depth = routing.m_depth_abs_precomputed.load(std::memory_order_relaxed);
-        if (src_active) { mb->m_additive_buffer[i] += src_sample * depth; }
+        const float offset = routing.m_offset_abs_precomputed.load(std::memory_order_relaxed);
+        if (src_active) { mb->m_additive_buffer[i] += src_sample * depth + offset; }
     } else {
         if (!mb->m_has_replace) { return; }
         uint32_t* prio_buf = mb->m_has_replace_priority ? mb->m_replace_priority.data() : nullptr;
@@ -1848,6 +2047,40 @@ void ModulationMatrix::snapshot_routing_enabled(const ProcessingConfig& config,
 }
 
 // ── Per-source bulk processing ────────────────────────────────────────────────
+
+void ModulationMatrix::fold_chains_with_scope(const ProcessingConfig& config,
+                                              size_t num_samples) TANH_NONBLOCKING_FUNCTION {
+    for (const auto& chain : config.m_chains) {
+        auto* mb = chain.m_target->m_mono.load(std::memory_order_acquire);
+        if (mb == nullptr || !mb->m_has_additive) {
+            // Skipped, the routings' flags still go: a later block must not
+            // fold what they wrote now.
+            clear_chain_samples(chain, num_samples);
+            continue;
+        }
+        for (size_t i = 0; i < num_samples; ++i) {
+            // The chain starts at 0 (no movement): an Additive routing adds to
+            // it, a Multiply routing scales what the ones before it give, so a
+            // Multiply with nothing active before it leaves 0. A routing
+            // inactive at this sample is left out.
+            float value = 0.0f;
+            for (const auto* r : chain.m_routings) {
+                if (!r->m_chain_written || i >= r->m_chain_buffer.size() ||
+                    r->m_chain_active[i] == 0) {
+                    continue;
+                }
+                const float c = r->m_chain_buffer[i];
+                if (r->m_combine_mode == CombineMode::Multiply) {
+                    value *= c;
+                } else {
+                    value += c;
+                }
+            }
+            mb->m_additive_buffer[i] += value * chain.m_scale;
+        }
+        clear_chain_samples(chain, num_samples);
+    }
+}
 
 void ModulationMatrix::process_source_bulk_with_scope(const ProcessingConfig& config,
                                                       ModulationSource* source,
@@ -2000,12 +2233,14 @@ void ModulationMatrix::process_cyclic_with_scope(const ProcessingConfig& config,
                                 routing->m_target->is_in_gesture()) {
                                 continue;
                             }
-                            if (routing->m_combine_mode == CombineMode::Additive) {
+                            if (is_chained_mode(routing->m_combine_mode)) {
                                 if (!vb->m_has_additive) { continue; }
                                 if (active) {
                                     const float depth = routing->m_depth_abs_precomputed.load(
                                         std::memory_order_relaxed);
-                                    vb->additive_voice(v)[i] += sample * depth;
+                                    const float offset = routing->m_offset_abs_precomputed.load(
+                                        std::memory_order_relaxed);
+                                    vb->additive_voice(v)[i] += sample * depth + offset;
                                 }
                             } else {
                                 if (!vb->m_has_replace) { continue; }
@@ -2277,6 +2512,7 @@ const char* combine_mode_to_string(CombineMode mode) {
         case CombineMode::Additive: return "additive";
         case CombineMode::Replace: return "replace";
         case CombineMode::ReplaceHold: return "replace_hold";
+        case CombineMode::Multiply: return "multiply";
     }
     return "additive";
 }
@@ -2284,6 +2520,7 @@ const char* combine_mode_to_string(CombineMode mode) {
 CombineMode combine_mode_from_string(const std::string& str) {
     if (str == "replace") { return CombineMode::Replace; }
     if (str == "replace_hold") { return CombineMode::ReplaceHold; }
+    if (str == "multiply") { return CombineMode::Multiply; }
     return CombineMode::Additive;
 }
 
@@ -2310,6 +2547,9 @@ nlohmann::json  // NOLINT(misc-include-cleaner)
         if (r.m_skip_during_gesture) { obj["skip_during_gesture"] = true; }
         if (r.m_share_with_host) { obj["share_with_host"] = true; }
         if (!r.m_enabled) { obj["enabled"] = false; }
+        // Only when set, so older presets and readers see what they did.
+        if (r.m_offset != 0.0f) { obj["offset"] = r.m_offset; }
+        if (r.m_chain_position != 0) { obj["chain_position"] = r.m_chain_position; }
         if (r.m_replace_priority != 0) { obj["replace_priority"] = r.m_replace_priority; }
         if (r.m_replace_hold_priority.has_value()) {
             obj["replace_hold_priority"] = *r.m_replace_hold_priority;
@@ -2352,6 +2592,8 @@ void ModulationMatrix::from_json(const nlohmann::json& json) {
         r.m_skip_during_gesture = obj.value("skip_during_gesture", false);
         r.m_share_with_host = obj.value("share_with_host", false);
         r.m_enabled = obj.value("enabled", true);
+        r.m_offset = obj.value("offset", 0.0f);
+        r.m_chain_position = obj.value("chain_position", int32_t{0});
         r.m_replace_priority = obj.value("replace_priority", uint32_t{0});
         if (obj.contains("replace_hold_priority")) {
             r.m_replace_hold_priority = obj["replace_hold_priority"].get<uint32_t>();
