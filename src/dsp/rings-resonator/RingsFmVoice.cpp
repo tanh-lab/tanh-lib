@@ -32,6 +32,7 @@
 #include <tanh/dsp/utils/DspMath.h>
 #include <tanh/dsp/utils/ParameterInterpolator.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -124,7 +125,12 @@ void RingsFmVoice::process(const thl::core::ConstBufferView& in,
         float amplitude_envelope, brightness_envelope;
         m_follower.process(in_ptr[i], &amplitude_envelope, &brightness_envelope);
 
-        brightness_envelope *= 2.0f * amplitude_envelope * (2.0f - amplitude_envelope);
+        // Rings expects a ±1 codec input; a hotter one drives the envelope past
+        // 2, where 2·a·(2 − a) turns negative, the FM amount goes negative and
+        // the gain one-pole below diverges to Inf / NaN. Shape at most a = 1
+        // (the curve's peak): hot input reads as fully bright.
+        const float shaped_amplitude = std::min(amplitude_envelope, 1.0f);
+        brightness_envelope *= 2.0f * shaped_amplitude * (2.0f - shaped_amplitude);
 
         thl::dsp::utils::slope<float>(m_amplitude_envelope,
                                       amplitude_envelope,

@@ -512,3 +512,27 @@ INSTANTIATE_TEST_SUITE_P(
 #endif  // RINGS_HAS_REFERENCE_FIXTURES
 
 }  // namespace
+
+// Rings expects a ±1 codec input. The FM voice's brightness shaping
+// 2·a·(2 − a) went negative for an input envelope a > 2, the FM amount went
+// negative and the voice's gain one-pole diverged to Inf / NaN within a few
+// hundred samples (cosmos: velocity boost + wavefolder into the resonator).
+TEST_F(RingsResonatorSynthProcessorTest, HotInputIntoFmModelStaysFinite) {
+    m_synth.set_int(Parameter::Model, 3);  // FmVoice
+    m_synth.set_float(Parameter::Frequency, 237.0f);
+    m_synth.set_float(Parameter::Brightness, 0.24f);
+    m_synth.set_float(Parameter::Damping, 0.31f);
+    m_synth.set_float(Parameter::DryWet, 0.45f);
+    float phase = 0.0f;
+    for (int b = 0; b < 100; ++b) {
+        std::array<float, k_block_size> input = {};
+        std::array<float, k_block_size> output = {};
+        for (auto& s : input) {
+            s = 6.0f * std::sin(phase);
+            phase += 2.0f * 3.14159265f * 220.0f / 48000.0f;
+        }
+        m_synth.process(thl::core::ConstBufferView(input.data(), k_block_size),
+                        thl::core::BufferView(output.data(), k_block_size));
+        for (float v : output) { ASSERT_TRUE(std::isfinite(v)) << "block " << b; }
+    }
+}
