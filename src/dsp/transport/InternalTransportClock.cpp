@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #include "tanh/dsp/transport/InternalTransportClock.h"
 
 #include <tanh/core/AbiNamespace.h>

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/midi/Midi1Converter.h>
 #include <tanh/midi/Ump.h>
