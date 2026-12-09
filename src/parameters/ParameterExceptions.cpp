@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #include "tanh/parameters/ParameterExceptions.h"
 
 #include <tanh/core/AbiNamespace.h>

@@ -129,12 +129,25 @@ tanh-lib is licensed per component:
   files carry an `SPDX-License-Identifier: Apache-2.0` header; the license
   text is in [`LICENSE-APACHE-2.0`](LICENSE-APACHE-2.0).
 
-- **Apache-2.0** — the DSP files with an `SPDX-License-Identifier: Apache-2.0` header:
-  `BaseProcessor` and `utils/Resampler`. They include only Core and each other. Link
-  `tanh::DSP` statically to use them in a permissively licensed project: the linker takes only
-  their objects, while a shared `tanh_dsp` also carries the AGPL code.
+- **Apache-2.0** — the **parameters component** (`tanh::Parameters`): what a parameter is
+  (`ParameterDefinition`, `Range`, `ModulationScope`) and the lookup errors. It includes only Core.
 
-- **AGPL-3.0** — all other components and files (`parameters`, `state`, `dsp`, `resonator`,
+- **Apache-2.0** — the DSP files with an `SPDX-License-Identifier: Apache-2.0` header:
+  `BaseProcessor`, `utils/Resampler`, the transport (`include/tanh/dsp/transport/`,
+  `src/dsp/transport/`: `TransportInfo` and the clocks), `probe/Probe`, and
+  `utils/{DelayProcessor, Mixer, SmoothedValue, DynamicDelayLine, DspMath}`. They include only
+  Core and each other. Link `tanh::DSP` statically to use them in a permissively
+  licensed project: the linker takes only their objects, while a shared `tanh_dsp` also carries
+  the AGPL code.
+
+- **Apache-2.0** — the MIDI files with an `SPDX-License-Identifier: Apache-2.0` header: the
+  platform-independent basics `Ump`, `UmpByteReader`, `Event`, `EventDecoder`, `EventStream`,
+  `VoiceAllocator`, `AudioMidiProcessor`, `Midi1Converter` and `Midi1StreamParser`. They include
+  only Core and each other. Link `tanh::Midi` statically, as with DSP. The device side
+  (`DeviceManager`, the platform backends, `InputQueue`, `StreamClock`, `BlockEventCollector`,
+  `Monitor`, `AudioMidiCallback`) stays AGPL-3.0.
+
+- **AGPL-3.0** — all other components and files (`state`, `dsp`, `resonator`,
   `modulation`, `audio-io`, `net` — UDP, `Sha256`, OSC with its State bridge and HTTP — `link`,
   `graph`, `peripherals`, `midi`) (see [`LICENSE`](LICENSE)).
 

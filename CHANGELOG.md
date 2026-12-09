@@ -631,6 +631,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- Licence: more components are Apache-2.0 (SPDX header in every file). Parameters as a whole;
+  in DSP the transport (`TransportInfo` and the clocks), `probe/Probe` and
+  `utils/{DelayProcessor, Mixer, SmoothedValue, DynamicDelayLine, DspMath}`; in MIDI the
+  platform-independent basics (`Ump`, `UmpByteReader`, `Event`, `EventDecoder`, `EventStream`,
+  `VoiceAllocator`, `AudioMidiProcessor`, `Midi1Converter`, `Midi1StreamParser`). They include only
+  Core and each other. The MIDI device side and everything else stay AGPL-3.0.
+
 - **Breaking:** Net's HTTP part moves into its own namespace, `thl::net::http`, with headers
   under `tanh/net/http/` and no forwarding headers (general networking, UDP and `Sha256`,
   stays in `thl::net`; OSC is `thl::net::osc`). `HttpClient`, `HttpResult`, `HttpStatus`,

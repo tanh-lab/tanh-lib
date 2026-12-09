@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 // tanh::Parameters: what a parameter is (definition, range, modulation scope) and the
