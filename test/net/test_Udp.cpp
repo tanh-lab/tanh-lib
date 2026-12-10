@@ -265,6 +265,15 @@ TEST(NetUdp, SendsFromSeveralThreadsWhileItsThreadReceivesAndReplies) {
     const Endpoint to_client = Endpoint::ipv4(127, 0, 0, 1, client.port());
     const Endpoint to_server = Endpoint::ipv4(127, 0, 0, 1, server.port());
 
+    // One exchange before the threads: a Linux kernel with connection tracking (Android's)
+    // can drop a datagram (sendto() fails with EPERM) or give it another source port when
+    // several threads send the first datagrams between two sockets at once (issue #173).
+    // That race is the kernel's, so it is kept out of a test of concurrent sends.
+    ASSERT_TRUE(client.send(to_server, message("/warm-up", 0)));
+    const auto warm_up = inbox.pop();
+    ASSERT_TRUE(warm_up.has_value());
+    ASSERT_EQ(text_of(warm_up->first), "/warm-up");
+
     std::vector<std::thread> senders;
     senders.reserve(k_threads);
     for (int t = 0; t < k_threads; ++t) {
