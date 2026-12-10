@@ -27,7 +27,7 @@ public:
     explicit StubVoice(thl::dsp::audio::AudioDataStore& store) : GrainProcessorImpl(store) {
         m_f[Volume] = 1.0f;
         m_f[Velocity] = 1.0f;
-        m_f[SampleEnd] = 1.0f;
+        m_f[SampleWindow] = 1.0f;
         m_f[EnvelopeSustain] = 1.0f;
         m_f[Size] = 0.5f;
         m_f[Density] = 0.5f;
@@ -44,7 +44,7 @@ public:
     void set_density(float v) { m_f[Density] = v; }
     void set_size(float v) { m_f[Size] = v; }
     void set_window_shape(float v) { m_f[GrainWindowShape] = v; }
-    void set_sample_end(float v) { m_f[SampleEnd] = v; }
+    void set_sample_window(float v) { m_f[SampleWindow] = v; }
     void set_release(float v) { m_f[EnvelopeRelease] = v; }
     bool read_slice_map(thl::dsp::slicing::SliceMap& out) override {
         if (!m_has_map) { return false; }
@@ -209,11 +209,11 @@ TEST(GrainProcessor, LoopOneShotReleasesOnlyAfterTheLastGrainEnds) {
     }());
     StubVoice voice(store);
     voice.set_mode(EngineMode::GranularLoop);
-    voice.set_sample_end(0.05f);   // 4800 frames
-    voice.set_release(0.001f);     // ~48 frames
-    voice.set_density(1.0f);       // 480-frame interval
-    voice.set_size(1.0f);          // 400 ms grains, truncated to the region
-    voice.set_window_shape(0.0f);  // rectangle: output == source
+    voice.set_sample_window(0.05f);  // 4800 frames
+    voice.set_release(0.001f);       // ~48 frames
+    voice.set_density(1.0f);         // 480-frame interval
+    voice.set_size(1.0f);            // 400 ms grains, truncated to the region
+    voice.set_window_shape(0.0f);    // rectangle: output == source
     voice.m_loop = false;
     voice.prepare(k_sample_rate, k_block, 2);
     voice.m_playing = true;
@@ -244,8 +244,8 @@ TEST(GrainProcessor, OneShotReleasesAndDoesNotRetriggerWhileGateHeld) {
     }());
     StubVoice voice(store);
     voice.set_mode(EngineMode::Sample);
-    voice.set_sample_end(0.05f);  // 4800 frames
-    voice.set_release(0.001f);    // release ~48 frames
+    voice.set_sample_window(0.05f);  // 4800 frames
+    voice.set_release(0.001f);       // release ~48 frames
     voice.m_loop = false;
     voice.prepare(k_sample_rate, k_block, 2);
     voice.m_playing = true;
@@ -268,7 +268,7 @@ TEST(GrainProcessor, OneShotReleasesAndDoesNotRetriggerWhileGateHeld) {
 
 TEST(GrainProcessor, WithoutSliceMapIgnoresSlicerFlag) {
     // SlicerEnabled set but no map from the host: Sample mode plays the plain
-    // Start..End region (the ramp from 0), exactly as with the flag off.
+    // Start + Window region (the ramp from 0), exactly as with the flag off.
     thl::dsp::audio::AudioDataStore store;
     load(store, [] {
         std::vector<thl::core::BufferF> b;
@@ -284,8 +284,8 @@ TEST(GrainProcessor, WithoutSliceMapIgnoresSlicerFlag) {
     auto out = voice.run(k_block);
     for (size_t n = 8; n < k_block; ++n) { ASSERT_NEAR(out[n], static_cast<float>(n), 1e-3f); }
 
-    // With a map, Start 0.5 / End 1 snap to boundary 3 of the six: the head
-    // enters at frame 0.52 * 96000.
+    // With a map, Start 0.5 picks slice 4 of the six (floor(0.5 * 6) = 3), so
+    // the head enters at its start, frame 0.52 * 96000.
     StubVoice sliced(store);
     sliced.set_mode(EngineMode::Sample);
     sliced.m_slicer = true;

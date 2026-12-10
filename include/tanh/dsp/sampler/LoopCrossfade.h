@@ -96,7 +96,8 @@ inline double floored_loop_point(const LoopRegion& region, double min_body) {
  *
  * Each fade is at most half the loop body and no longer than the audio the
  * copy reads. Reversed, virtual "before Loop" is the sample above the
- * region's top and "past End" the sample below its bottom. The side with
+ * region's top and "past End" the sample below its bottom; a wrapping region
+ * reads round the seam, so only the body limits it. The side with
  * more room wins, before End on a tie; under one frame there is no fade.
  */
 inline LoopFadePlan plan_loop_fade(const LoopRegion& region,
@@ -109,8 +110,12 @@ inline LoopFadePlan plan_loop_fade(const LoopRegion& region,
     auto const hi = static_cast<double>(region.m_end);
     auto const total = static_cast<double>(total_frames);
     double const cap = std::min(max_fade, 0.5 * (hi - plan.m_point));
-    double const before_loop = region.m_reverse ? plan.m_point + total - lo - hi : plan.m_point;
-    double const past_end = region.m_reverse ? lo : total - hi;
+    // A wrapping region reads round the seam, so the copy never runs out of
+    // audio; otherwise it is bounded by the sample's ends.
+    double const before_loop = region.wraps()     ? total
+                               : region.m_reverse ? plan.m_point + total - lo - hi
+                                                  : plan.m_point;
+    double const past_end = region.wraps() ? total : region.m_reverse ? lo : total - hi;
     double const pre = std::min(cap, before_loop);
     double const post = std::min(cap, past_end);
     if (pre >= post) {

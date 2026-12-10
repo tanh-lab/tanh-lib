@@ -14,16 +14,33 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::sampler {
 
 namespace {
 
+// Linear interpolation at `position` (in [0, frames)) where the frame after
+// the last is the first: a wrapped region reads straight across the seam.
+float read_ring(const SampleView& view, size_t channel, double position) {
+    if (!view.valid() || channel >= view.m_num_channels) { return 0.0f; }
+    size_t const frames = view.m_num_frames;
+    double const pos = std::clamp(position, 0.0, static_cast<double>(frames) - 1e-9);
+    auto const frame_a = std::min(static_cast<size_t>(pos), frames - 1);
+    size_t const frame_b = frame_a + 1 < frames ? frame_a + 1 : 0;
+    auto const frac = static_cast<float>(pos - static_cast<double>(frame_a));
+    const float* data = view.m_channels[channel];
+    return data[frame_a] * (1.0f - frac) + data[frame_b] * frac;
+}
+
 // One frame of `view` at `position`: its own channels, a mono source
 // duplicated into every channel, silence past a multichannel source's own.
+// `ring`: the region wraps, so the sample's end runs into its start.
 void read_source_frame(const SampleView& view,
                        double position,
                        size_t num_channels,
-                       std::array<float, k_max_channels>& frame) {
+                       std::array<float, k_max_channels>& frame,
+                       bool ring) {
     frame.fill(0.0f);
     if (!view.valid()) { return; }
     size_t const own = std::min(view.m_num_channels, num_channels);
-    for (size_t ch = 0; ch < own; ++ch) { frame[ch] = read_clamped(view, ch, position); }
+    for (size_t ch = 0; ch < own; ++ch) {
+        frame[ch] = ring ? read_ring(view, ch, position) : read_clamped(view, ch, position);
+    }
     if (view.m_num_channels == 1) {
         for (size_t ch = 1; ch < num_channels; ++ch) { frame[ch] = frame[0]; }
     }
@@ -127,10 +144,18 @@ bool SamplePlayer::resolve_block(std::span<const SampleView> sources,
     out.m_frames = view.m_num_frames;
     out.m_channels = std::min(num_channels, k_max_channels);
     out.m_joined = false;
-    out.m_region =
-        m_use_region ? m_explicit_region
-                     : m_markers.resolve(view, m_start, m_end, m_loop_marker, m_snap, out.m_joined);
     if (m_use_region) {
+        out.m_region = m_explicit_region;
+    } else if (m_use_window) {
+        out.m_region =
+            m_markers.resolve_window(view, m_start, m_end, m_loop_marker, m_snap, out.m_joined);
+    } else {
+        out.m_region = m_markers.resolve(view, m_start, m_end, m_loop_marker, m_snap, out.m_joined);
+    }
+    if (m_use_region && out.m_region.m_total != out.m_frames) {
+        // A region cut for another length (or none given): fit it into this
+        // sample without wrapping.
+        out.m_region.m_total = 0;
         out.m_region.m_end = std::min(out.m_region.m_end, out.m_frames);
         out.m_region.m_start = std::min(out.m_region.m_start, out.m_region.m_end);
         out.m_region.m_loop_point =
@@ -188,12 +213,12 @@ void SamplePlayer::rebase_to_region(const LoopRegion& region) {
     // a drag or modulation of either marker steps the reversed read position
     // once per block.
     if (region.m_start == m_region.m_start && region.m_end == m_region.m_end &&
-        region.m_reverse == m_region.m_reverse) {
+        region.m_reverse == m_region.m_reverse && region.m_total == m_region.m_total) {
         return;
     }
-    m_play_head = region.physical(m_region.physical(m_play_head));
+    m_play_head = region.to_virtual(m_region.physical(m_play_head));
     for (auto& o : m_outgoing) {
-        if (o.m_remaining > 0) { o.m_head = region.physical(m_region.physical(o.m_head)); }
+        if (o.m_remaining > 0) { o.m_head = region.to_virtual(m_region.physical(o.m_head)); }
     }
     m_region = region;
 }
@@ -279,7 +304,11 @@ void SamplePlayer::read_live_frame(const Block& blk, Frame& frame) {
                    m_loop_fade.m_copy_gain,
                    frame);
     } else {
-        read_source_frame(view, blk.m_region.physical(m_play_head), blk.m_channels, frame);
+        read_source_frame(view,
+                          blk.m_region.physical(m_play_head),
+                          blk.m_channels,
+                          frame,
+                          blk.m_region.wraps());
     }
     if (m_fade_remaining == 0) { return; }
     float const gain_in = m_curve.in_gain(m_fade_remaining);
@@ -295,8 +324,9 @@ void SamplePlayer::read_blend(const Block& blk,
                               float copy_gain,
                               Frame& frame) const {
     Frame copy{};
-    read_source_frame(view, blk.m_region.physical(head), blk.m_channels, frame);
-    read_source_frame(view, blk.m_region.physical(head - copy_offset), blk.m_channels, copy);
+    bool const ring = blk.m_region.wraps();
+    read_source_frame(view, blk.m_region.physical(head), blk.m_channels, frame, ring);
+    read_source_frame(view, blk.m_region.physical(head - copy_offset), blk.m_channels, copy, ring);
     for (size_t ch = 0; ch < blk.m_channels; ++ch) {
         frame[ch] = frame[ch] * head_gain + copy[ch] * copy_gain;
     }
@@ -318,7 +348,11 @@ void SamplePlayer::mix_outgoing_tails(const Block& blk, Frame& frame) {
                            o.m_copy_gain,
                            tail);
             } else {
-                read_source_frame(view, blk.m_region.physical(o.m_head), blk.m_channels, tail);
+                read_source_frame(view,
+                                  blk.m_region.physical(o.m_head),
+                                  blk.m_channels,
+                                  tail,
+                                  blk.m_region.wraps());
             }
             for (size_t ch = 0; ch < blk.m_channels; ++ch) { frame[ch] += tail[ch] * gain_out; }
         }
