@@ -183,6 +183,9 @@ private:
         bool m_source_valid{false};  // false = source gone, reads silence
         size_t m_remaining{0};       // 0 = slot free
         float m_gain{1.0f};          // live head's fade-in gain when parked
+        // The region the tail was parked in: it keeps reading its own frames
+        // in its own direction whatever the live region does next.
+        LoopRegion m_region{};
     };
     static constexpr size_t k_max_outgoing_heads = 3;
 
@@ -225,7 +228,9 @@ private:
     void update_loop_fade(const Block& blk, const LoopPlan& plan);
     void open_fade(bool after_wrap, double to, double copy_offset, bool in_phase);
     void read_live_frame(const Block& blk, Frame& frame);
+    LoopRegion steer_region(const Block& blk);
     void read_blend(const Block& blk,
+                    const LoopRegion& region,
                     const SampleView& view,
                     double head,
                     double copy_offset,
@@ -233,8 +238,8 @@ private:
                     float copy_gain,
                     Frame& frame) const;
     void mix_outgoing_tails(const Block& blk, Frame& frame);
-    void advance_head(const Block& blk, const LoopPlan& plan);
-    void start_crossfade(size_t old_source, bool old_source_valid);
+    void advance_head(Block& blk, const LoopPlan& plan);
+    void start_crossfade(size_t old_source, bool old_source_valid, const LoopRegion& region);
 
     // Controls
     float m_start{0.0f};
@@ -263,6 +268,13 @@ private:
     size_t m_total_frames{0};
     float m_block_speed{1.0f};
     LoopRegion m_region{};
+    // The latest region asked for while the current pass is held (its exit
+    // would be behind the head): the head finishes the pass, then wraps into
+    // this one (see steer_region()).
+    LoopRegion m_pending_region{};
+    bool m_pending{false};
+    // The region changed inside this block (a held pass ended): re-plan.
+    bool m_replan{false};
     // Loop fade of this pass, from m_fade_from to m_fade_to (virtual): before
     // End, or after the wrap (m_fade_after_wrap).
     bool m_fade_open{false};

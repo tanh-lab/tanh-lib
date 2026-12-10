@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <utility>
 #include <vector>
 
@@ -664,4 +665,60 @@ TEST(LoopMarkers, WindowKeepsTheMinimumSpanAndWraps) {
     EXPECT_TRUE(r.wraps());
     EXPECT_EQ(r.physical(FramePos{static_cast<FramePos>(r.m_start)}), 49);
     EXPECT_EQ(r.physical(FramePos{static_cast<FramePos>(r.m_start) + 50}), 9999);
+}
+
+TEST(SamplePlayer, WindowShrunkBehindTheHeadFinishesThePassFirst) {
+    // Start 0, Window 0.48 (4800 frames). 3000 frames in, the Window drops to
+    // 0.2: its exit (2000) is behind the head. The head must not jump there —
+    // it plays on to the old exit, then the next pass is the new region.
+    PlayerRig rig({make_ramp(1, 10000)});
+    rig.m_window_mode = true;
+    rig.m_params.m_sample_start = 0.0f;
+    rig.m_params.m_sample_window = 0.48f;
+    rig.m_params.m_sample_loop_point = 0.0f;
+    rig.render(3008);
+    rig.m_params.m_sample_window = 0.2f;
+    rig.render(4096);
+    // The old pass carries on untouched up to the old exit's loop fade.
+    for (size_t n = 3008; n < 4300; ++n) {
+        ASSERT_NEAR(rig.m_out[n], static_cast<float>(n), 1e-3f) << "n=" << n;
+    }
+    // Well after the wrap the head plays the new, shorter region: it never
+    // reads past 2000 again.
+    // (A loop fade after the wrap may read a few hundred frames on; the old
+    // region would read up to 4800.)
+    for (size_t n = 5400; n < 7104; ++n) { ASSERT_LT(rig.m_out[n], 2600.0f) << "n=" << n; }
+}
+
+TEST(SamplePlayer, DirectionFlipCrossfadesInsteadOfKinking) {
+    // A Window crossing 0 turns the head round on the frame it is on. The old
+    // direction fades out over the new one, so a sine never steps more than
+    // it does in steady play (an unfaded turn is a corner; a jump would be a
+    // step).
+    thl::core::BufferF sine(1, 10000, k_sample_rate);
+    for (size_t i = 0; i < 10000; ++i) {
+        sine.get_write_pointer(0)[i] =
+            static_cast<float>(std::sin(2.0 * std::numbers::pi * 220.0 * i / k_sample_rate));
+    }
+    PlayerRig rig({std::move(sine)});
+    rig.m_window_mode = true;
+    rig.m_params.m_sample_start = 0.5f;
+    rig.m_params.m_sample_window = 0.3f;
+    rig.render(1024);
+    rig.m_params.m_sample_window = -0.3f;
+    rig.render(1024);
+    // The second difference: a hard turn is a corner — the slope flips sign
+    // in one frame — which steady play never does.
+    auto max_bend = [&](size_t from, size_t to) {
+        float worst = 0.0f;
+        for (size_t n = from; n < to; ++n) {
+            worst = std::max(worst,
+                             std::abs(rig.m_out[n] - 2.0f * rig.m_out[n - 1] + rig.m_out[n - 2]));
+        }
+        return worst;
+    };
+    float const steady = max_bend(2, 1000);
+    ASSERT_GT(steady, 0.0f);
+    // Measured: ~4x steady with the crossfade, ~54x for a hard turn.
+    EXPECT_LT(max_bend(1000, 1600), steady * 10.0f);
 }
