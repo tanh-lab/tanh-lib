@@ -228,7 +228,7 @@ private:
     void update_loop_fade(const Block& blk, const LoopPlan& plan);
     void open_fade(bool after_wrap, double to, double copy_offset, bool in_phase);
     void read_live_frame(const Block& blk, Frame& frame);
-    LoopRegion steer_region(const Block& blk);
+    LoopRegion steer_region(Block& blk);
     void read_blend(const Block& blk,
                     const LoopRegion& region,
                     const SampleView& view,
@@ -273,6 +273,10 @@ private:
     // this one (see steer_region()).
     LoopRegion m_pending_region{};
     bool m_pending{false};
+    // Whether the playing / pending region's join is in phase: a held pass
+    // keeps its own, not the one resolved for the region asked for.
+    bool m_joined{false};
+    bool m_pending_joined{false};
     // The region changed inside this block (a held pass ended): re-plan.
     bool m_replan{false};
     // Loop fade of this pass, from m_fade_from to m_fade_to (virtual): before

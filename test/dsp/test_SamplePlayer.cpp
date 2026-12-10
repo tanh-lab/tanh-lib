@@ -722,3 +722,58 @@ TEST(SamplePlayer, DirectionFlipCrossfadesInsteadOfKinking) {
     // Measured: ~4x steady with the crossfade, ~54x for a hard turn.
     EXPECT_LT(max_bend(1000, 1600), steady * 10.0f);
 }
+
+TEST(SamplePlayer, ShorterSampleRestartsInsteadOfPlayingPastItsEnd) {
+    // 5000 frames into a 10000-frame loop, the sample becomes 1000 frames.
+    // The head must not finish the old pass past the new end (held at the
+    // last frame): it restarts in the new region under a crossfade.
+    auto const longer = make_ramp(1, 10000);
+    auto const shorter = make_ramp(1, 1000);
+    auto const long_view = thl::dsp::sampler::SampleView::of(longer);
+    auto const short_view = thl::dsp::sampler::SampleView::of(shorter);
+    thl::dsp::sampler::SamplePlayer player;
+    player.prepare(k_sample_rate);
+    player.note_on();
+    player.set_loop(true);
+    player.set_window(0.0f, 1.0f, 0.0f);
+    Block block(1, k_block);
+    for (size_t done = 0; done < 5000; done += k_block) {
+        ASSERT_TRUE(player.render({&long_view, 1}, 0, block.out(), 1, k_block));
+    }
+    for (int b = 0; b < 4; ++b) {
+        ASSERT_TRUE(player.render({&short_view, 1}, 0, block.out(), 1, k_block));
+    }
+    EXPECT_LT(player.normalized_position(), 1.0f);
+    EXPECT_EQ(player.region().m_end, 1000u);
+    // Well past the crossfade, the output follows the short ramp.
+    for (size_t i = 1; i < k_block; ++i) {
+        ASSERT_LT(block.m_data[0][i], 1000.0f) << "i=" << i;
+        ASSERT_NE(block.m_data[0][i], block.m_data[0][i - 1]) << "stuck at i=" << i;
+    }
+}
+
+TEST(SamplePlayer, DirectionFlipOutsideTheNewRegionEntersItAtItsStart) {
+    // Markers: Start 0.5, End 0.6, head at 5192 (before the loop fade, which
+    // would hold the region to the wrap). End drops to 0.4: the reversed
+    // region [4000, 5000) does not hold the head, so it enters at the
+    // region's start (physical 4999) instead of playing down from 5192
+    // outside it.
+    auto const ramp = make_ramp(1, 10000);
+    auto const view = thl::dsp::sampler::SampleView::of(ramp);
+    thl::dsp::sampler::SamplePlayer player;
+    player.prepare(k_sample_rate);
+    player.note_on();
+    player.set_loop(true);
+    player.set_markers(0.5f, 0.6f, 0.5f);
+    Block block(1, k_block);
+    for (size_t done = 0; done < 192; done += k_block) {
+        ASSERT_TRUE(player.render({&view, 1}, 0, block.out(), 1, k_block));
+    }
+    player.set_markers(0.5f, 0.4f, 0.5f);
+    for (int b = 0; b < 4; ++b) {
+        ASSERT_TRUE(player.render({&view, 1}, 0, block.out(), 1, k_block));
+        ASSERT_TRUE(player.region().m_reverse);
+        // 4999 minus the frames played since the flip.
+        EXPECT_NEAR(player.normalized_position(), (4999.0f - 64.0f * (b + 1)) / 10000.0f, 1e-4f);
+    }
+}
