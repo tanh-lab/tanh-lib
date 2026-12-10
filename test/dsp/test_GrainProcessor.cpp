@@ -284,8 +284,8 @@ TEST(GrainProcessor, WithoutSliceMapIgnoresSlicerFlag) {
     auto out = voice.run(k_block);
     for (size_t n = 8; n < k_block; ++n) { ASSERT_NEAR(out[n], static_cast<float>(n), 1e-3f); }
 
-    // With a map, Start 0.5 / End 1 snap to boundary 3 of the six: the head
-    // enters at frame 0.52 * 96000.
+    // With a map, Start 0.5 picks slice 4 of the six (floor(0.5 * 6) = 3) and
+    // End 1 the last: the head enters at the start of slice 4, 0.52 * 96000.
     StubVoice sliced(store);
     sliced.set_mode(EngineMode::Sample);
     sliced.m_slicer = true;

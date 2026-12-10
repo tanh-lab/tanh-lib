@@ -47,10 +47,10 @@ only re-runs `pick()`.
 ## Slice space
 
 `SliceSteps.h` implements one way to drive slices from continuous controls.
-With N slices, a position-like value `u` picks slice `floor(u * N)` and a
-marker-like value picks boundary `round(u * N)`, however long each slice is. A
-pad, an LFO or a sequencer sweeping the control therefore steps through slices
-evenly. `region_from_steps(map, start, end, total)` turns two marker values into
-a `sampler::LoopRegion`: the slices between them, reversed when End is before
-Start, one slice when both pick the same boundary. `granular::PositionSprayHead`
+With N slices, a value `u` picks slice `floor(u * N)`, however long each slice
+is. A pad, an LFO or a sequencer sweeping the control therefore steps through
+slices evenly. `region_from_steps(map, start, end, total)` turns a Start and an
+End value into a `sampler::LoopRegion`: the Start slice through the End slice,
+one slice when both pick the same one. End before Start plays the same slices
+backwards, entering at the end of the Start slice. `granular::PositionSprayHead`
 uses the same mapping for its Spray / Tilt window.

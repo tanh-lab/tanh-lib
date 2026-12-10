@@ -14,12 +14,11 @@
  * @brief "Slice space": reading a 0..1 control as equal steps through a
  * SliceMap.
  *
- * With N slices, a position-like value u picks slice floor(u * N) and a
- * boundary-like value (a Start or End marker) picks boundary round(u * N),
- * however long each slice is in time. Anything that sweeps the control (a
- * pad, an LFO, a sequencer) therefore steps through slices evenly. These
- * are helpers for hosts that want that mapping; a SliceMap does not require
- * it.
+ * With N slices, a value u picks slice floor(u * N), however long each
+ * slice is in time; a boundary-like value picks boundary round(u * N).
+ * Anything that sweeps the control (a pad, an LFO, a sequencer) therefore
+ * steps through slices evenly. These are helpers for hosts that want that
+ * mapping; a SliceMap does not require it.
  */
 namespace thl::inline THL_ABI_NAMESPACE::dsp::slicing {
 
@@ -56,30 +55,26 @@ inline float step_to_norm(const SliceMap& map, double v) {
 }
 
 /**
- * @brief The region between two boundary-like step values.
+ * @brief The region from a Start slice to an End slice.
  *
- * Start and End pick boundaries; the slices between them play. Both on the
- * same boundary play that one slice (the next one, or the last one at the
- * final boundary). End before Start reverses. There is no separate Loop:
- * the region re-enters at its own start.
+ * Start and End each pick a slice (floor(u * N), the same N equal steps as a
+ * position), and every slice from Start through End plays: Start = End plays
+ * that one slice. End before Start plays the run backwards, entering at the
+ * end of the Start slice and leaving at the start of the End slice (Start on
+ * the last slice, End on the first plays the whole sample backwards). There
+ * is no separate Loop: the region re-enters at its own start.
  */
 inline sampler::LoopRegion region_from_steps(const SliceMap& map,
                                              float start,
                                              float end,
                                              size_t total_frames) {
-    auto s = static_cast<long>(boundary_of_step(map, start));
-    auto e = static_cast<long>(boundary_of_step(map, end));
-    auto const n = static_cast<long>(map.m_count);
-    if (s == e) {
-        if (s < n) {
-            e = s + 1;
-        } else {
-            s = e - 1;
-        }
-    }
+    auto const s = slice_of_step(map, start);
+    auto const e = slice_of_step(map, end);
     bool const reverse = e < s;
-    size_t const lo = map.boundary_frame(static_cast<size_t>(std::min(s, e)), total_frames);
-    size_t const hi = map.boundary_frame(static_cast<size_t>(std::max(s, e)), total_frames);
+    size_t const first = std::min(s, e);
+    size_t const last = std::max(s, e);
+    size_t const lo = map.boundary_frame(first, total_frames);
+    size_t const hi = map.boundary_frame(last + 1, total_frames);
     return {.m_start = lo, .m_end = hi, .m_loop_point = lo, .m_reverse = reverse};
 }
 

@@ -82,42 +82,55 @@ TEST(SliceMap, StepToNormIsMonotonicThroughUnevenBounds) {
     }
 }
 
-TEST(SliceSteps, RegionFromStepsSnapsToBoundaries) {
+TEST(SliceSteps, RegionFromStepsPlaysStartThroughEndSlice) {
     auto const m = six_slices(1000);
-    // Start near boundary 2 (0.29), End near boundary 5 (0.86): slices 2-4.
+    // Start on slice 2 (floor(0.3·6) = 1), End on slice 5 (floor(0.8·6) = 4):
+    // slices 2-5 play, from the start of slice 2 to the end of slice 5.
     auto r = region_from_steps(m, 0.3f, 0.8f, 1000);
     EXPECT_FALSE(r.m_reverse);
-    EXPECT_EQ(r.m_start, 290u);
+    EXPECT_EQ(r.m_start, 170u);
     EXPECT_EQ(r.m_end, 860u);
-    EXPECT_EQ(r.m_loop_point, 290u);  // no Loop marker: repeats from Start
-    // Full range.
+    EXPECT_EQ(r.m_loop_point, 170u);  // no Loop marker: repeats from Start
+    // Full range: the first slice through the last.
     r = region_from_steps(m, 0.0f, 1.0f, 1000);
+    EXPECT_FALSE(r.m_reverse);
     EXPECT_EQ(r.m_start, 0u);
     EXPECT_EQ(r.m_end, 1000u);
 }
 
 TEST(SliceSteps, RegionFromStepsEndBeforeStartReverses) {
     auto const m = six_slices(1000);
+    // Start on slice 5, End on slice 2: the same slices, played backwards
+    // from the end of slice 5 to the start of slice 2.
     auto r = region_from_steps(m, 0.8f, 0.3f, 1000);
     EXPECT_TRUE(r.m_reverse);
-    EXPECT_EQ(r.m_start, 290u);
+    EXPECT_EQ(r.m_start, 170u);
     EXPECT_EQ(r.m_end, 860u);
-    EXPECT_EQ(r.m_loop_point, 290u);
-    // The virtual start reads the Start marker's side (boundary 5, minus 1).
-    EXPECT_DOUBLE_EQ(r.physical(290.0), 859.0);
+    EXPECT_EQ(r.m_loop_point, 170u);
+    // The virtual start reads the Start slice's far edge (boundary 5, minus 1).
+    EXPECT_DOUBLE_EQ(r.physical(170.0), 859.0);
+    // Start on the last slice, End on the first: the whole sample backwards.
+    r = region_from_steps(m, 1.0f, 0.0f, 1000);
+    EXPECT_TRUE(r.m_reverse);
+    EXPECT_EQ(r.m_start, 0u);
+    EXPECT_EQ(r.m_end, 1000u);
 }
 
 TEST(SliceSteps, RegionFromStepsEqualStartEndPlaysOneSlice) {
     auto const m = six_slices(1000);
-    auto r = region_from_steps(m, 0.5f, 0.5f, 1000);  // both on boundary 3
-    EXPECT_FALSE(r.m_reverse);
-    EXPECT_EQ(r.m_start, 520u);
-    EXPECT_EQ(r.m_end, 710u);
-    // Both on the last boundary: the last slice.
-    r = region_from_steps(m, 1.0f, 1.0f, 1000);
+    // Every step value on one slice plays just that slice, forwards: the
+    // N equal areas of a pad axis are the N slices.
+    for (size_t k = 0; k < 6; ++k) {
+        auto const u = (static_cast<float>(k) + 0.5f) / 6.0f;
+        auto const r = region_from_steps(m, u, u, 1000);
+        EXPECT_FALSE(r.m_reverse) << "slice " << k;
+        EXPECT_EQ(r.m_start, m.boundary_frame(k, 1000)) << "slice " << k;
+        EXPECT_EQ(r.m_end, m.boundary_frame(k + 1, 1000)) << "slice " << k;
+    }
+    // The top of the range is still the last slice.
+    auto const r = region_from_steps(m, 1.0f, 1.0f, 1000);
     EXPECT_EQ(r.m_start, 860u);
     EXPECT_EQ(r.m_end, 1000u);
-    EXPECT_GT(r.size(), 0u);
 }
 
 TEST(SliceMap, NormalizedBoundsRoundTripAndValidate) {
