@@ -386,3 +386,36 @@ TEST(TransientSlicer, PickNeverReturnsAnInvalidNonEmptyMap) {
     EXPECT_EQ(map.m_count, 3u);
     EXPECT_TRUE(map.valid());
 }
+
+TEST(TransientSlicer, SensitivityPicksTheCountFromTheOnsets) {
+    // Four onsets after the first frame, two loud and two quiet.
+    const std::vector<Burst> bursts = {{0, 1.0f},
+                                       {24000, 1.0f},
+                                       {57600, 0.15f},
+                                       {96000, 1.0f},
+                                       {148800, 0.15f}};
+    const auto buffer = make_bursts(bursts);
+    TransientSlicer const slicer;
+    const TransientAnalysis analysis = slicer.analyse(buffer, k_sample_rate);
+    ASSERT_FALSE(analysis.empty());
+
+    const size_t low = slicer.slice_count_for(analysis, 0.0f);
+    const size_t mid = slicer.slice_count_for(analysis, 0.5f);
+    const size_t high = slicer.slice_count_for(analysis, 1.0f);
+    // More sensitivity never means fewer slices.
+    EXPECT_LE(low, mid);
+    EXPECT_LE(mid, high);
+    // Zero keeps only the strongest onset; full takes every burst.
+    EXPECT_EQ(low, 2u);
+    EXPECT_GE(high, bursts.size());
+    // The count stays in the asked bounds.
+    EXPECT_LE(slicer.slice_count_for(analysis, 1.0f, 2, 3), 3u);
+    EXPECT_EQ(slicer.slice_count_for(TransientAnalysis{}, 0.7f), 2u);
+}
+
+TEST(SliceMap, HoldsUpTo128Slices) {
+    EXPECT_EQ(k_max_slices, 128u);
+    auto const map = SliceMap::grid(128, 128 * 1000);
+    EXPECT_TRUE(map.valid());
+    EXPECT_EQ(map.m_count, 128u);
+}

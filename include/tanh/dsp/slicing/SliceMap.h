@@ -14,7 +14,7 @@
 namespace thl::inline THL_ABI_NAMESPACE::dsp::slicing {
 
 /// Most slices a SliceMap holds.
-inline constexpr size_t k_max_slices = 64;
+inline constexpr size_t k_max_slices = 128;
 
 /**
  * @brief Slice boundaries of one sample, in frames.

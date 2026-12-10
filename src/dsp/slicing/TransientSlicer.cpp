@@ -219,6 +219,64 @@ TransientAnalysis TransientSlicer::analyse(const core::BufferF& buffer, double s
     return analysis;
 }
 
+size_t TransientSlicer::slice_count_for(const TransientAnalysis& analysis,
+                                        float sensitivity,
+                                        size_t min_count,
+                                        size_t max_count) const {
+    min_count = std::clamp<size_t>(min_count, 1, k_max_slices);
+    max_count = std::clamp<size_t>(max_count, min_count, k_max_slices);
+    const size_t num_frames = analysis.m_num_frames;
+    if (analysis.empty() || analysis.m_sample_rate <= 0.0 || num_frames == 0) { return min_count; }
+
+    const size_t hop = analysis.m_hop_frames == 0 ? std::max<size_t>(1, m_settings.m_hop_frames)
+                                                  : analysis.m_hop_frames;
+    const size_t min_frames =
+        seconds_to_frames(m_settings.m_min_slice_seconds, analysis.m_sample_rate);
+    const size_t min_dist_hops = std::max<size_t>(1, (min_frames + hop - 1) / hop);
+    const auto& strength = analysis.m_strength;
+    const size_t num_hops = strength.size();
+
+    // The same local maxima and greedy spacing pick() uses, strongest first.
+    std::vector<size_t> candidates;
+    float strongest = 0.0f;
+    for (size_t h = 0; h < num_hops; ++h) {
+        const float st = strength[h];
+        if (st <= 0.0f) { continue; }
+        const size_t lo = h >= min_dist_hops ? h - min_dist_hops : 0;
+        const size_t hi = std::min(num_hops - 1, h + min_dist_hops);
+        bool is_max = true;
+        for (size_t k = lo; k <= hi && is_max; ++k) {
+            if (k < h && strength[k] >= st) { is_max = false; }
+            if (k > h && strength[k] > st) { is_max = false; }
+        }
+        if (is_max) {
+            candidates.push_back(h);
+            strongest = std::max(strongest, st);
+        }
+    }
+    if (candidates.empty()) { return min_count; }
+    std::ranges::stable_sort(candidates,
+                             [&](size_t a, size_t b) { return strength[a] > strength[b]; });
+
+    // Sensitivity 0 needs the strongest onset's strength, 1 accepts any; the
+    // square spends more of the control on the strong end.
+    const float s = std::clamp(std::isfinite(sensitivity) ? sensitivity : 0.0f, 0.0f, 1.0f);
+    const float threshold = strongest * (1.0f - s) * (1.0f - s);
+    const size_t greedy_dist = min_frames + hop;
+    std::vector<size_t> peaks;
+    for (const size_t h : candidates) {
+        if (strength[h] < threshold || peaks.size() + 1 >= max_count) { break; }
+        const size_t frame = h * hop;
+        if (frame < greedy_dist || frame + greedy_dist > num_frames) { continue; }
+        const bool clear = std::ranges::all_of(peaks, [&](size_t p) {
+            return p > frame ? p - frame >= greedy_dist : frame - p >= greedy_dist;
+        });
+        if (clear) { peaks.push_back(frame); }
+    }
+    const size_t fits = min_frames > 0 ? std::max<size_t>(1, num_frames / min_frames) : max_count;
+    return std::clamp(std::min(peaks.size() + 1, fits), min_count, max_count);
+}
+
 SliceMap TransientSlicer::pick(const TransientAnalysis& analysis,
                                size_t count,
                                const core::BufferF* buffer) const {
