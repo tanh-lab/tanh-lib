@@ -89,7 +89,7 @@ protected:
 
         SampleIndex,
         SampleStart,
-        SampleEnd,
+        SampleWindow,
         SampleLoopPoint,
 
         ChannelModeParam,
@@ -165,6 +165,9 @@ private:
     // the fade, never an allocation.
     GrainEngine m_grain_engine;
     sampler::SamplePlayer m_player;
+    // Shortest region a Window near 0 leaves the scan head (the player's
+    // own minimum span, see PlayerSettings::m_min_loop_seconds).
+    size_t m_min_region_frames{1};
 
     // The store's banks as views, rebuilt when its load generation changes.
     static constexpr size_t k_max_sources = 128;

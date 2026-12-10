@@ -16,6 +16,8 @@ using namespace thl::dsp::slicing;
 
 namespace {
 
+using thl::dsp::sampler::FramePos;
+
 // Six uneven slices: the fixture the design doc draws.
 SliceMap six_slices(size_t total_frames) {
     const std::vector<float> bounds{0.0f, 0.17f, 0.29f, 0.52f, 0.71f, 0.86f, 1.0f};
@@ -82,42 +84,119 @@ TEST(SliceMap, StepToNormIsMonotonicThroughUnevenBounds) {
     }
 }
 
-TEST(SliceSteps, RegionFromStepsSnapsToBoundaries) {
+// six_slices: bounds 0, 170, 290, 520, 710, 860, 1000 (slices 0..5).
+
+TEST(SliceSteps, WindowCountsSlicesInEqualSteps) {
     auto const m = six_slices(1000);
-    // Start near boundary 2 (0.29), End near boundary 5 (0.86): slices 2-4.
-    auto r = region_from_steps(m, 0.3f, 0.8f, 1000);
-    EXPECT_FALSE(r.m_reverse);
-    EXPECT_EQ(r.m_start, 290u);
-    EXPECT_EQ(r.m_end, 860u);
-    EXPECT_EQ(r.m_loop_point, 290u);  // no Loop marker: repeats from Start
-    // Full range.
-    r = region_from_steps(m, 0.0f, 1.0f, 1000);
-    EXPECT_EQ(r.m_start, 0u);
-    EXPECT_EQ(r.m_end, 1000u);
+    EXPECT_EQ(slices_of_window(m, 0.0f), 1u);
+    EXPECT_EQ(slices_of_window(m, 0.16f), 1u);
+    EXPECT_EQ(slices_of_window(m, 0.17f), 2u);
+    EXPECT_EQ(slices_of_window(m, -0.5f), 4u);  // the sign is only the direction
+    EXPECT_EQ(slices_of_window(m, 1.0f), 6u);
+    EXPECT_EQ(slices_of_window(m, -1.0f), 6u);
 }
 
-TEST(SliceSteps, RegionFromStepsEndBeforeStartReverses) {
+TEST(SliceSteps, ForwardWindowPlaysTheRunFromTheStartSlice) {
     auto const m = six_slices(1000);
-    auto r = region_from_steps(m, 0.8f, 0.3f, 1000);
-    EXPECT_TRUE(r.m_reverse);
-    EXPECT_EQ(r.m_start, 290u);
-    EXPECT_EQ(r.m_end, 860u);
-    EXPECT_EQ(r.m_loop_point, 290u);
-    // The virtual start reads the Start marker's side (boundary 5, minus 1).
-    EXPECT_DOUBLE_EQ(r.physical(290.0), 859.0);
-}
-
-TEST(SliceSteps, RegionFromStepsEqualStartEndPlaysOneSlice) {
-    auto const m = six_slices(1000);
-    auto r = region_from_steps(m, 0.5f, 0.5f, 1000);  // both on boundary 3
+    // Start on slice 1 (floor(0.3 * 6)), 3 slices: slices 1-3.
+    auto r = region_from_window(m, 0.3f, 0.4f, 1000);
     EXPECT_FALSE(r.m_reverse);
+    EXPECT_FALSE(r.wraps());
+    EXPECT_EQ(r.m_start, 170u);
+    EXPECT_EQ(r.m_end, 710u);
+    EXPECT_EQ(r.m_loop_point, 170u);  // a run loops whole
+    // One slice per step: Window 0 plays just the Start slice.
+    r = region_from_window(m, 0.5f, 0.0f, 1000);
     EXPECT_EQ(r.m_start, 520u);
     EXPECT_EQ(r.m_end, 710u);
-    // Both on the last boundary: the last slice.
-    r = region_from_steps(m, 1.0f, 1.0f, 1000);
-    EXPECT_EQ(r.m_start, 860u);
+    // The whole sample.
+    r = region_from_window(m, 0.0f, 1.0f, 1000);
+    EXPECT_EQ(r.m_start, 0u);
     EXPECT_EQ(r.m_end, 1000u);
-    EXPECT_GT(r.size(), 0u);
+    EXPECT_FALSE(r.wraps());
+}
+
+TEST(SliceSteps, ForwardWindowWrapsPastTheLastSlice) {
+    auto const m = six_slices(1000);
+    // Start on slice 5, 3 slices: 5, 0, 1 — past the end it carries on at
+    // the start, so the run keeps its length.
+    auto const r = region_from_window(m, 0.9f, 0.4f, 1000);
+    EXPECT_FALSE(r.m_reverse);
+    EXPECT_TRUE(r.wraps());
+    EXPECT_EQ(r.m_start, 860u);
+    EXPECT_EQ(r.m_end, 1000u + 290u);
+    EXPECT_EQ(r.physical(FramePos{860}), 860);
+    EXPECT_EQ(r.physical(FramePos{999}), 999);
+    EXPECT_EQ(r.physical(FramePos{1000}), 0);  // across the seam
+    EXPECT_EQ(r.physical(FramePos{1289}), 289);
+}
+
+TEST(SliceSteps, BackwardWindowPlaysFromTheEndOfTheStartSliceDown) {
+    auto const m = six_slices(1000);
+    // Start on slice 3, Window -2: slices 3 then 2, backwards from 709.
+    auto r = region_from_window(m, 0.5f, -0.2f, 1000);
+    EXPECT_TRUE(r.m_reverse);
+    EXPECT_FALSE(r.wraps());
+    EXPECT_EQ(r.m_start, 290u);
+    EXPECT_EQ(r.m_end, 710u);
+    EXPECT_EQ(r.physical(FramePos{290}), 709);  // enters on the Start slice's last frame
+    EXPECT_EQ(r.physical(FramePos{709}), 290);  // leaves at the start of slice 2
+    // One slice backwards.
+    r = region_from_window(m, 0.5f, -0.01f, 1000);
+    EXPECT_EQ(r.m_start, 520u);
+    EXPECT_EQ(r.m_end, 710u);
+    EXPECT_TRUE(r.m_reverse);
+}
+
+TEST(SliceSteps, BackwardWindowWrapsBelowTheFirstSlice) {
+    auto const m = six_slices(1000);
+    // Start on slice 0, Window -3: slices 0, 5, 4 backwards — from 169 down
+    // to 0, then on from 999 down to 710.
+    auto const r = region_from_window(m, 0.0f, -0.4f, 1000);
+    EXPECT_TRUE(r.m_reverse);
+    EXPECT_TRUE(r.wraps());
+    EXPECT_EQ(r.size(), 170u + 290u);
+    EXPECT_EQ(r.physical(FramePos{static_cast<FramePos>(r.m_start)}), 169);
+    // 170 frames in, the head crosses the seam onto the sample's last frame.
+    EXPECT_EQ(r.physical(FramePos{static_cast<FramePos>(r.m_start) + 170}), 999);
+    EXPECT_EQ(r.physical(FramePos{static_cast<FramePos>(r.m_end) - 1}), 710);
+}
+
+TEST(LoopRegion, WindowWrapsAndKeepsItsLength) {
+    // 1000 frames, Start 0.8, Window +0.5: 500 frames, 200 to the end then
+    // 300 from the start.
+    auto r = thl::dsp::sampler::LoopRegion::from_window(0.8f, 0.5f, 0.0f, 1000);
+    EXPECT_TRUE(r.wraps());
+    EXPECT_EQ(r.size(), 500u);
+    EXPECT_EQ(r.physical(FramePos{static_cast<FramePos>(r.m_start) + 250}), 50);
+    // Backwards from Start 0.2 for 0.5: from 199 down to 0, then 999 down.
+    r = thl::dsp::sampler::LoopRegion::from_window(0.2f, -0.5f, 0.0f, 1000);
+    EXPECT_TRUE(r.m_reverse);
+    EXPECT_TRUE(r.wraps());
+    EXPECT_EQ(r.physical(FramePos{static_cast<FramePos>(r.m_start)}), 199);
+    EXPECT_EQ(r.physical(FramePos{static_cast<FramePos>(r.m_start) + 200}), 999);
+    // to_virtual() undoes physical() inside the region.
+    for (FramePos v = static_cast<FramePos>(r.m_start); v < static_cast<FramePos>(r.m_end);
+         v += 37) {
+        EXPECT_DOUBLE_EQ(r.to_virtual(static_cast<double>(r.physical(v))), static_cast<double>(v));
+    }
+    // A Window near 0 keeps the minimum length.
+    r = thl::dsp::sampler::LoopRegion::from_window(0.5f, 0.0f, 0.0f, 1000, 96);
+    EXPECT_EQ(r.size(), 96u);
+}
+
+TEST(LoopRegion, RelativeLoopFollowsThePlayingDirection) {
+    // Forward [200, 600): Loop 0.25 is 100 frames in.
+    auto r = thl::dsp::sampler::LoopRegion::from_window(0.2f, 0.4f, 0.25f, 1000);
+    EXPECT_EQ(r.m_loop_point, 300u);
+    // Backwards from 600 for 400: Loop 0.25 is 100 frames in from the entry
+    // (physical 499), i.e. virtual lo + 100.
+    r = thl::dsp::sampler::LoopRegion::from_window(0.6f, -0.4f, 0.25f, 1000);
+    EXPECT_EQ(r.m_loop_point, r.m_start + 100u);
+    EXPECT_EQ(r.physical(FramePos{static_cast<FramePos>(r.m_loop_point)}), 499);
+    // On the exit there is no loop body: the region loops whole.
+    r = thl::dsp::sampler::LoopRegion::from_window(0.2f, 0.4f, 1.0f, 1000);
+    EXPECT_EQ(r.m_loop_point, r.m_start);
 }
 
 TEST(SliceMap, NormalizedBoundsRoundTripAndValidate) {

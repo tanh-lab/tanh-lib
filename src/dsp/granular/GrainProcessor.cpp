@@ -75,6 +75,9 @@ void GrainProcessorImpl::prepare(const double& sample_rate,
     m_grain_engine.prepare(sample_rate, m_channels);
     m_viz.player_resetting(m_player);
     m_player.prepare(sample_rate);
+    m_min_region_frames = std::max<size_t>(
+        1,
+        static_cast<size_t>(sampler::PlayerSettings{}.m_min_loop_seconds * sample_rate));
     m_scratch_frames = std::max<size_t>(1, samples_per_block);
     m_head_scratch.assign(k_max_channel_support * m_scratch_frames, 0.0f);
     m_mix_scratch.assign(k_max_channel_support * m_scratch_frames, 0.0f);
@@ -127,7 +130,7 @@ VoiceParams GrainProcessorImpl::read_params(uint32_t offset) {
     v.m_temperature_velocity = unit(TemperatureVelocity);
     v.m_sample_index = get_parameter<int>(SampleIndex, offset);
     v.m_sample_start = unit(SampleStart);
-    v.m_sample_end = unit(SampleEnd);
+    v.m_sample_window = std::clamp(finite(SampleWindow, 1.0f), -1.0f, 1.0f);
     v.m_sample_loop_point = unit(SampleLoopPoint);
     v.m_channel_mode =
         static_cast<ChannelMode>(std::clamp(get_parameter<int>(ChannelModeParam, offset),
@@ -292,8 +295,9 @@ void GrainProcessorImpl::render_engine(const AudioBlock& block, const VoiceParam
         grain.m_channel_mode = params.m_channel_mode;
         grain.m_spread = params.m_spread;
         grain.m_head = {.m_start = params.m_sample_start,
-                        .m_end = params.m_sample_end,
+                        .m_window = params.m_sample_window,
                         .m_loop_point = params.m_sample_loop_point,
+                        .m_min_frames = m_min_region_frames,
                         .m_loop = params.m_loop,
                         .m_position = params.m_position,
                         .m_spray = params.m_spray,
@@ -334,14 +338,14 @@ bool GrainProcessorImpl::render_player(const AudioBlock& block, const VoiceParam
         std::min(k_max_channel_support, std::max<size_t>(2, source_channels));
 
     if (params.m_slicer && view != nullptr) {
-        m_player.set_region(slicing::region_from_steps(params.m_slices,
-                                                       params.m_sample_start,
-                                                       params.m_sample_end,
-                                                       view->m_num_frames));
+        m_player.set_region(slicing::region_from_window(params.m_slices,
+                                                        params.m_sample_start,
+                                                        params.m_sample_window,
+                                                        view->m_num_frames));
     } else {
-        m_player.set_markers(params.m_sample_start,
-                             params.m_sample_end,
-                             params.m_sample_loop_point);
+        m_player.set_window(params.m_sample_start,
+                            params.m_sample_window,
+                            params.m_sample_loop_point);
     }
     m_player.set_speed(params.m_velocity);
     m_player.set_loop(params.m_loop);

@@ -29,8 +29,8 @@ struct VoiceParams {
     // Pitch-bank index, raw: consumers clamp against the bank count.
     int m_sample_index{0};
     float m_sample_start{0.0f};       // [0, 1] of the sample
-    float m_sample_end{1.0f};         // [0, 1]
-    float m_sample_loop_point{0.0f};  // [0, 1]
+    float m_sample_window{1.0f};      // [-1, 1]: length from Start, < 0 backwards
+    float m_sample_loop_point{0.0f};  // [0, 1] of the region, in playing direction
 
     ChannelMode m_channel_mode{ChannelMode::MonoToStereo};
     float m_spread{0.0f};  // [0, 1]

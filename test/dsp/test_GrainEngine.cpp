@@ -117,14 +117,14 @@ TEST(PositionSprayHead, SliceSprayZeroStartsOnSliceStart) {
 }
 
 TEST(PositionSprayHead, NegativeSprayReversesTheRegion) {
-    // Spray is signed: a negative Spray reverses (Position mode's End before
-    // Start). Start / End are dormant and play no part.
+    // Spray is signed: a negative Spray reverses (Position mode's backwards
+    // Window). Start / Window are dormant and play no part.
     PositionSprayHead const head;
     HeadInputs params;
     params.m_spray = 0.2f;
     EXPECT_FALSE(head.region(96000, params).m_reverse);
-    params.m_start = 0.75f;  // reversed markers: still forwards
-    params.m_end = 0.25f;
+    params.m_start = 0.75f;  // a backwards Window: still forwards
+    params.m_window = -0.5f;
     EXPECT_FALSE(head.region(96000, params).m_reverse);
     params.m_spray = -0.2f;
     LoopRegion const region = head.region(96000, params);
@@ -398,11 +398,11 @@ TEST(GrainEngine, ReverseRegionGrainsReadBackwards) {
 
     GrainParams params;
     params.m_channel_mode = ChannelMode::TrueStereo;
-    params.m_density = 0.0f;       // one grain per 24000 frames
-    params.m_size = 0.0f;          // 96-frame grains
-    params.m_window_shape = 0.0f;  // rectangle: output == source
-    params.m_head.m_start = 0.5f;  // 48000
-    params.m_head.m_end = 0.25f;   // 24000 -> reversed, entry at 47999
+    params.m_density = 0.0f;          // one grain per 24000 frames
+    params.m_size = 0.0f;             // 96-frame grains
+    params.m_window_shape = 0.0f;     // rectangle: output == source
+    params.m_head.m_start = 0.5f;     // 48000
+    params.m_head.m_window = -0.25f;  // 24000 frames backwards, entry at 47999
 
     Block block(2, k_block);
     block.clear();
@@ -499,7 +499,7 @@ TEST(GrainEngine, LoopOneShotStopsTriggeringAtEnd) {
     params.m_channel_mode = ChannelMode::TrueStereo;
     params.m_density = 1.0f;  // 480-frame interval
     params.m_size = 0.0f;
-    params.m_head.m_end = 0.1f;  // 9600 frames: 20 triggers, then done
+    params.m_head.m_window = 0.1f;  // 9600 frames: 20 triggers, then done
     params.m_head.m_loop = false;
 
     Block block(2, k_block);

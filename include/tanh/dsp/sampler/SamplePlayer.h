@@ -97,6 +97,19 @@ public:
         m_end = end;
         m_loop_marker = loop;
         m_use_region = false;
+        m_use_window = false;
+    }
+
+    /// Normalised Start, signed Window and relative Loop (see
+    /// LoopMarkers::resolve_window(): a region past the sample's end wraps
+    /// round), resolved per block with the minimum span and (if enabled)
+    /// snap. Replaces markers or a region set before.
+    void set_window(float start, float window, float loop) {
+        m_start = start;
+        m_end = window;
+        m_loop_marker = loop;
+        m_use_region = false;
+        m_use_window = true;
     }
 
     /// An exact region in frames (no minimum span, no snap, never in phase).
@@ -225,10 +238,11 @@ private:
 
     // Controls
     float m_start{0.0f};
-    float m_end{1.0f};
+    float m_end{1.0f};  ///< End (set_markers) or the signed Window (set_window)
     float m_loop_marker{0.0f};
     LoopRegion m_explicit_region{};
     bool m_use_region{false};
+    bool m_use_window{false};
     float m_speed{1.0f};
     bool m_loop{true};
     bool m_snap{false};
