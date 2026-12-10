@@ -49,6 +49,8 @@ target_sources(${PROJECT_NAME} PRIVATE
 	test_GainSmoother.cpp
 	test_DspHelpers.cpp
 	test_Compressor.cpp
+	test_EnvelopeFollower.cpp
+	test_MultibandDynamics.cpp
 	test_LookaheadLimiter.cpp
 	test_Crossfade.cpp
 	test_Oversampler.cpp

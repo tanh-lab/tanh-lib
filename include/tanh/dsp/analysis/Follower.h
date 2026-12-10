@@ -31,10 +31,12 @@
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/dsp/filter/Svf.h>
 #include <tanh/dsp/utils/DspMath.h>
+#include <tanh/dsp/utils/EnvelopeFollower.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 
 namespace thl::inline THL_ABI_NAMESPACE::dsp::analysis {
 
@@ -52,16 +54,10 @@ public:
 
         m_low_mid_filter.set_f_q<Approximation::Dirty>(low_mid, 0.5f);
         m_mid_high_filter.set_f_q<Approximation::Dirty>(mid_high, 0.5f);
-        m_attack[0] = low_mid;
-        m_decay[0] = sqrt(low_mid * low);
-
-        m_attack[1] = sqrt(low_mid * mid_high);
-        m_decay[1] = low_mid;
-
-        m_attack[2] = sqrt(mid_high * 0.5f);
-        m_decay[2] = sqrt(mid_high * low_mid);
-
-        m_detector.fill(0.0f);
+        m_detectors[0].set_coefficients(low_mid, sqrt(low_mid * low));
+        m_detectors[1].set_coefficients(sqrt(low_mid * mid_high), low_mid);
+        m_detectors[2].set_coefficients(sqrt(mid_high * 0.5f), sqrt(mid_high * low_mid));
+        for (EnvelopeFollower& detector : m_detectors) { detector.reset(); }
 
         m_centroid = 0.0f;
     }
@@ -77,13 +73,10 @@ public:
         float weighted = 0.0f;
         float total = 0.0f;
         float frequency = 0.0f;
-        for (int32_t i = 0; i < 3; ++i) {
-            thl::dsp::utils::slope<float>(m_detector[i],
-                                          std::fabs(bands[i]),
-                                          m_attack[i],
-                                          m_decay[i]);
-            weighted += m_detector[i] * frequency;
-            total += m_detector[i];
+        for (size_t i = 0; i < 3; ++i) {
+            const float detected = m_detectors[i].process(std::fabs(bands[i]));
+            weighted += detected * frequency;
+            total += detected;
             frequency += 0.5f;
         }
 
@@ -106,12 +99,7 @@ public:
             m_mid_high_filter.lp());
         bands[0] = m_low_mid_filter.lp();
 
-        for (int32_t i = 0; i < 3; ++i) {
-            thl::dsp::utils::slope<float>(m_detector[i],
-                                          std::fabs(bands[i]),
-                                          m_attack[i],
-                                          m_decay[i]);
-        }
+        for (size_t i = 0; i < 3; ++i) { (void)m_detectors[i].process(std::fabs(bands[i])); }
     }
 
     /// Detector level for one band (0 = low, 1 = mid, 2 = high), as updated
@@ -121,7 +109,7 @@ public:
     /// a consumer applies (e.g. frame-rate de-aliasing in a UI poll) is on
     /// top of that. Exposes the per-band split the summed envelope hides.
     [[nodiscard]] float band(size_t index) const {
-        return index < m_detector.size() ? m_detector[index] : 0.0f;
+        return index < m_detectors.size() ? m_detectors[index].envelope() : 0.0f;
     }
 
     Follower(const Follower&) = delete;
@@ -131,9 +119,7 @@ private:
     NaiveSvf m_low_mid_filter;
     NaiveSvf m_mid_high_filter;
 
-    std::array<float, 3> m_attack = {};
-    std::array<float, 3> m_decay = {};
-    std::array<float, 3> m_detector = {};
+    std::array<EnvelopeFollower, 3> m_detectors;  // per band, on |band|
 
     float m_centroid = 0.0f;
 };

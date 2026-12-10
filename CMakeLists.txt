@@ -335,6 +335,7 @@ if(TANH_BUILD_DSP)
 
         src/dsp/dynamics/Compressor.cpp
         src/dsp/dynamics/LookaheadLimiter.cpp
+        src/dsp/dynamics/MultibandDynamics.cpp
 
         src/dsp/probe/Probe.cpp
         src/dsp/probe/LevelProbe.cpp

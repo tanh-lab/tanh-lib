@@ -32,6 +32,13 @@ inline float crossfade(float a, float b, float fade) {
     return a + (b - a) * fade;
 }
 
+/// 0 at or below @p edge0, 1 at or above @p edge1, and 3t² - 2t³ in between (t the position from
+/// @p edge0 to @p edge1): a fade with no step in level or slope at either end. @p edge1 > @p edge0.
+inline float smoothstep(float edge0, float edge1, float x) {
+    const float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
 inline float soft_limit(float x) {
     return x * (27.0f + x * x) / (27.0f + 9.0f * x * x);
 }
@@ -99,7 +106,7 @@ struct IntegralFractional {
 };
 
 inline IntegralFractional split_integral_fractional(float x) {
-    auto i = static_cast<int32_t>(x);
+    const auto i = static_cast<int32_t>(x);
     return {.m_integral = i, .m_fractional = x - static_cast<float>(i)};
 }
 

@@ -1,5 +1,6 @@
 // The saturator and its oversampler allocate nothing once prepared: process(), the setters,
-// reset(), up() and down(). This file replaces the global operator new and operator delete to
+// reset(), up() and down(). Nor does the multiband dynamics processor: process(),
+// process_with_dry() and reset(). This file replaces the global operator new and operator delete to
 // count the calling thread's allocations, which is why it is an executable of its own
 // (test_dsp_allocation), as test_core_allocation is. Not built with ThreadSanitizer,
 // LeakSanitizer or MemorySanitizer, whose runtimes define these operators themselves (see
@@ -7,6 +8,7 @@
 
 #include <gtest/gtest.h>
 #include <tanh/core/BufferView.h>
+#include <tanh/dsp/dynamics/MultibandDynamics.h>
 #include <tanh/dsp/fx/Saturator.h>
 #include <tanh/dsp/utils/Oversampler.h>
 
@@ -16,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <new>
 #include <numbers>
 #include <span>
@@ -220,4 +223,54 @@ TEST(DspAllocation, OversamplerAllocatesNothingOncePrepared) {
         });
         EXPECT_EQ(count, 0u) << "filter " << static_cast<int>(filter);
     }
+}
+
+namespace {
+
+class AllocationMultibandDynamics : public thl::dsp::dynamics::MultibandDynamicsImpl {
+public:
+    float m_threshold_db = -40.0f;
+    float m_solo = 0.0f;
+
+protected:
+    float get_parameter_float(Parameter /*parameter*/, uint32_t /*modulation_offset*/) override {
+        return std::numeric_limits<float>::quiet_NaN();  // the defaults
+    }
+    float get_band_parameter_float(BandParameter parameter,
+                                   size_t band,
+                                   uint32_t /*modulation_offset*/) override {
+        if (parameter == BelowThreshold) { return m_threshold_db; }
+        if (parameter == Solo && band == 0) { return m_solo; }
+        return std::numeric_limits<float>::quiet_NaN();
+    }
+};
+
+}  // namespace
+
+TEST(DspAllocation, MultibandDynamicsAllocatesNothingOncePrepared) {
+    AllocationMultibandDynamics dynamics;
+    dynamics.prepare(48000.0, 512, 2);
+    std::vector<float> left = sine(4096, 440.0, 0.5);
+    std::vector<float> right = sine(4096, 3000.0, 0.05);
+    std::vector<float> dry_left(4096);
+    std::vector<float> dry_right(4096);
+    const uint64_t count = allocations_of([&] {
+        // Parameter changes (the attack and release poles, the solo ramps), both process paths
+        // and reset().
+        for (size_t start = 0; start + 512 <= left.size(); start += 512) {
+            dynamics.m_threshold_db = start >= 1024 ? -20.0f : -40.0f;
+            dynamics.m_solo = start >= 2048 ? 1.0f : 0.0f;
+            std::array<float*, 2> channels{left.data() + start, right.data() + start};
+            std::array<float*, 2> dry{dry_left.data() + start, dry_right.data() + start};
+            if ((start / 512) % 2 == 0) {
+                dynamics.process(BufferView(channels.data(), 2, 512));
+            } else {
+                dynamics.process_with_dry(BufferView(channels.data(), 2, 512),
+                                          0,
+                                          BufferView(dry.data(), 2, 512));
+            }
+        }
+        dynamics.reset();
+    });
+    EXPECT_EQ(count, 0u);
 }
