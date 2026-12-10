@@ -14,6 +14,11 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::sampler {
 
 namespace {
 
+bool same_region(const LoopRegion& a, const LoopRegion& b) {
+    return a.m_start == b.m_start && a.m_end == b.m_end && a.m_reverse == b.m_reverse &&
+           a.m_total == b.m_total && a.m_loop_point == b.m_loop_point;
+}
+
 // Linear interpolation at `position` (in [0, frames)) where the frame after
 // the last is the first: a wrapped region reads straight across the seam.
 float read_ring(const SampleView& view, size_t channel, double position) {
@@ -100,18 +105,31 @@ bool SamplePlayer::render(std::span<const SampleView> sources,
         reset();
         return false;
     }
+    if (m_started && !m_restart && !m_finished && blk.m_frames != m_total_frames) {
+        // A new sample of another length: the head's frames mean nothing
+        // in it, so restart rather than finish a pass past the new end. The
+        // old audio is gone, so a parked tail would read the new sample at a
+        // stale spot (a held DC value past its end): fade in from silence
+        // instead, as after a finished one-shot.
+        m_restart = true;
+        m_finished = true;
+    }
     // A loop fade in progress holds the region it opened with: End and Loop
     // moving under it would change the blend mid-fade. The new markers land
     // at the wrap (a retrigger closes the fade, so it takes them at once).
-    if (m_started && !m_restart && !m_finished && blk.m_frames != m_total_frames) {
-        // A new sample of another length: the held region's frames mean
-        // nothing in it, so restart under a crossfade rather than finish a
-        // pass past the new end.
-        m_restart = true;
-    }
+    const LoopRegion asked = blk.m_region;
+    bool const asked_joined = blk.m_joined;
     if (m_started && m_fade_open && !m_restart && m_loop) {
         blk.m_region = m_region;
         blk.m_joined = m_joined;
+        if (m_pending) {
+            // Keep the region waiting for the wrap current: markers that
+            // moved again (or back) during the fade land as last asked.
+            bool const back = same_region(asked, m_region);
+            m_pending = !back;
+            m_pending_region = asked;
+            m_pending_joined = asked_joined;
+        }
     } else if (m_started && !m_restart && !m_finished) {
         blk.m_region = steer_region(blk);
     }
@@ -234,9 +252,7 @@ LoopRegion SamplePlayer::steer_region(Block& blk) {
     // direction crossfades: the old head fades out the way it was going while
     // the live head turns round on the same frame.
     const LoopRegion& next = blk.m_region;
-    if (next.m_start == m_region.m_start && next.m_end == m_region.m_end &&
-        next.m_reverse == m_region.m_reverse && next.m_total == m_region.m_total &&
-        next.m_loop_point == m_region.m_loop_point) {
+    if (same_region(next, m_region)) {
         m_pending = false;
         return next;
     }
