@@ -19,9 +19,10 @@ namespace thl::inline THL_ABI_NAMESPACE::midi {
 /// receive thread on some platforms); packets of one pushing thread stay in order. One
 /// thread drains.
 ///
-/// When the queue is full the new packet is dropped and dropped() rises. A consumer that
-/// sees the count change has missed messages — possibly note-offs — and should release
-/// its sounding notes.
+/// When the queue is full the new packet is dropped and dropped() rises; notes_dropped()
+/// counts the dropped note ons and offs among them. A consumer that sees notes_dropped()
+/// change may have missed a note off and should release its sounding notes; other drops
+/// only miss a value.
 class InputQueue {
 public:
     /// `capacity` packets, rounded up to a power of two. Allocates; construct it off the
@@ -32,6 +33,9 @@ public:
     bool push(const TimedUmp& packet) noexcept TANH_NONBLOCKING_FUNCTION {
         if (m_queue.try_push(packet)) { return true; }
         m_dropped.fetch_add(1, std::memory_order_relaxed);
+        if (is_note_message(packet.m_ump)) {
+            m_notes_dropped.fetch_add(1, std::memory_order_relaxed);
+        }
         return false;
     }
 
@@ -67,6 +71,11 @@ public:
         return m_dropped.load(std::memory_order_relaxed);
     }
 
+    /// Of dropped(), the note ons and offs (wraps at 2^32): when it rises, release.
+    [[nodiscard]] std::uint32_t notes_dropped() const noexcept TANH_NONBLOCKING_FUNCTION {
+        return m_notes_dropped.load(std::memory_order_relaxed);
+    }
+
     [[nodiscard]] std::size_t capacity() const noexcept { return m_queue.capacity(); }
 
     /// Default capacity: several seconds of dense controller data at audio block rates.
@@ -75,6 +84,7 @@ public:
 private:
     core::DynamicLockFreeQueue<TimedUmp> m_queue;
     std::atomic<std::uint32_t> m_dropped{0};
+    std::atomic<std::uint32_t> m_notes_dropped{0};
 };
 
 }  // namespace thl::inline THL_ABI_NAMESPACE::midi

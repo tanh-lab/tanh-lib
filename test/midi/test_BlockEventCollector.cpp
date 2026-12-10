@@ -176,6 +176,7 @@ TEST(MidiBlockEventCollector, CountsWhatItCannotHold) {
     for (std::uint8_t n = 60; n < 70; ++n) { queue.push(note(n), in_block(50, 0), 0); }
     EXPECT_TRUE(collect(collector, queue, 1).empty());
     EXPECT_EQ(collector.dropped(), 6U);
+    EXPECT_EQ(collector.notes_lost(), 6U);
 }
 
 TEST(MidiBlockEventCollector, ResetDropsWhatIsWaiting) {
@@ -187,6 +188,14 @@ TEST(MidiBlockEventCollector, ResetDropsWhatIsWaiting) {
     (void)collect(collector, queue, 1);  // now held
 
     collector.reset();
+    // The note it dropped is lost: its note off may be the one that never comes.
+    EXPECT_EQ(collector.notes_lost(), 1U);
+    // prepare() drops what is waiting the same way.
+    queue.push(note(61), in_block(3, 0), 0);
+    (void)collect(collector, queue, 0);
+    (void)collect(collector, queue, 1);
+    collector.prepare(k_sample_rate, k_block);
+    EXPECT_EQ(collector.notes_lost(), 2U);
     for (int block = 0; block < 6; ++block) {
         EXPECT_TRUE(collect(collector, queue, block).empty());
     }
@@ -235,6 +244,9 @@ TEST(MidiBlockEventCollector, DiscardsWhatWasSentBeforeTheStream) {
     ASSERT_EQ(events.size(), 1U);
     EXPECT_EQ(events[0].m_midi, note(60));
     EXPECT_EQ(events[0].m_sample_offset, 0U);
+    // The two discarded notes are lost notes (a note off sent while stopped hangs).
+    EXPECT_EQ(collector.notes_lost(), 2U);
+    EXPECT_EQ(collector.dropped(), 0U);
 
     events = collect(collector, queue, 1);
     ASSERT_EQ(events.size(), 1U);

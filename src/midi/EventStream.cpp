@@ -28,6 +28,7 @@ void EventStream::prepare(const EventStreamConfig& config) {
     m_decoder.reset();
     m_voices.set_voice_count(config.m_voice_count);
     m_dropped.store(0, std::memory_order_relaxed);
+    m_notes_dropped.store(0, std::memory_order_relaxed);
     m_release_all.store(false, std::memory_order_relaxed);
 }
 
@@ -50,6 +51,8 @@ void EventStream::process(std::span<const BlockEvent> block,
     m_size = out.size();
     if (out.dropped() != 0) {
         m_dropped.fetch_add(static_cast<std::uint32_t>(out.dropped()), std::memory_order_relaxed);
+        m_notes_dropped.fetch_add(static_cast<std::uint32_t>(out.notes_dropped()),
+                                  std::memory_order_relaxed);
     }
 }
 

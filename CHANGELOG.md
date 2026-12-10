@@ -145,6 +145,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   timer, without changing the system-wide timer resolution. It needs nothing but Core's clock,
   so it is Core's (Apache-2.0, like the rest of Core) rather than Peripherals'. Tests:
   `ControlLoop.*`. Docs: `components.rst` (Core, "The control loop").
+- Lost-note counters (Midi): `is_note_message(ump)` tells a note on or off (MIDI 1.0 or
+  2.0) from other packets; `InputQueue::notes_dropped()`, `EventStream::notes_dropped()`
+  (and `EventWriter::notes_dropped()`) count the note ons and offs among their drops, and
+  `BlockEventCollector::notes_lost()` counts those it drops, those `prepare()` or `reset()`
+  discard while waiting and those the first block of a stream discards as sent before it.
+  A consumer releases its notes when one of these rises; a lost controller or bend only
+  misses a value. Tests: `MidiInputQueue.*`, `MidiBlockEventCollector.*`, `MidiEventStream.*`.
+
 - `thl::History` (Core): a linear undo / redo history. A step is a name and an ordered list
   of entries (`History::Entry`, already applied when pushed; or `push(name, undo, redo)` with
   two functions); undo runs a step in reverse, redo forward, a new step drops the redo side.
