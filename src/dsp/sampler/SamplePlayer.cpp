@@ -70,6 +70,8 @@ void SamplePlayer::reset() {
     m_fade_remaining = 0;
     m_fade_open = false;
     m_pending = false;
+    m_joined = false;
+    m_pending_joined = false;
     m_replan = false;
     for (auto& o : m_outgoing) { o.m_remaining = 0; }
 }
@@ -101,8 +103,15 @@ bool SamplePlayer::render(std::span<const SampleView> sources,
     // A loop fade in progress holds the region it opened with: End and Loop
     // moving under it would change the blend mid-fade. The new markers land
     // at the wrap (a retrigger closes the fade, so it takes them at once).
+    if (m_started && !m_restart && !m_finished && blk.m_frames != m_total_frames) {
+        // A new sample of another length: the held region's frames mean
+        // nothing in it, so restart under a crossfade rather than finish a
+        // pass past the new end.
+        m_restart = true;
+    }
     if (m_started && m_fade_open && !m_restart && m_loop) {
         blk.m_region = m_region;
+        blk.m_joined = m_joined;
     } else if (m_started && !m_restart && !m_finished) {
         blk.m_region = steer_region(blk);
     }
@@ -130,6 +139,7 @@ bool SamplePlayer::render(std::span<const SampleView> sources,
     m_total_frames = blk.m_frames;
     m_block_speed = blk.m_speed;
     m_region = blk.m_region;
+    m_joined = blk.m_joined;
     return true;
 }
 
@@ -215,7 +225,7 @@ void SamplePlayer::begin_or_switch(const Block& blk) {
     }
 }
 
-LoopRegion SamplePlayer::steer_region(const Block& blk) {
+LoopRegion SamplePlayer::steer_region(Block& blk) {
     // How a region change reaches a head that is already playing (the
     // "hybrid"): a change that keeps the head inside the region applies at
     // once; one that would leave the head behind the new exit lets the pass
@@ -230,21 +240,30 @@ LoopRegion SamplePlayer::steer_region(const Block& blk) {
         m_pending = false;
         return next;
     }
-    if (next.m_reverse != m_region.m_reverse) {
-        start_crossfade(m_source, true, m_region);
-        m_pending = false;
-        return next;
-    }
     double const v = next.to_virtual(m_region.physical(m_play_head));
     bool const inside =
         v >= static_cast<double>(next.m_start) && v < static_cast<double>(next.m_end);
+    if (next.m_reverse != m_region.m_reverse) {
+        start_crossfade(m_source, true, m_region);
+        m_pending = false;
+        if (!inside) {
+            // Turned round outside the new region: enter it at its start
+            // (the crossfade covers the jump). Setting m_region makes the
+            // rebase a no-op.
+            m_region = next;
+            m_play_head = static_cast<double>(next.m_start);
+        }
+        return next;
+    }
     if (inside || !m_loop) {
         // One-shot: the head simply ends early (advance_head parks it).
         m_pending = false;
         return next;
     }
     m_pending_region = next;
+    m_pending_joined = blk.m_joined;
     m_pending = true;
+    blk.m_joined = m_joined;  // the held pass keeps its own join
     return m_region;
 }
 
@@ -425,9 +444,15 @@ void SamplePlayer::advance_head(Block& blk, const LoopPlan& plan) {
         // The rest of this block plays the new region (render() re-plans).
         start_crossfade(blk.m_source, true, blk.m_region);
         m_fade_open = false;
-        blk.m_region = m_pending_region;
-        m_region = m_pending_region;
-        m_play_head = static_cast<double>(m_pending_region.m_loop_point);
+        const LoopRegion& next = m_pending_region;
+        double const overshoot = m_play_head - region_end;
+        blk.m_region = next;
+        blk.m_joined = m_pending_joined;
+        m_region = next;
+        // Enter at the loop point inside the region, carrying the overshoot
+        // (a Loop on End would otherwise read one frame past it).
+        auto const last = static_cast<double>(next.m_end) - 1.0;
+        m_play_head = std::min(static_cast<double>(next.m_loop_point) + overshoot, last);
         m_pending = false;
         m_replan = true;
         return;
