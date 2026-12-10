@@ -24,6 +24,8 @@ public:
     void set_target_value(float target_value);
     void set_current_and_target_value(float target_value);
     float get_smoothed_value(std::size_t num_samples = 1);
+    /// The value it glides to (set_target_value()), without advancing.
+    float get_target_value() const { return m_target_value; }
 
     bool is_smoothing() const { return m_samples_remaining > 0; }
 

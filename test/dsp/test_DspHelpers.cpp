@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <tanh/dsp/utils/Decibels.h>
+#include <tanh/dsp/utils/DspMath.h>
 #include <tanh/dsp/utils/ParameterValue.h>
 #include <tanh/dsp/utils/TimeConstant.h>
 
@@ -64,4 +65,16 @@ TEST(ParameterValue, ToEnumRoundsAndClamps) {
     EXPECT_EQ(to_enum(9.0f, Choice::C, Choice::A), Choice::C);
     EXPECT_EQ(to_enum(-2.0f, Choice::C, Choice::B), Choice::A);
     EXPECT_EQ(to_enum(k_nan, Choice::C, Choice::B), Choice::B);
+}
+
+TEST(DspMath, SmoothstepFadesWithoutAStep) {
+    using thl::dsp::utils::smoothstep;
+    EXPECT_FLOAT_EQ(smoothstep(-72.0f, -60.0f, -90.0f), 0.0f);
+    EXPECT_FLOAT_EQ(smoothstep(-72.0f, -60.0f, -72.0f), 0.0f);
+    EXPECT_FLOAT_EQ(smoothstep(-72.0f, -60.0f, -66.0f), 0.5f);
+    EXPECT_FLOAT_EQ(smoothstep(-72.0f, -60.0f, -60.0f), 1.0f);
+    EXPECT_FLOAT_EQ(smoothstep(-72.0f, -60.0f, 0.0f), 1.0f);
+    // flat at both ends: a small step there moves it by far less than linearly
+    EXPECT_LT(smoothstep(0.0f, 1.0f, 0.01f), 0.001f);
+    EXPECT_GT(smoothstep(0.0f, 1.0f, 0.99f), 0.999f);
 }

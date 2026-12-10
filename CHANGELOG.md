@@ -9,6 +9,50 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Added
 
+- `thl::dsp::dynamics::MultibandDynamicsImpl`: three-band upward and downward compression, quiet
+  parts of every band raised and loud parts lowered at once. A `BandSplitter` (fourth-order
+  Linkwitz-Riley, crossovers `CrossoverLow` and `CrossoverHigh`, defaults 120 Hz and 2.5 kHz)
+  feeds one detector per band: the channels' squares (`LevelDetector`), their mean
+  (`link_powers()`, `StereoLink::Average`) and a `utils::EnvelopeFollower` with the band's attack and
+  release, read by two `GainComputer` curves, Below (upward
+  compression under its threshold at 1:ratio, capped at `UpwardRange`) and Above (downward
+  compression over its threshold at ratio:1, up to limiting, capped at `DownwardRange`), with
+  one shared knee. A band's gain is amount · (fade · below + above + makeup) + band gain:
+  - Auto makeup (default on) is minus the curves' gain at `ReferenceLevel` (-18 dBFS), so a
+    band at that level keeps it whatever the thresholds and ratios.
+  - Below the `NoiseFloor` (-72 dBFS) a band gets no upward gain, faded in over 12 dB
+    (smoothstep): silence and noise are not pulled up, and a hit after a silence overshoots
+    less.
+  - `Amount` scales the dynamic gain (0: only the band gains), `Time` every attack and release.
+  - Per band: thresholds, ratios, attack, release, gain, bypass of Below or Above (with its
+    makeup), solo (the other bands ramp to silence).
+
+  Amount, makeup, band gains, input and output gain glide over 20 ms. A change of a threshold,
+  ratio, knee, range or bypass starts from the gain the band had and fades the difference to the
+  new curves out over 20 ms, so changes are continuous even during a fade; the detected gain is
+  not smoothed further. Each band has its own default attack and
+  release (`k_band_default_times_ms`: 15/150 ms low, 3/60 ms mid, 1/30 ms high), so the low band
+  does not follow single cycles. `Lookahead` (0 to 10 ms, default 0) delays the bands' audio
+  against their detectors, so a hit after a quiet passage overshoots less; it is
+  `latency_samples()`, and a change of it crossfades the delay over 20 ms. A non-finite input sample is read as silence. `process_with_dry()` writes the bands' sum before any gain. Meters:
+  `band_level_db()` and `band_gain_db()`, for a display of each band's level against its
+  thresholds. Parameters through `get_parameter_float()` and `get_band_parameter_float()`, read
+  at every block position, defaults and ranges in `k_parameter_ranges` and
+  `k_band_parameter_ranges` (a NaN reads as the default). Like any strong upward compressor it
+  can peak above its input when a loud sound follows a quiet one; follow it with a limiter where
+  peaks matter. Tests: `MultibandDynamics.*`,
+  `DspAllocation.MultibandDynamicsAllocatesNothingOncePrepared`.
+- `thl::dsp::utils::EnvelopeFollower` (header-only): an envelope with an attack and a release on
+  any detected level (an amplitude or a power), a one-pole whose coefficient is the attack's
+  while the input lies above it and the release's otherwise (`utils::slope()`). Times in ms
+  (`set_times()`, one-pole time constants) or per-sample coefficients (`set_coefficients()`);
+  flushed to 0 below 1e-30, a non-finite input reads as 0. It smooths the level, not the gain
+  (`GainSmoother`), for a detector that feeds several curves. `MultibandDynamicsImpl` and
+  `analysis::Follower` use it. Tests: `EnvelopeFollower.*`.
+- `thl::dsp::utils::SmoothedValue::get_target_value()`: the value it glides to, without
+  advancing.
+- `thl::dsp::utils::smoothstep(edge0, edge1, x)` (`DspMath.h`): 0 to 1 between the edges as
+  3t² - 2t³, a fade with no step in level or slope. Test: `DspMath.SmoothstepFadesWithoutAStep`.
 - `thl::dsp::sampler::VarispeedHead`: a band-limited play head whose speed is any real number,
   through zero and backwards, for a hand-cranked phonograph. It reads several mono sources
   (each circular at its own length) at one position with a windowed sinc whose cutoff drops
@@ -631,6 +675,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- `thl::dsp::analysis::Follower` (the Rings FM voice's envelope and centroid follower) runs its
+  three band detectors on `utils::EnvelopeFollower` instead of its own `slope()` loop, with the
+  same coefficients; a detector now flushes to 0 below 1e-30. `band()` is unchanged.
 - Licence: more components are Apache-2.0 (SPDX header in every file). Parameters as a whole;
   in DSP the transport (`TransportInfo` and the clocks), `probe/Probe` and
   `utils/{DelayProcessor, Mixer, SmoothedValue, DynamicDelayLine, DspMath}`; in MIDI the
