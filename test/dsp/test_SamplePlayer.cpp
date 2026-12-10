@@ -777,3 +777,22 @@ TEST(SamplePlayer, DirectionFlipOutsideTheNewRegionEntersItAtItsStart) {
         EXPECT_NEAR(player.normalized_position(), (4999.0f - 64.0f * (b + 1)) / 10000.0f, 1e-4f);
     }
 }
+
+TEST(SamplePlayer, WindowRestoredDuringTheLoopFadeCancelsThePendingRegion) {
+    // Start 0.1, Window 0.48: [1000, 5800). The Window shrinks behind the
+    // head (the pass is held, [1000, 3000) waits), then comes back while the
+    // old pass's loop fade before End is open. The wait is called off: the
+    // wrap stays in the old region instead of entering one no longer asked
+    // for.
+    PlayerRig rig({make_ramp(1, 10000)});
+    rig.m_window_mode = true;
+    rig.m_params.m_sample_start = 0.1f;
+    rig.m_params.m_sample_window = 0.48f;
+    rig.m_params.m_sample_loop_point = 0.0f;
+    rig.render(3008);
+    rig.m_params.m_sample_window = 0.2f;
+    rig.render(1408);  // head at 5416: inside the loop fade before 5800
+    rig.m_params.m_sample_window = 0.48f;
+    rig.render(384);  // the wrap (5800) falls in the last block
+    EXPECT_EQ(rig.m_player.region().m_end, 5800u);
+}
