@@ -46,6 +46,11 @@ TEST(MidiInputQueue, FullQueueDropsTheNewPacketAndCounts) {
     EXPECT_FALSE(queue.push(make_midi1_channel_voice(0, 0x90, 4, 100), 4));
     EXPECT_FALSE(queue.push(make_midi1_channel_voice(0, 0x90, 5, 100), 5));
     EXPECT_EQ(queue.dropped(), 2U);
+    EXPECT_EQ(queue.notes_dropped(), 2U);
+    // A lost controller is a drop, not a lost note.
+    EXPECT_FALSE(queue.push(make_midi1_channel_voice(0, 0xB0, 1, 64), 6));
+    EXPECT_EQ(queue.dropped(), 3U);
+    EXPECT_EQ(queue.notes_dropped(), 2U);
 
     std::vector<std::uint8_t> notes;
     queue.drain([&](const TimedUmp& packet) { notes.push_back(packet.m_ump.data1()); });
@@ -53,7 +58,7 @@ TEST(MidiInputQueue, FullQueueDropsTheNewPacketAndCounts) {
 
     // Room again once drained; the count stays.
     EXPECT_TRUE(queue.push(make_midi1_channel_voice(0, 0x90, 6, 100), 6));
-    EXPECT_EQ(queue.dropped(), 2U);
+    EXPECT_EQ(queue.dropped(), 3U);
 }
 
 // Each platform input may have its own receive thread: several producers, one consumer,

@@ -133,6 +133,18 @@ TEST(MidiEventStream, CountsEventsThatDoNotFit) {
     EXPECT_EQ(stream.dropped(), 0U);
 }
 
+// Lost controllers are drops, but no note can hang for them: notes_dropped() stays.
+TEST(MidiEventStream, LostControllersAreNotLostNotes) {
+    EventStream stream;
+    stream.prepare({.m_max_events = 2, .m_voice_count = 4});
+    const std::vector<BlockEvent> block = {at(0, make_midi1_channel_voice(0, 0xB0, 1, 10)),
+                                           at(1, make_midi1_channel_voice(0, 0xB0, 1, 20)),
+                                           at(2, make_midi1_channel_voice(0, 0xB0, 1, 30))};
+    stream.process(block, k_block);
+    EXPECT_EQ(stream.dropped(), 1U);
+    EXPECT_EQ(stream.notes_dropped(), 0U);
+}
+
 // The panic button: every sounding note ends at the start of the next block, once.
 TEST(MidiEventStream, ReleaseAllEndsNotesAtTheNextBlock) {
     EventStream stream;
@@ -183,6 +195,7 @@ TEST(MidiEventStream, ReleaseAllEndsANoteWhoseNoteOffWasDropped) {
                                           at(2, note_off(0, 60))};
     stream.process(full, k_block);
     EXPECT_EQ(stream.dropped(), 1U);
+    EXPECT_EQ(stream.notes_dropped(), 1U);  // the note off: a note may hang
     EXPECT_EQ(count(stream, EventType::NoteOff), 0U);
     EXPECT_FALSE(stream.voices().voice(0).m_active);
 

@@ -16,6 +16,8 @@ BlockEventCollector::BlockEventCollector(const BlockEventCollectorConfig& config
     : m_config(config) {}
 
 void BlockEventCollector::prepare(double sample_rate, std::uint32_t max_block_frames) {
+    // A stream prepared again drops what was waiting: count its notes as lost.
+    count_notes_lost(0, m_held_count);
     m_clock.prepare(sample_rate, max_block_frames, m_config.m_latency_ns);
     m_held.assign(m_config.m_max_held, TimedUmp{});
     m_events.assign(m_config.m_max_events_per_block, BlockEvent{});
@@ -24,8 +26,18 @@ void BlockEventCollector::prepare(double sample_rate, std::uint32_t max_block_fr
     m_first_block = true;
 }
 
+void BlockEventCollector::count_notes_lost(std::size_t from, std::size_t to) noexcept {
+    std::uint32_t notes = 0;
+    for (std::size_t i = from; i < to; ++i) {
+        if (is_note_message(m_held[i].m_ump)) { ++notes; }
+    }
+    if (notes != 0) { m_notes_lost.fetch_add(notes, std::memory_order_relaxed); }
+}
+
 void BlockEventCollector::reset() noexcept {
     m_clock.reset();
+    // What was waiting is dropped: a note off among it would leave its note sounding.
+    count_notes_lost(0, m_held_count);
     m_held_count = 0;
     m_event_count = 0;
     m_first_block = true;
@@ -44,6 +56,9 @@ std::span<const BlockEvent> BlockEventCollector::collect(InputQueue& queue,
             m_held[m_held_count++] = packet;
         } else {
             m_dropped.fetch_add(1, std::memory_order_relaxed);
+            if (is_note_message(packet.m_ump)) {
+                m_notes_lost.fetch_add(1, std::memory_order_relaxed);
+            }
         }
     }
 
@@ -51,10 +66,16 @@ std::span<const BlockEvent> BlockEventCollector::collect(InputQueue& queue,
     if (m_first_block) {
         m_first_block = false;
         std::size_t current = 0;
+        std::uint32_t notes = 0;
         for (std::size_t i = 0; i < m_held_count; ++i) {
-            if (m_held[i].m_time_ns >= block.m_start_ns) { m_held[current++] = m_held[i]; }
+            if (m_held[i].m_time_ns >= block.m_start_ns) {
+                m_held[current++] = m_held[i];
+            } else if (is_note_message(m_held[i].m_ump)) {
+                ++notes;  // a note off sent while the stream was stopped is lost too
+            }
         }
         m_held_count = current;
+        if (notes != 0) { m_notes_lost.fetch_add(notes, std::memory_order_relaxed); }
     }
 
     // Packets that fall into this block become events; the rest stay, in order.

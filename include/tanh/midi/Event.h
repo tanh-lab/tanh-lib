@@ -84,6 +84,9 @@ public:
     bool push(const Event& event) noexcept {
         if (m_size == m_storage.size()) {
             ++m_dropped;
+            if (event.m_type == EventType::NoteOn || event.m_type == EventType::NoteOff) {
+                ++m_notes_dropped;
+            }
             return false;
         }
         m_storage[m_size++] = event;
@@ -96,11 +99,14 @@ public:
     [[nodiscard]] std::size_t size() const noexcept { return m_size; }
     /// Events that did not fit.
     [[nodiscard]] std::size_t dropped() const noexcept { return m_dropped; }
+    /// Of those, note ons and offs.
+    [[nodiscard]] std::size_t notes_dropped() const noexcept { return m_notes_dropped; }
 
 private:
     std::span<Event> m_storage;
     std::size_t m_size = 0;
     std::size_t m_dropped = 0;
+    std::size_t m_notes_dropped = 0;
 };
 
 }  // namespace thl::inline THL_ABI_NAMESPACE::midi

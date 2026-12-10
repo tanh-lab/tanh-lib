@@ -102,6 +102,19 @@ struct Ump {
     friend constexpr bool operator==(const Ump&, const Ump&) noexcept = default;
 };
 
+/// A note on or note off (MIDI 1.0 or 2.0 channel voice). Losing one may leave a note
+/// sounding; losing any other message only misses a value. The counters of lost notes
+/// (InputQueue::notes_dropped(), BlockEventCollector::notes_lost(),
+/// EventStream::notes_dropped()) count these.
+[[nodiscard]] constexpr bool is_note_message(const Ump& ump) noexcept {
+    const MessageType type = ump.message_type();
+    if (type != MessageType::Midi1ChannelVoice && type != MessageType::Midi2ChannelVoice) {
+        return false;
+    }
+    const ChannelVoiceOpcode opcode = ump.opcode();
+    return opcode == ChannelVoiceOpcode::NoteOn || opcode == ChannelVoiceOpcode::NoteOff;
+}
+
 /// A packet with the time it arrived and the input it came from: the element of
 /// InputQueue.
 struct TimedUmp {

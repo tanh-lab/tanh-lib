@@ -83,6 +83,14 @@ public:
         return m_dropped.load(std::memory_order_relaxed);
     }
 
+    /// Note ons and offs that never became events, since construction (wraps at 2^32):
+    /// those dropped() counts, those prepare() or reset() dropped while waiting, and those
+    /// the first block of a stream discarded as sent before it. A note off among them may leave a
+    /// note sounding, so a consumer that sees this rise should release its notes.
+    [[nodiscard]] std::uint32_t notes_lost() const noexcept TANH_NONBLOCKING_FUNCTION {
+        return m_notes_lost.load(std::memory_order_relaxed);
+    }
+
     /// How late an event is rendered against its arrival, in nanoseconds. Exact placement:
     /// the largest block plus the configured latency, for every event. Immediate: 0, the
     /// least it can be — an event then waits for the next block, up to one block.
@@ -99,6 +107,9 @@ private:
     std::size_t m_event_count = 0;
     bool m_first_block = true;  // the next collect() starts a stream
     std::atomic<std::uint32_t> m_dropped{0};
+    std::atomic<std::uint32_t> m_notes_lost{0};
+    /// Counts the note ons and offs of the waiting packets [from, to) as lost.
+    void count_notes_lost(std::size_t from, std::size_t to) noexcept;
 };
 
 }  // namespace thl::inline THL_ABI_NAMESPACE::midi

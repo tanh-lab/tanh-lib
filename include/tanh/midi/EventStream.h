@@ -66,9 +66,13 @@ public:
     [[nodiscard]] std::uint32_t dropped() const noexcept {
         return m_dropped.load(std::memory_order_relaxed);
     }
+    /// Of dropped(), the note ons and offs: when it rises a note may hang (release_all()).
+    [[nodiscard]] std::uint32_t notes_dropped() const noexcept {
+        return m_notes_dropped.load(std::memory_order_relaxed);
+    }
 
     /// Ends every sounding note at the start of the next block: a panic button, and the
-    /// answer to lost input (InputQueue::dropped() rose).
+    /// answer to lost notes (InputQueue::notes_dropped() or notes_dropped() rose).
     void release_all() noexcept { m_release_all.store(true, std::memory_order_release); }
 
     /// The voices: MPE zones, bend ranges, and what each voice plays.
@@ -82,6 +86,7 @@ private:
     std::size_t m_size = 0;
     std::size_t m_num_samples = 0;
     std::atomic<std::uint32_t> m_dropped{0};
+    std::atomic<std::uint32_t> m_notes_dropped{0};
     std::atomic<bool> m_release_all{false};
 };
 
