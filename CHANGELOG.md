@@ -9,6 +9,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Added
 
+- `ModulationRouting::m_replace_range_normalized`: a Replace range in the target's normalized
+  units. The source sweeps it as the parameter's own control does, along the target's curve,
+  where a plain range is a straight line between two plain values (on a skewed range the two
+  differ everywhere but at the ends). `update_routing_replace_range()` and
+  `update_routing_replace_range_normalized()` take normalized values for such a routing, and
+  `to_json()` / `from_json()` keep it (`"replace_range_normalized"`, written only when set).
+  Tests: `ModulationMatrix.ReplaceRangeNormalized_*`.
 - `thl::dsp::dynamics::MultibandDynamicsImpl`: three-band upward and downward compression, quiet
   parts of every band raised and loud parts lowered at once. A `BandSplitter` (fourth-order
   Linkwitz-Riley, crossovers `CrossoverLow` and `CrossoverHigh`, defaults 120 Hz and 2.5 kHz)

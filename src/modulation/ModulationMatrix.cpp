@@ -884,6 +884,10 @@ bool ModulationMatrix::update_routing_replace_range_normalized(std::string_view 
     // A routing's target was resolved when it was added: its cached definition is the range.
     const auto target = m_targets.find(target_id);
     if (target == m_targets.end()) { return false; }
+    // A normalized range takes them as they are.
+    if (routing->m_replace_range_normalized) {
+        return update_routing_replace_range_with_lock(*routing, norm_min, norm_max);
+    }
     const Range& range = target->second.m_def.m_range;
     return update_routing_replace_range_with_lock(*routing,
                                                   range.from_normalized(norm_min),
@@ -1253,6 +1257,8 @@ void ModulationMatrix::rebuild_schedule_with_lock() {
         r.m_replace_range_min.store(routing.m_replace_range_min, std::memory_order_relaxed);
         r.m_replace_range_max.store(routing.m_replace_range_max, std::memory_order_relaxed);
         r.m_has_replace_range.store(routing.m_has_replace_range, std::memory_order_relaxed);
+        r.m_replace_range_normalized.store(routing.m_replace_range_normalized,
+                                           std::memory_order_relaxed);
 
         // Size per-voice held state for polyphonic Replace routings. Plain
         // Replace also gets m_held_voice_values sized so the apply helpers
@@ -1676,8 +1682,14 @@ inline float compute_replace_value(const ResolvedRouting& routing,
         const float rmin = routing.m_replace_range_min.load(std::memory_order_relaxed);
         const float rmax = routing.m_replace_range_max.load(std::memory_order_relaxed);
         const float depth_abs = std::abs(raw_depth);
-        if (raw_depth >= 0.0f) { return rmin + src_sample * depth_abs * (rmax - rmin); }
-        return rmax - src_sample * depth_abs * (rmax - rmin);
+        const float value = raw_depth >= 0.0f ? rmin + src_sample * depth_abs * (rmax - rmin)
+                                              : rmax - src_sample * depth_abs * (rmax - rmin);
+        // A normalized range goes through the target's curve to plain units.
+        if (routing.m_replace_range_normalized.load(std::memory_order_relaxed) &&
+            routing.m_target != nullptr && routing.m_target->m_range != nullptr) {
+            return routing.m_target->m_range->from_normalized(value);
+        }
+        return value;
     }
     return src_sample * routing.m_depth_abs_precomputed.load(std::memory_order_relaxed);
 }
@@ -2543,6 +2555,7 @@ nlohmann::json  // NOLINT(misc-include-cleaner)
         if (r.m_has_replace_range) {
             obj["replace_range_min"] = r.m_replace_range_min;
             obj["replace_range_max"] = r.m_replace_range_max;
+            if (r.m_replace_range_normalized) { obj["replace_range_normalized"] = true; }
         }
         if (r.m_skip_during_gesture) { obj["skip_during_gesture"] = true; }
         if (r.m_share_with_host) { obj["share_with_host"] = true; }
@@ -2602,6 +2615,7 @@ void ModulationMatrix::from_json(const nlohmann::json& json) {
             r.m_replace_range_min = obj.value("replace_range_min", 0.0f);
             r.m_replace_range_max = obj.value("replace_range_max", 1.0f);
             r.m_has_replace_range = true;
+            r.m_replace_range_normalized = obj.value("replace_range_normalized", false);
         }
         return r;
     };

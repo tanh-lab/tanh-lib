@@ -102,6 +102,8 @@ struct ResolvedRouting {
     mutable std::atomic<float> m_replace_range_min{0.0f};
     mutable std::atomic<float> m_replace_range_max{1.0f};
     mutable std::atomic<bool> m_has_replace_range{false};
+    // The range is normalized (ModulationRouting::m_replace_range_normalized).
+    mutable std::atomic<bool> m_replace_range_normalized{false};
 
     // Persistent counter for per-routing decimation override.
     // Counts down; when it reaches 0 a change point is forced.
@@ -194,6 +196,8 @@ struct ResolvedRouting {
         , m_replace_range_min(other.m_replace_range_min.load(std::memory_order_relaxed))
         , m_replace_range_max(other.m_replace_range_max.load(std::memory_order_relaxed))
         , m_has_replace_range(other.m_has_replace_range.load(std::memory_order_relaxed))
+        , m_replace_range_normalized(
+              other.m_replace_range_normalized.load(std::memory_order_relaxed))
         , m_samples_until_update(other.m_samples_until_update)
         , m_held_value(other.m_held_value)
         , m_held_mono_active(other.m_held_mono_active)
@@ -248,6 +252,9 @@ struct ResolvedRouting {
                                       std::memory_order_relaxed);
             m_has_replace_range.store(other.m_has_replace_range.load(std::memory_order_relaxed),
                                       std::memory_order_relaxed);
+            m_replace_range_normalized.store(
+                other.m_replace_range_normalized.load(std::memory_order_relaxed),
+                std::memory_order_relaxed);
             m_samples_until_update = other.m_samples_until_update;
             m_held_value = other.m_held_value;
             m_held_mono_active = other.m_held_mono_active;
