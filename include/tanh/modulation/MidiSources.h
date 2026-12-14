@@ -112,8 +112,9 @@ public:
     /// Ends a pickup that is still waiting: the controller's next move takes over.
     void disarm_pickup() noexcept;
     /// True while an armed pickup has not been reached, for a "move the knob" hint.
+    /// Read it before value(): a pickup seen done then comes with its block's value.
     [[nodiscard]] bool waiting_for_pickup() const noexcept {
-        return m_waiting.load(std::memory_order_relaxed);
+        return m_waiting.load(std::memory_order_acquire);
     }
 
     /// The output at the end of the last block, for a meter.

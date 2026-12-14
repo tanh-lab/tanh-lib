@@ -1684,10 +1684,11 @@ inline float compute_replace_value(const ResolvedRouting& routing,
         const float depth_abs = std::abs(raw_depth);
         const float value = raw_depth >= 0.0f ? rmin + src_sample * depth_abs * (rmax - rmin)
                                               : rmax - src_sample * depth_abs * (rmax - rmin);
-        // A normalized range goes through the target's curve to plain units.
+        // A normalized range goes through the target's curve to plain units
+        // (clamped: a bipolar source or a depth above 1 must not reach pow() below 0).
         if (routing.m_replace_range_normalized.load(std::memory_order_relaxed) &&
             routing.m_target != nullptr && routing.m_target->m_range != nullptr) {
-            return routing.m_target->m_range->from_normalized(value);
+            return routing.m_target->m_range->from_normalized(std::clamp(value, 0.0f, 1.0f));
         }
         return value;
     }

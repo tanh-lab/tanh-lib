@@ -173,7 +173,9 @@ void MidiControllerSource::pre_process_block() {
 
     m_last_output = m_current;
     m_value.store(m_current, std::memory_order_relaxed);
-    m_waiting.store(m_pickup != Pickup::None, std::memory_order_relaxed);
+    // Release: a reader that sees the pickup done (waiting_for_pickup() false)
+    // sees this block's value() too, not one from before the pickup.
+    m_waiting.store(m_pickup != Pickup::None, std::memory_order_release);
 }
 
 void MidiControllerSource::render(std::uint32_t from, std::uint32_t to) {

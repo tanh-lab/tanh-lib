@@ -451,6 +451,15 @@ TEST(ModulationMatrix, ReplaceRangeNormalized_FollowsTheTargetsCurve) {
     src.m_value = 1.0f;
     matrix.process(k_block_size);
     EXPECT_NEAR(handle.load(0), range.from_normalized(0.5f), 1e-3f);
+
+    // Outside 0..1 (a bipolar source) it stays on the range, never NaN.
+    src.m_value = -1.0f;
+    matrix.process(k_block_size);
+    EXPECT_FLOAT_EQ(handle.load(0), 0.0f);
+    EXPECT_TRUE(matrix.update_routing_depth("src", "size", 3.0f));
+    src.m_value = 1.0f;
+    matrix.process(k_block_size);
+    EXPECT_FLOAT_EQ(handle.load(0), 1000.0f);
 }
 
 TEST(ModulationMatrix, ReplaceRangeNormalized_SurvivesJson) {

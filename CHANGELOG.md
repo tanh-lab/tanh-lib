@@ -15,7 +15,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   differ everywhere but at the ends). `update_routing_replace_range()` and
   `update_routing_replace_range_normalized()` take normalized values for such a routing, and
   `to_json()` / `from_json()` keep it (`"replace_range_normalized"`, written only when set).
-  Tests: `ModulationMatrix.ReplaceRangeNormalized_*`.
+  The normalized value is clamped to 0..1 before the curve. Tests:
+  `ModulationMatrix.ReplaceRangeNormalized_*`.
 - `thl::dsp::dynamics::MultibandDynamicsImpl`: three-band upward and downward compression, quiet
   parts of every band raised and loud parts lowered at once. A `BandSplitter` (fourth-order
   Linkwitz-Riley, crossovers `CrossoverLow` and `CrossoverHigh`, defaults 120 Hz and 2.5 kHz)
@@ -872,6 +873,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Fixed
 
+- `MidiControllerSource::waiting_for_pickup()` reads with acquire and the audio thread stores with
+  release, so a reader that sees a pickup done also sees `value()` from that block, never the
+  value from before the pickup.
 - `UdpReceiver::send()` and `UdpSender::send()` waited for room in a full send buffer only
   once. With several threads sending on one socket, another thread could take the room the
   wait had just reported, and the send failed although `k_send_timeout_ms` had not passed
