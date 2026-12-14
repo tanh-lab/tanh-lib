@@ -758,3 +758,35 @@ TEST(MidiControllerSource, BindSetsControllerAndPickupTogether) {
     run_block(midi, source, {at(0, cc(3, 21, 120))});
     EXPECT_EQ(source.get_output_active_at(0), 0);
 }
+
+// A source at rest renders nothing, yet its whole block reads its value: after a move in a
+// short block (whose tail the move did not reach), and after a pickup re-arms it.
+TEST(MidiControllerSource, RestingOutputHoldsTheValueOverTheWholeBlock) {
+    constexpr size_t k_short = 16;
+    Midi midi;
+    MidiControllerSource source(midi.m_stream, controller_address(1));
+    source.prepare(k_sr, k_bs, 1);
+
+    midi.block({at(4, cc(0, 1, 127))}, k_short);
+    source.pre_process_block();
+    EXPECT_FLOAT_EQ(source.get_output_at(k_short - 1), 1.0f);
+
+    for (int block = 0; block < 3; ++block) {
+        midi.block();
+        source.clear_per_block();
+        source.pre_process_block();
+        EXPECT_FLOAT_EQ(source.get_output_at(0), 1.0f);
+        EXPECT_FLOAT_EQ(source.get_output_at(k_bs - 1), 1.0f);
+        EXPECT_EQ(source.get_output_active()[k_bs - 1], 1);
+        EXPECT_TRUE(source.get_change_points().empty());
+    }
+
+    // A pickup: inactive (and 0) at once over the whole block, though nothing moved.
+    source.arm_pickup(0.5f);
+    midi.block();
+    source.pre_process_block();
+    midi.block();
+    source.pre_process_block();
+    EXPECT_FLOAT_EQ(source.get_output_at(k_bs - 1), 0.0f);
+    EXPECT_EQ(source.get_output_active()[k_bs - 1], 0);
+}

@@ -97,7 +97,9 @@ public:
     [[nodiscard]] VoiceView voice(std::size_t index) const noexcept;
 
     /// The controller that moved last. Mode messages (CC 120 to 127) and RPNs do not count:
-    /// nobody maps those.
+    /// nobody maps those. The LSB of a 14-bit controller (CC n + 32 right after CC n on the
+    /// same channel) counts as its MSB's move: learning it binds the control, not its fine
+    /// half.
     [[nodiscard]] LastController last_controller() const noexcept;
 
     /// Events seen since construction.
@@ -159,6 +161,10 @@ private:
     // serial << 32 | type << 24 | channel << 16 | index
     std::atomic<std::uint64_t> m_last{0};
     std::atomic<float> m_last_value{0.0f};
+    /// The controller event before (channel << 8 | number), for 14-bit pairs. Audio thread.
+    static constexpr std::uint32_t k_no_controller = 0xFFFFFFFFU;
+    static constexpr std::uint32_t k_first_lsb = 32;
+    std::uint32_t m_previous_controller = k_no_controller;
 
     std::atomic<std::uint64_t> m_event_count{0};
     std::atomic<std::uint32_t> m_log_dropped{0};

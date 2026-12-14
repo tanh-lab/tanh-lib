@@ -148,6 +148,9 @@ private:
     float m_step = 0.0f;             // per sample while gliding
     std::uint32_t m_glide_left = 0;  // samples until the glide reaches m_target
     std::uint32_t m_since_mark = 0;  // samples since the glide's last change point
+    // The whole output buffer holds m_current and the active flag: a block in which
+    // nothing moves leaves it as it is.
+    bool m_steady = false;
     bool m_active = false;
     Pickup m_pickup = Pickup::None;
     float m_pickup_position = 0.0f;

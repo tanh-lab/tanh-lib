@@ -873,6 +873,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Fixed
 
+- `Monitor::last_controller()` reported the LSB of a 14-bit controller (CC n + 32, sent right
+  after CC n), so MIDI learn bound the control's fine half. An LSB right after its MSB on the
+  same channel now counts as the MSB's move. Test: `MidiMonitor.TheLsbOfAFourteenBitControllerCountsAsItsMsb`.
+- `MidiControllerSource` rendered its whole block every block, moved or not. A source at rest
+  now leaves its buffer as it is, so many sources waiting for a binding cost next to nothing.
+  Test: `MidiControllerSource.RestingOutputHoldsTheValueOverTheWholeBlock`.
 - `MidiControllerSource::waiting_for_pickup()` reads with acquire and the audio thread stores with
   release, so a reader that sees a pickup done also sees `value()` from that block, never the
   value from before the pickup.
