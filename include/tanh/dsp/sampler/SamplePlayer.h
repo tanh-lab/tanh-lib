@@ -44,8 +44,12 @@ struct PlayerSettings {
  * (see LoopFadePlan): over the last stretch before End the head blends into
  * the audio before Loop, or, without room there, fades out a copy running
  * past End after the wrap. Equal-power, or equal-gain when the join is in
- * phase (snapped). While a loop fade runs the region is held; marker moves
- * land at the wrap. With loop off the head plays Start -> End once and then
+ * phase (snapped). A region change that keeps the head inside the new
+ * region applies at once; one that would leave the head behind its exit lets
+ * the pass finish and is entered at the wrap; a change of direction
+ * crossfades. While a loop fade runs the region is held; a change asked for
+ * meanwhile applies when the fade closes (or at the wrap, if one was already
+ * waiting). With loop off the head plays Start -> End once and then
  * reports finished().
  *
  * @par Sources
@@ -55,10 +59,10 @@ struct PlayerSettings {
  * that becomes empty reads as silence.
  *
  * @par Discontinuities
- * A source switch, a retrigger, End moved behind the head or a one-shot
- * reaching End park a copy of the head in a small pool of outgoing heads
- * that fade out while the live head fades back in. A second discontinuity
- * inside a fade parks the head again with its current gain.
+ * A source switch, a retrigger, a change of direction, a held pass
+ * entering its waiting region or a one-shot reaching End park a copy of the head in a small pool of
+ * outgoing heads that fade out while the live head fades back in. A second discontinuity inside a
+ * fade parks the head again with its current gain.
  *
  * @par Real-Time Safety
  * prepare() allocates. Everything else is real-time safe and allocation

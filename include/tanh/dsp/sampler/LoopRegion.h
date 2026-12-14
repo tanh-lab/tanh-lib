@@ -160,8 +160,10 @@ struct LoopRegion {
     /// One normalised marker to its frame, as from_normalized() reads it.
     static size_t to_frame(float normalized, size_t total_frames) {
         if (!std::isfinite(normalized)) { return 0; }
-        return static_cast<size_t>(std::clamp(normalized, 0.0f, 1.0f) *
-                                   static_cast<float>(total_frames));
+        // float(total) rounds up above 2^24 frames: never past the end.
+        return std::min(static_cast<size_t>(std::clamp(normalized, 0.0f, 1.0f) *
+                                            static_cast<float>(total_frames)),
+                        total_frames);
     }
 
     /// Start / End / Loop already in (physical) frames.

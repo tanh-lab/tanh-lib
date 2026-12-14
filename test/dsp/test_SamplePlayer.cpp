@@ -691,10 +691,11 @@ TEST(SamplePlayer, WindowShrunkBehindTheHeadFinishesThePassFirst) {
 }
 
 TEST(SamplePlayer, DirectionFlipCrossfadesInsteadOfKinking) {
-    // A Window crossing 0 turns the head round on the frame it is on. The old
-    // direction fades out over the new one, so a sine never steps more than
-    // it does in steady play (an unfaded turn is a corner; a jump would be a
-    // step).
+    // A Window crossing 0 turns the head round on the frame it is on. The
+    // flip from +0.8 to -0.8 at Start 0.5 keeps the head inside the new
+    // (wrapped) region, so it turns where it is. The old direction fades out
+    // over the new one, so a sine never bends more than it does in steady
+    // play (an unfaded turn is a corner).
     thl::core::BufferF sine(1, 10000, k_sample_rate);
     for (size_t i = 0; i < 10000; ++i) {
         sine.get_write_pointer(0)[i] =
@@ -703,9 +704,9 @@ TEST(SamplePlayer, DirectionFlipCrossfadesInsteadOfKinking) {
     PlayerRig rig({std::move(sine)});
     rig.m_window_mode = true;
     rig.m_params.m_sample_start = 0.5f;
-    rig.m_params.m_sample_window = 0.3f;
+    rig.m_params.m_sample_window = 0.8f;
     rig.render(1024);
-    rig.m_params.m_sample_window = -0.3f;
+    rig.m_params.m_sample_window = -0.8f;
     rig.render(1024);
     // The second difference: a hard turn is a corner — the slope flips sign
     // in one frame — which steady play never does.
@@ -726,7 +727,7 @@ TEST(SamplePlayer, DirectionFlipCrossfadesInsteadOfKinking) {
 TEST(SamplePlayer, ShorterSampleRestartsInsteadOfPlayingPastItsEnd) {
     // 5000 frames into a 10000-frame loop, the sample becomes 1000 frames.
     // The head must not finish the old pass past the new end (held at the
-    // last frame): it restarts in the new region under a crossfade.
+    // last frame): it restarts in the new region, fading in from silence.
     auto const longer = make_ramp(1, 10000);
     auto const shorter = make_ramp(1, 1000);
     auto const long_view = thl::dsp::sampler::SampleView::of(longer);
@@ -740,15 +741,15 @@ TEST(SamplePlayer, ShorterSampleRestartsInsteadOfPlayingPastItsEnd) {
     for (size_t done = 0; done < 5000; done += k_block) {
         ASSERT_TRUE(player.render({&long_view, 1}, 0, block.out(), 1, k_block));
     }
-    for (int b = 0; b < 4; ++b) {
+    // Past the 480-frame fade-in: 9 blocks, head at 576 of the new ramp.
+    for (int b = 0; b < 9; ++b) {
         ASSERT_TRUE(player.render({&short_view, 1}, 0, block.out(), 1, k_block));
     }
-    EXPECT_LT(player.normalized_position(), 1.0f);
     EXPECT_EQ(player.region().m_end, 1000u);
-    // Well past the crossfade, the output follows the short ramp.
-    for (size_t i = 1; i < k_block; ++i) {
-        ASSERT_LT(block.m_data[0][i], 1000.0f) << "i=" << i;
-        ASSERT_NE(block.m_data[0][i], block.m_data[0][i - 1]) << "stuck at i=" << i;
+    // The output is the short ramp itself: rising one per frame from 512,
+    // never a held value.
+    for (size_t i = 0; i < k_block; ++i) {
+        ASSERT_NEAR(block.m_data[0][i], static_cast<float>(512 + i), 1e-3f) << "i=" << i;
     }
 }
 

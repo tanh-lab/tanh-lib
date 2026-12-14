@@ -105,14 +105,20 @@ bool SamplePlayer::render(std::span<const SampleView> sources,
         reset();
         return false;
     }
-    if (m_started && !m_restart && !m_finished && blk.m_frames != m_total_frames) {
-        // A new sample of another length: the head's frames mean nothing
-        // in it, so restart rather than finish a pass past the new end. The
-        // old audio is gone, so a parked tail would read the new sample at a
-        // stale spot (a held DC value past its end): fade in from silence
-        // instead, as after a finished one-shot.
-        m_restart = true;
-        m_finished = true;
+    if (m_started && blk.m_frames != m_total_frames) {
+        // A new sample of another length: the heads' frames mean nothing in
+        // it. A playing (or retriggered) head restarts rather than finish a
+        // pass past the new end; the old audio is gone, so nothing is parked
+        // (a tail would read the new sample at a stale spot, a held DC value
+        // past its end): it fades in from silence, as after a finished
+        // one-shot, and tails already fading are dropped for the same
+        // reason. The source index is taken as is (no switch crossfade).
+        for (auto& o : m_outgoing) { o.m_remaining = 0; }
+        if (!m_finished || m_restart) {
+            m_restart = true;
+            m_finished = true;
+        }
+        m_source = blk.m_source;
     }
     // A loop fade in progress holds the region it opened with: End and Loop
     // moving under it would change the blend mid-fade. The new markers land
