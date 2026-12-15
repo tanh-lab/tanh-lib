@@ -31,14 +31,18 @@
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/core/BufferView.h>
 #include <tanh/core/Exports.h>
-#include <tanh/dsp/filter/DCBlocker.h>
-#include <tanh/dsp/filter/Svf.h>
 #include <tanh/dsp/rings-resonator/RingsDsp.h>
+#include <tanh/dsp/rings-resonator/RingsDspFunctions.h>
 #include <tanh/dsp/utils/Allpass.h>
 #include <tanh/dsp/utils/DelayLine.h>
+#include <tanh/dsp/utils/DspMath.h>
+#include <tanh/dsp/utils/Float4.h>
+#include <tanh/dsp/utils/Random.h>
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstddef>
 
 namespace thl::inline THL_ABI_NAMESPACE::dsp::resonator {
 
@@ -55,45 +59,43 @@ const size_t k_delay_line_size = 4096;
 // At full brightness the filter is a pure gain (all-pass shape); as
 // brightness decreases the high-frequency content is increasingly attenuated,
 // producing a warmer, darker decay.
-class RingsDampingFilter {
+//
+// T is float (one filter) or utils::Float4 (four side by side, the same
+// arithmetic per lane).
+template <typename T>
+class BasicRingsDampingFilter {
 public:
-    RingsDampingFilter() = default;
-    ~RingsDampingFilter() = default;
-
     void prepare() {
-        m_x = 0.0f;
-        m_x_prev = 0.0f;
-        m_brightness = 0.0f;
-        m_brightness_increment = 0.0f;
-        m_damping = 0.0f;
-        m_damping_increment = 0.0f;
+        m_x = T(0.0f);
+        m_x_prev = T(0.0f);
+        m_brightness = T(0.0f);
+        m_brightness_increment = T(0.0f);
+        m_damping = T(0.0f);
+        m_damping_increment = T(0.0f);
     }
 
     void reset() {
-        m_x = 0.0f;
-        m_x_prev = 0.0f;
+        m_x = T(0.0f);
+        m_x_prev = T(0.0f);
     }
 
-    RingsDampingFilter(const RingsDampingFilter&) = delete;
-    RingsDampingFilter& operator=(const RingsDampingFilter&) = delete;
-
-    inline void configure(float damping, float brightness, size_t size) {
+    void configure(T damping, T brightness, size_t size) {
         if (!size) {
             m_damping = damping;
             m_brightness = brightness;
-            m_damping_increment = 0.0f;
-            m_brightness_increment = 0.0f;
+            m_damping_increment = T(0.0f);
+            m_brightness_increment = T(0.0f);
         } else {
-            const float step = 1.0f / static_cast<float>(size);
+            const T step = T(1.0f / static_cast<float>(size));
             m_damping_increment = (damping - m_damping) * step;
             m_brightness_increment = (brightness - m_brightness) * step;
         }
     }
 
-    inline float process(float x) {
-        const float h0 = (1.0f + m_brightness) * 0.5f;
-        const float h1 = (1.0f - m_brightness) * 0.25f;
-        const float y = m_damping * (h0 * m_x + h1 * (x + m_x_prev));
+    T process(T x) {
+        const T h0 = (T(1.0f) + m_brightness) * T(0.5f);
+        const T h1 = (T(1.0f) - m_brightness) * T(0.25f);
+        const T y = m_damping * (h0 * m_x + h1 * (x + m_x_prev));
         m_x_prev = m_x;
         m_x = x;
         m_brightness += m_brightness_increment;
@@ -101,14 +103,26 @@ public:
         return y;
     }
 
+    /// After process(): the lanes where `run` doesn't hold go back to `before`.
+    template <typename Mask>
+    void keep(Mask run, const BasicRingsDampingFilter& before) {
+        using thl::dsp::utils::select;
+        m_x = select(run, m_x, before.m_x);
+        m_x_prev = select(run, m_x_prev, before.m_x_prev);
+        m_brightness = select(run, m_brightness, before.m_brightness);
+        m_damping = select(run, m_damping, before.m_damping);
+    }
+
 private:
-    float m_x = 0.0f;
-    float m_x_prev = 0.0f;
-    float m_brightness = 0.0f;
-    float m_brightness_increment = 0.0f;
-    float m_damping = 0.0f;
-    float m_damping_increment = 0.0f;
+    T m_x = T(0.0f);
+    T m_x_prev = T(0.0f);
+    T m_brightness = T(0.0f);
+    T m_brightness_increment = T(0.0f);
+    T m_damping = T(0.0f);
+    T m_damping_increment = T(0.0f);
 };
+
+using RingsDampingFilter = BasicRingsDampingFilter<float>;
 
 using StringDelayLine = thl::dsp::utils::DelayLine<float, k_delay_line_size>;
 using StiffnessAllpass = thl::dsp::utils::Allpass<float, k_delay_line_size / 2>;
@@ -149,87 +163,155 @@ using StiffnessAllpass = thl::dsp::utils::Allpass<float, k_delay_line_size / 2>;
 //   Hermite interpolation
 //     Fractional-sample delay reads use four-point Hermite interpolation for
 //     clean pitch accuracy across the full frequency range.
-class TANH_API RingsString {
+//
+// T is float (one string) or utils::Float4 (four strings side by side, each
+// lane computing what one float string would). Settings and the delay lines
+// are per lane; everything else runs on T.
+template <typename T>
+class BasicRingsString {
 public:
-    RingsString() = default;
-    ~RingsString() = default;
+    static constexpr size_t k_lanes = thl::dsp::utils::k_lanes<T>;
+    // The longest block process() takes in one go with T = Float4 (it draws
+    // the block's dispersion noise up front). Rings renders 24 samples.
+    static constexpr size_t k_max_block = 64;
+
+    BasicRingsString() = default;
+    ~BasicRingsString() = default;
+    BasicRingsString(const BasicRingsString&) = delete;
+    BasicRingsString& operator=(const BasicRingsString&) = delete;
 
     // Initialise the string model.  `enable_dispersion` gates the allpass
     // stiffness path (and curved-bridge nonlinearity), when false, the
     // compiler eliminates that code entirely.
     void prepare(bool enable_dispersion, float sample_rate = k_default_sample_rate);
 
-    // Process a block of `size` samples.  Excitation is read from `in`;
-    // the primary string output is accumulated into `out` and a comb-
-    // filtered pickup signal (position-dependent tap) into `aux`.
+    // Settings per lane (one float string: lane 0), for the next block.
+    void set_frequency(float frequency, size_t lane = 0) { m_frequency[lane] = frequency; }
+    void set_frequency_glide(float frequency, float coefficient, size_t lane = 0) {
+        m_frequency[lane] += coefficient * (frequency - m_frequency[lane]);
+    }
+    void set_dispersion(float dispersion, size_t lane = 0) { m_dispersion[lane] = dispersion; }
+    void set_brightness(float brightness, size_t lane = 0) { m_brightness[lane] = brightness; }
+    void set_damping(float damping, size_t lane = 0) { m_damping[lane] = damping; }
+    void set_position(float position, size_t lane = 0) { m_position[lane] = position; }
+
+    // A block: the excitation `in`; what the string gives is added to `out`,
+    // the comb-filtered pickup (a position-dependent tap) to `aux`.
+    void process(const T* in, T* out, T* aux, size_t size);
+
+    // The float string's process() on buffer views (its original interface).
     void process(const thl::core::ConstBufferView& in,
                  const thl::core::BufferView& out,
-                 const thl::core::BufferView& aux);
-
-    inline void set_frequency(float frequency) { m_frequency = frequency; }
-
-    inline void set_frequency(float frequency, float coefficient) {
-        m_frequency += coefficient * (frequency - m_frequency);
+                 const thl::core::BufferView& aux)
+        requires(k_lanes == 1)
+    {
+        thl::core::BufferView out_view = out;  // NOLINT(misc-const-correctness)
+        thl::core::BufferView aux_view = aux;  // NOLINT(misc-const-correctness)
+        process(in.get_read_pointer(0),
+                out_view.get_write_pointer(0),
+                aux_view.get_write_pointer(0),
+                in.get_num_samples());
     }
 
-    inline void set_dispersion(float dispersion) { m_dispersion = dispersion; }
-
-    inline void set_brightness(float brightness) { m_brightness = brightness; }
-
-    inline void set_damping(float damping) { m_damping = damping; }
-
-    inline void set_position(float position) { m_position = position; }
-
-    inline StringDelayLine* mutable_string() { return &m_string; }
-
-    RingsString(const RingsString&) = delete;
-    RingsString& operator=(const RingsString&) = delete;
-
 private:
-    // Compute per-block filter coefficients from the current parameter
-    // snapshot.  `delay` is the fractional delay in samples, `src_ratio`
-    // is the SRC ratio (1.0 at native rate, <1.0 at half rate), and `size`
-    // is the block length for parameter interpolation.
-    void prepare_coefficients(float delay, float src_ratio, size_t size);
+    using Mask = decltype(T(0.0f) > T(0.0f));
 
-    // Core per-block loop.  The template parameter gates the dispersion
-    // path so the compiler can eliminate allpass / curved-bridge logic
-    // when it is not needed.
+    // A ramp as ParameterInterpolator steps it (the same arithmetic).
+    struct Ramp {
+        T m_current = T(0.0f);
+        T m_increment = T(0.0f);
+        void start(T from, T to, size_t size) {
+            m_current = from;
+            m_increment = size == 0 ? T(0.0f) : (to - from) / T(static_cast<float>(size));
+        }
+        T next() { return m_current += m_increment; }
+    };
+
+    // A TPT state-variable low-pass, as thl::dsp::filter::Svf.
+    struct LowPass {
+        T m_g = T(0.0f);
+        T m_r = T(0.0f);
+        T m_h = T(0.0f);
+        T m_state_1 = T(0.0f);
+        T m_state_2 = T(0.0f);
+        T process(T in) {
+            const T hp = (in - m_r * m_state_1 - m_g * m_state_1 - m_state_2) * m_h;
+            const T bp = m_g * hp + m_state_1;
+            m_state_1 = m_g * hp + bp;
+            const T lp = m_g * bp + m_state_2;
+            m_state_2 = m_g * bp + lp;
+            return lp;
+        }
+    };
+
+    // The block's ramps, coefficients and dispersion noise, per lane where
+    // the computation is scalar (prepare_coefficients()).
+    void begin_block(size_t size);
     template <bool enable_dispersion>
-    void process_internal(const thl::core::ConstBufferView& in,
-                          thl::core::BufferView out,
-                          thl::core::BufferView aux);
+    void process_internal(const T* in, T* out, T* aux, size_t size);
+
+    // One lane's per-block coefficients (RT60 damping, brightness, the IIR's
+    // cutoff): writes the FIR targets and the IIR coefficients of that lane.
+    void prepare_coefficients(size_t lane,
+                              float delay,
+                              float src_ratio,
+                              std::array<float, k_lanes>& fir_damping,
+                              std::array<float, k_lanes>& fir_brightness,
+                              std::array<float, k_lanes>& iir_g,
+                              std::array<float, k_lanes>& iir_r,
+                              std::array<float, k_lanes>& iir_h);
 
     float m_sample_rate = k_default_sample_rate;
-    float m_frequency = 0.0f;
-    float m_dispersion = 0.0f;
-    float m_brightness = 0.0f;
-    float m_damping = 0.0f;
-    float m_position = 0.0f;
+    std::array<float, k_lanes> m_frequency{};
+    std::array<float, k_lanes> m_dispersion{};
+    std::array<float, k_lanes> m_brightness{};
+    std::array<float, k_lanes> m_damping{};
+    std::array<float, k_lanes> m_position{};
 
-    float m_delay = 0.0f;
-    float m_clamped_position = 0.0f;
-    float m_previous_dispersion = 0.0f;
-    float m_previous_damping_compensation = 0.0f;
+    T m_delay = T(0.0f);
+    T m_clamped_position = T(0.0f);
+    T m_previous_dispersion = T(0.0f);
+    T m_previous_damping_compensation = T(0.0f);
 
     bool m_enable_dispersion = false;
-    bool m_enable_iir_damping = false;
-    float m_dispersion_noise = 0.0f;
+    T m_dispersion_noise = T(0.0f);
 
-    float m_src_phase = 0.0f;
-    std::array<float, 2> m_out_sample = {};
-    std::array<float, 2> m_aux_sample = {};
+    T m_src_phase = T(0.0f);
+    std::array<T, 2> m_out_sample = {};
+    std::array<T, 2> m_aux_sample = {};
 
-    float m_curved_bridge = 0.0f;
-    float m_noise_filter = 0.0f;
-    float m_damping_compensation_target = 0.0f;
+    T m_curved_bridge = T(0.0f);
+    T m_noise_filter = T(0.0f);
+    T m_damping_compensation_target = T(0.0f);
 
-    StringDelayLine m_string;
-    StiffnessAllpass m_stretch;
+    std::array<StringDelayLine, k_lanes> m_string;
+    std::array<StiffnessAllpass, k_lanes> m_stretch;
 
-    RingsDampingFilter m_fir_damping_filter;
-    thl::dsp::filter::Svf m_iir_damping_filter;
-    thl::dsp::filter::DCBlocker m_dc_blocker;
+    BasicRingsDampingFilter<T> m_fir_damping_filter;
+    LowPass m_iir_damping_filter;
+    // DC blocker (as thl::dsp::filter::DCBlocker), in the dispersion path.
+    T m_dc_pole = T(0.0f);
+    T m_dc_x = T(0.0f);
+    T m_dc_y = T(0.0f);
+
+    // The block in progress.
+    Ramp m_delay_ramp;
+    Ramp m_position_ramp;
+    Ramp m_dispersion_ramp;
+    Ramp m_damping_compensation_ramp;
+    T m_block_src_ratio = T(1.0f);
+    // The block's dispersion noise per lane, drawn in begin_block() in the
+    // order the loop uses it (lane after lane); longer blocks of one float
+    // string draw it live.
+    std::array<std::array<float, k_max_block>, k_lanes> m_block_noise{};
+    std::array<size_t, k_lanes> m_block_noise_index{};
+    bool m_block_noise_live = false;
 };
+
+using RingsString = BasicRingsString<float>;
+using RingsString4 = BasicRingsString<thl::dsp::utils::Float4>;
+
+extern template class BasicRingsString<float>;
+extern template class BasicRingsString<thl::dsp::utils::Float4>;
 
 }  // namespace thl::inline THL_ABI_NAMESPACE::dsp::resonator

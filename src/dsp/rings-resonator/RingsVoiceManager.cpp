@@ -446,7 +446,7 @@ void RingsVoiceManager::render_string_voice(
         }
 
         s.set_dispersion(dispersion);
-        s.set_frequency(frequencies[string], glide);
+        s.set_frequency_glide(frequencies[string], glide);
         s.set_brightness(brightness);
         s.set_position(position);
         s.set_damping(damping + string_index * (0.95f - damping));
