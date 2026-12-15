@@ -61,6 +61,11 @@ struct VoiceBuffers {
     std::vector<uint32_t> m_replace_priority_storage;
     std::vector<uint64_t> m_replace_freshness_storage;
 
+    // Written since the last clear_per_block() (audio thread; the matrix sets
+    // it wherever it writes). Buffers nothing wrote are still all zero, so
+    // the next clear and the change-point scan skip them.
+    bool m_dirty = true;
+
     VoiceBuffers() = default;
 
     VoiceBuffers(uint32_t num_voices,
@@ -148,6 +153,8 @@ struct VoiceBuffers {
     }
 
     void clear_per_block() {
+        if (!m_dirty) { return; }
+        m_dirty = false;
         if (m_has_additive) { std::ranges::fill(m_additive_storage, 0.0f); }
         if (m_has_additive || m_has_replace) {
             std::ranges::fill(m_change_point_flags_storage, uint8_t{0});
@@ -164,7 +171,8 @@ struct VoiceBuffers {
     }
 
     void build_change_points() {
-        if (!m_has_additive && !m_has_replace) { return; }
+        // Not written since the clear: no flag is set and the lists are empty.
+        if (!m_dirty || (!m_has_additive && !m_has_replace)) { return; }
         for (uint32_t v = 0; v < m_num_voices; ++v) {
             auto& cp = m_change_points[v];
             cp.clear();
@@ -218,6 +226,9 @@ struct MonoBuffers {
     std::vector<uint8_t> m_change_point_flags;
     std::vector<uint32_t> m_change_points;
 
+    // As VoiceBuffers::m_dirty.
+    bool m_dirty = true;
+
     MonoBuffers() = default;
 
     MonoBuffers(size_t block_size,
@@ -248,6 +259,8 @@ struct MonoBuffers {
     }
 
     void clear_per_block() {
+        if (!m_dirty) { return; }
+        m_dirty = false;
         if (m_has_additive) { std::ranges::fill(m_additive_buffer, 0.0f); }
         if (m_has_additive || m_has_replace) {
             std::ranges::fill(m_change_point_flags, uint8_t{0});
@@ -265,7 +278,7 @@ struct MonoBuffers {
     }
 
     void build_change_points() {
-        if (!m_has_additive && !m_has_replace) { return; }
+        if (!m_dirty || (!m_has_additive && !m_has_replace)) { return; }
         m_change_points.clear();
         for (size_t i = 0; i < m_block_size; ++i) {
             if (m_change_point_flags[i]) { m_change_points.push_back(static_cast<uint32_t>(i)); }
