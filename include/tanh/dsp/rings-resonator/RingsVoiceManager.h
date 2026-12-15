@@ -133,6 +133,8 @@ private:
     void render_strings_of_voice(int32_t voice, int32_t num_strings, size_t size);
     void collect_string_voice(int32_t voice, int32_t num_strings, size_t size);
 
+    // The modal voice's settings and resonator, on its m_voice_input.
+    // (render_modal_voice() below.)
     // An FM voice's settings for the block (process_voices() runs them).
     void prepare_fm_voice(int32_t voice,
                           const thl::dsp::resonator::RingsPerformanceState& performance_state,
@@ -210,8 +212,32 @@ private:
     std::array<thl::dsp::utils::CosineOscillator, k_num_strings> m_lfo;
     std::array<RingsFmVoice, k_max_polyphony> m_fm_voice;
 
-    std::array<thl::dsp::filter::Svf, k_max_polyphony> m_excitation_filter;
-    std::array<thl::dsp::filter::DCBlocker, k_max_polyphony> m_dc_blocker;
+    // The voices' excitation: a TPT low-pass (as thl::dsp::filter::Svf) and,
+    // for the strings, a DC blocker (as thl::dsp::filter::DCBlocker), per
+    // voice, run in one sample loop so the voices' short feedback chains
+    // overlap (plain floats: the same arithmetic as each filter on its own).
+    struct Excitation {
+        std::array<float, k_max_polyphony> m_g{};
+        std::array<float, k_max_polyphony> m_r{};
+        std::array<float, k_max_polyphony> m_h{};
+        std::array<float, k_max_polyphony> m_state_1{};
+        std::array<float, k_max_polyphony> m_state_2{};
+        std::array<float, k_max_polyphony> m_dc_pole{};
+        std::array<float, k_max_polyphony> m_dc_x{};
+        std::array<float, k_max_polyphony> m_dc_y{};
+    };
+    Excitation m_excitation;
+    // Svf::set_f_q<Dirty>(cutoff, q) for `voice`'s lane.
+    void set_excitation(int32_t voice, float cutoff, float q);
+    // Every voice's excitation into m_voice_input: the active voice gets
+    // `in` times `gain` (plus `pulse` at the first sample), the others
+    // silence; through the low-pass and, when `dc`, the DC blocker. Voices
+    // above the polyphony keep their state.
+    void excite_voices(const float* in, float gain, float pulse, bool dc, size_t size);
+    // One voice's excitation alone (the internal exciter's path): its
+    // m_resonator_input through the low-pass, plus m_noise_burst_buffer, then
+    // the DC blocker, into its m_voice_input.
+    void excite_voice(int32_t voice, size_t size);
     std::array<thl::dsp::synth::Plucker, k_max_polyphony> m_plucker;
 
     std::array<float, k_max_polyphony> m_note;
