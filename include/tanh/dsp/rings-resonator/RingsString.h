@@ -195,9 +195,16 @@ public:
     void set_damping(float damping, size_t lane = 0) { m_damping[lane] = damping; }
     void set_position(float position, size_t lane = 0) { m_position[lane] = position; }
 
+    using Mask = decltype(T(0.0f) > T(0.0f));
+
     // A block: the excitation `in`; what the string gives is added to `out`,
-    // the comb-filtered pickup (a position-dependent tap) to `aux`.
-    void process(const T* in, T* out, T* aux, size_t size);
+    // the comb-filtered pickup (a position-dependent tap) to `aux`. Only the
+    // lanes in `active` run (the others keep their state; what is added in
+    // their lanes is meaningless).
+    void process(const T* in, T* out, T* aux, size_t size, Mask active);
+    void process(const T* in, T* out, T* aux, size_t size) {
+        process(in, out, aux, size, T(0.0f) <= T(0.0f));
+    }
 
     // The float string's process() on buffer views (its original interface).
     void process(const thl::core::ConstBufferView& in,
@@ -214,8 +221,6 @@ public:
     }
 
 private:
-    using Mask = decltype(T(0.0f) > T(0.0f));
-
     // A ramp as ParameterInterpolator steps it (the same arithmetic).
     struct Ramp {
         T m_current = T(0.0f);
@@ -246,9 +251,9 @@ private:
 
     // The block's ramps, coefficients and dispersion noise, per lane where
     // the computation is scalar (prepare_coefficients()).
-    void begin_block(size_t size);
+    void begin_block(size_t size, Mask active);
     template <bool enable_dispersion>
-    void process_internal(const T* in, T* out, T* aux, size_t size);
+    void process_internal(const T* in, T* out, T* aux, size_t size, Mask active);
 
     // One lane's per-block coefficients (RT60 damping, brightness, the IIR's
     // cutoff): writes the FIR targets and the IIR coefficients of that lane.

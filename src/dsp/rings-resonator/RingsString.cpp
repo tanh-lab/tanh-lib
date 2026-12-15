@@ -133,7 +133,7 @@ void BasicRingsString<T>::prepare_coefficients(size_t lane,
 }
 
 template <typename T>
-void BasicRingsString<T>::begin_block(size_t size) {
+void BasicRingsString<T>::begin_block(size_t size, Mask active) {
     std::array<float, k_lanes> delay{};
     std::array<float, k_lanes> src_ratio{};
     std::array<float, k_lanes> clamped_position{};
@@ -149,7 +149,7 @@ void BasicRingsString<T>::begin_block(size_t size) {
         // crossfading between successive output samples).
         float ratio = d * m_frequency[l];
         if (ratio >= 0.9999f) {
-            utils::set_lane(m_src_phase, l, 1.0f);
+            if (utils::lane(active, l)) { utils::set_lane(m_src_phase, l, 1.0f); }
             ratio = 1.0f;
         }
         src_ratio[l] = ratio;
@@ -193,6 +193,7 @@ void BasicRingsString<T>::begin_block(size_t size) {
     m_block_noise_index.fill(0);
     if (m_enable_dispersion && !m_block_noise_live) {
         for (size_t l = 0; l < k_lanes; ++l) {
+            if (!utils::lane(active, l)) { continue; }
             float phase = utils::get_lane(m_src_phase, l);
             size_t n = 0;
             for (size_t i = 0; i < size; ++i) {
@@ -208,8 +209,8 @@ void BasicRingsString<T>::begin_block(size_t size) {
 
 template <typename T>
 template <bool enable_dispersion>
-void BasicRingsString<T>::process_internal(const T* in, T* out, T* aux, size_t size) {
-    begin_block(size);
+void BasicRingsString<T>::process_internal(const T* in, T* out, T* aux, size_t size, Mask active) {
+    begin_block(size, active);
     const T noise_filter = m_noise_filter;
     // A ramp's next value, kept only in the lanes that run this sample.
     const auto advance = [](Ramp& ramp, Mask run) {
@@ -223,8 +224,8 @@ void BasicRingsString<T>::process_internal(const T* in, T* out, T* aux, size_t s
     // sample at full rate, or once every two samples at half rate. Lanes
     // whose body doesn't run this sample keep their state (utils::select()).
     for (size_t i = 0; i < size; ++i) {
-        m_src_phase += m_block_src_ratio;
-        const Mask run = m_src_phase > T(1.0f);
+        m_src_phase = utils::select(active, m_src_phase + m_block_src_ratio, m_src_phase);
+        const Mask run = (m_src_phase > T(1.0f)) && active;
         if (utils::any(run)) {
             m_src_phase = utils::select(run, m_src_phase - T(1.0f), m_src_phase);
 
@@ -352,18 +353,21 @@ void BasicRingsString<T>::process_internal(const T* in, T* out, T* aux, size_t s
         aux[i] += m_aux_sample[1] + (m_aux_sample[0] - m_aux_sample[1]) * m_src_phase;
     }
 
-    m_delay = m_delay_ramp.m_current;
-    m_clamped_position = m_position_ramp.m_current;
-    m_previous_dispersion = m_dispersion_ramp.m_current;
-    m_previous_damping_compensation = m_damping_compensation_ramp.m_current;
+    m_delay = utils::select(active, m_delay_ramp.m_current, m_delay);
+    m_clamped_position = utils::select(active, m_position_ramp.m_current, m_clamped_position);
+    m_previous_dispersion =
+        utils::select(active, m_dispersion_ramp.m_current, m_previous_dispersion);
+    m_previous_damping_compensation = utils::select(active,
+                                                    m_damping_compensation_ramp.m_current,
+                                                    m_previous_damping_compensation);
 }
 
 template <typename T>
-void BasicRingsString<T>::process(const T* in, T* out, T* aux, size_t size) {
+void BasicRingsString<T>::process(const T* in, T* out, T* aux, size_t size, Mask active) {
     if (m_enable_dispersion) {
-        process_internal<true>(in, out, aux, size);
+        process_internal<true>(in, out, aux, size, active);
     } else {
-        process_internal<false>(in, out, aux, size);
+        process_internal<false>(in, out, aux, size, active);
     }
 }
 

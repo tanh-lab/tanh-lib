@@ -105,10 +105,10 @@ void RingsVoiceManager::configure_resonators() {
         case StringAndReverb: {
             std::array<float, k_num_strings> lfo_frequencies =
                 {0.5f, 0.4f, 0.35f, 0.23f, 0.211f, 0.2f, 0.171f};
+            bool const has_dispersion = m_model == String || m_model == StringAndReverb;
+            for (auto& bank : m_strings) { bank.prepare(has_dispersion, m_sample_rate); }
+            m_single_string.prepare(has_dispersion, m_sample_rate);
             for (int32_t i = 0; i < k_num_strings; ++i) {
-                bool const has_dispersion = m_model == String || m_model == StringAndReverb;
-                m_string[i].prepare(has_dispersion, m_sample_rate);
-
                 float f_lfo = float(thl::dsp::resonator::k_max_block_size) / m_sample_rate;
                 f_lfo *= lfo_frequencies[i];
                 m_lfo[i].prepare<thl::dsp::utils::CosineOscillatorMode::Approximate>(f_lfo);
@@ -354,7 +354,7 @@ void RingsVoiceManager::render_fm_voice(
     v.process(in_view, out_view, aux_view);
 }
 
-void RingsVoiceManager::render_string_voice(
+int32_t RingsVoiceManager::prepare_string_voice(
     int32_t voice,
     const thl::dsp::resonator::RingsPerformanceState& performance_state,
     const thl::dsp::resonator::RingsPatch& patch,
@@ -405,21 +405,15 @@ void RingsVoiceManager::render_string_voice(
     }
     thl::core::BufferView const dc_view(m_resonator_input.data(), size);
     m_dc_blocker[voice].process(dc_view);
-
-    fill(m_out_buffer.begin(), m_out_buffer.begin() + size, 0.0f);
-    fill(m_aux_buffer.begin(), m_aux_buffer.begin() + size, 0.0f);
+    std::copy_n(m_resonator_input.data(), size, m_voice_input[static_cast<size_t>(voice)].data());
 
     float const structure = patch.m_structure;
     float const dispersion = structure < 0.24f
                                  ? (structure - 0.24f) * 4.166f
                                  : (structure > 0.26f ? (structure - 0.26f) * 1.35135f : 0.0f);
 
-    thl::core::BufferView const out_view(m_out_buffer.data(), size);
-    thl::core::BufferView const aux_view(m_aux_buffer.data(), size);
-
     for (int32_t string = 0; string < num_strings; ++string) {
         int32_t const i = voice + string * m_polyphony;
-        thl::dsp::resonator::RingsString& s = m_string[i];
         float const lfo_value = m_lfo[i].next();
 
         float brightness = patch.m_brightness;
@@ -427,7 +421,6 @@ void RingsVoiceManager::render_string_voice(
         float position = patch.m_position;
         float glide = 1.0f;
         float const string_index = static_cast<float>(string) / static_cast<float>(num_strings);
-        const float* input = m_resonator_input.data();
 
         if (m_model == StringAndReverb) { damping *= (2.0f - damping); }
 
@@ -442,24 +435,135 @@ void RingsVoiceManager::render_string_voice(
             float const amount = (0.5f - fabs(0.5f - patch.m_position)) * 0.9f;
             position = patch.m_position + lfo_value * amount;
             glide = semitones_to_ratio((brightness - 1.0f) * 36.0f);
-            input = m_sympathetic_resonator_input.data();
         }
 
-        s.set_dispersion(dispersion);
-        s.set_frequency_glide(frequencies[string], glide);
-        s.set_brightness(brightness);
-        s.set_position(position);
-        s.set_damping(damping + string_index * (0.95f - damping));
-        thl::core::ConstBufferView const string_in(input, size);
-        s.process(string_in, out_view, aux_view);
+        const float string_damping = damping + string_index * (0.95f - damping);
+        if (single_string()) {
+            m_single_string.set_dispersion(dispersion);
+            m_single_string.set_frequency_glide(frequencies[string], glide);
+            m_single_string.set_brightness(brightness);
+            m_single_string.set_position(position);
+            m_single_string.set_damping(string_damping);
+            continue;
+        }
+        const auto slot = static_cast<size_t>(voice * num_strings + string);
+        thl::dsp::resonator::RingsString4& bank = m_strings[slot / 4];
+        const size_t lane = slot % 4;
+        bank.set_dispersion(dispersion, lane);
+        bank.set_frequency_glide(frequencies[string], glide, lane);
+        bank.set_brightness(brightness, lane);
+        bank.set_position(position, lane);
+        bank.set_damping(string_damping, lane);
+    }
+    return num_strings;
+}
 
-        if (string == 0) {
-            // Was 0.1f, Ben Wilson -> 0.2f
-            float const gain = 0.2f / static_cast<float>(num_strings);
-            for (size_t i = 0; i < size; ++i) {
-                float const sum = m_out_buffer[i] - m_aux_buffer[i];
-                m_sympathetic_resonator_input[i] = gain * sum;
+namespace {
+// The lanes of a bank whose slot is in [first, last).
+thl::dsp::utils::Mask4 slot_lanes(size_t bank, size_t first, size_t last) {
+    std::array<float, 4> l{};
+    for (size_t k = 0; k < 4; ++k) {
+        const size_t slot = bank * 4 + k;
+        l[k] = slot >= first && slot < last ? 1.0f : 0.0f;
+    }
+    return thl::dsp::utils::Float4::load(l.data()) > thl::dsp::utils::Float4(0.5f);
+}
+}  // namespace
+
+void RingsVoiceManager::render_strings(int32_t num_strings, size_t size) {
+    using thl::dsp::utils::Float4;
+    if (single_string()) {
+        std::fill_n(m_slot_out[0].data(), size, 0.0f);
+        std::fill_n(m_slot_aux[0].data(), size, 0.0f);
+        m_single_string.process(m_voice_input[0].data(),
+                                m_slot_out[0].data(),
+                                m_slot_aux[0].data(),
+                                size);
+        return;
+    }
+    const auto strings = static_cast<size_t>(num_strings);
+    const size_t total = strings * static_cast<size_t>(m_polyphony);
+    for (size_t b = 0; b * 4 < total; ++b) {
+        for (size_t i = 0; i < size; ++i) {
+            std::array<float, 4> in{};
+            for (size_t k = 0; k < 4; ++k) {
+                const size_t slot = b * 4 + k;
+                in[k] = slot < total ? m_voice_input[slot / strings][i] : 0.0f;
             }
+            m_string_in[b][i] = Float4::load(in.data());
+            m_string_out[b][i] = Float4(0.0f);
+            m_string_aux[b][i] = Float4(0.0f);
+        }
+        m_strings[b].process(m_string_in[b].data(),
+                             m_string_out[b].data(),
+                             m_string_aux[b].data(),
+                             size,
+                             slot_lanes(b, 0, total));
+        for (size_t i = 0; i < size; ++i) {
+            const auto out = m_string_out[b][i].lanes();
+            const auto aux = m_string_aux[b][i].lanes();
+            for (size_t k = 0; k < 4; ++k) {
+                m_slot_out[b * 4 + k][i] = out[k];
+                m_slot_aux[b * 4 + k][i] = aux[k];
+            }
+        }
+    }
+}
+
+void RingsVoiceManager::render_strings_of_voice(int32_t voice, int32_t num_strings, size_t size) {
+    using thl::dsp::utils::Float4;
+    const auto first = static_cast<size_t>(voice * num_strings);
+    const auto last = first + static_cast<size_t>(num_strings);
+    // A run of the slots [from, to), each excited by `input`.
+    const auto run = [&](size_t from, size_t to, const float* input) {
+        for (size_t b = from / 4; b * 4 < to; ++b) {
+            for (size_t i = 0; i < size; ++i) {
+                m_string_in[b][i] = Float4(input[i]);
+                m_string_out[b][i] = Float4(0.0f);
+                m_string_aux[b][i] = Float4(0.0f);
+            }
+            m_strings[b].process(m_string_in[b].data(),
+                                 m_string_out[b].data(),
+                                 m_string_aux[b].data(),
+                                 size,
+                                 slot_lanes(b, from, to));
+            for (size_t i = 0; i < size; ++i) {
+                const auto out = m_string_out[b][i].lanes();
+                const auto aux = m_string_aux[b][i].lanes();
+                for (size_t k = 0; k < 4; ++k) {
+                    const size_t slot = b * 4 + k;
+                    if (slot < from || slot >= to) { continue; }
+                    m_slot_out[slot][i] = out[k];
+                    m_slot_aux[slot][i] = aux[k];
+                }
+            }
+        }
+    };
+    // String 0 first: the others sound by sympathy with it.
+    if (single_string()) {
+        render_strings(num_strings, size);
+    } else {
+        run(first, first + 1, m_voice_input[static_cast<size_t>(voice)].data());
+    }
+    // Was 0.1f, Ben Wilson -> 0.2f
+    float const gain = 0.2f / static_cast<float>(num_strings);
+    for (size_t i = 0; i < size; ++i) {
+        float const sum = (0.0f + m_slot_out[first][i]) - (0.0f + m_slot_aux[first][i]);
+        m_sympathetic_resonator_input[i] = gain * sum;
+    }
+    if (last > first + 1) { run(first + 1, last, m_sympathetic_resonator_input.data()); }
+}
+
+void RingsVoiceManager::collect_string_voice(int32_t voice, int32_t num_strings, size_t size) {
+    // What each string added, in string order (as they added it one after
+    // the other).
+    fill(m_out_buffer.begin(), m_out_buffer.begin() + size, 0.0f);
+    fill(m_aux_buffer.begin(), m_aux_buffer.begin() + size, 0.0f);
+    for (int32_t string = 0; string < num_strings; ++string) {
+        const auto slot = static_cast<size_t>(voice * num_strings + string);
+        for (size_t i = 0; i < size; ++i) {
+            m_out_buffer[i] += m_slot_out[slot][i];
+            m_aux_buffer[i] += m_slot_aux[slot][i];
         }
     }
 }
@@ -525,28 +629,9 @@ void RingsVoiceManager::process(const thl::dsp::resonator::RingsPerformanceState
 
     fill(&out_ptr[0], &out_ptr[size], 0.0f);
     fill(&aux_ptr[0], &aux_ptr[size], 0.0f);
-    for (int32_t voice = 0; voice < m_polyphony; ++voice) {
-        float const frequency = m_prepared[voice].m_frequency;
-        float const filter_cutoff = m_prepared[voice].m_filter_cutoff;
-        float const filter_q = m_prepared[voice].m_filter_q;
 
-        // Process input with excitation filter. Inactive voices receive
-        // silence.
-        m_excitation_filter[voice].set_f_q<thl::dsp::Approximation::Dirty>(filter_cutoff, filter_q);
-        if (voice == m_active_voice) {
-            copy(&in_ptr[0], &in_ptr[size], m_resonator_input.data());
-        } else {
-            fill(m_resonator_input.data(), m_resonator_input.data() + size, 0.0f);
-        }
-
-        if (m_model == Modal) {
-            render_modal_voice(voice, performance_state, patch, frequency, filter_cutoff, size);
-        } else if (m_model == FmVoice) {
-            render_fm_voice(voice, performance_state, patch, frequency, filter_cutoff, size);
-        } else {
-            render_string_voice(voice, performance_state, patch, frequency, filter_cutoff, size);
-        }
-
+    // A voice's m_out_buffer / m_aux_buffer to the outputs.
+    const auto dispatch = [&](int32_t voice) {
         if (m_polyphony == 1) {
             // Send the two sets of harmonics / pickups to individual outputs.
             for (size_t i = 0; i < size; ++i) {
@@ -559,6 +644,63 @@ void RingsVoiceManager::process(const thl::dsp::resonator::RingsPerformanceState
             for (size_t i = 0; i < size; ++i) {
                 destination[i] += m_out_buffer[i] - m_aux_buffer[i];
             }
+        }
+    };
+    // Process input with excitation filter. Inactive voices receive silence.
+    const auto excite = [&](int32_t voice) {
+        m_excitation_filter[voice].set_f_q<thl::dsp::Approximation::Dirty>(
+            m_prepared[voice].m_filter_cutoff,
+            m_prepared[voice].m_filter_q);
+        if (voice == m_active_voice) {
+            copy(&in_ptr[0], &in_ptr[size], m_resonator_input.data());
+        } else {
+            fill(m_resonator_input.data(), m_resonator_input.data() + size, 0.0f);
+        }
+    };
+
+    if (m_model == Modal || m_model == FmVoice) {
+        for (int32_t voice = 0; voice < m_polyphony; ++voice) {
+            float const frequency = m_prepared[voice].m_frequency;
+            float const filter_cutoff = m_prepared[voice].m_filter_cutoff;
+            excite(voice);
+            if (m_model == Modal) {
+                render_modal_voice(voice, performance_state, patch, frequency, filter_cutoff, size);
+            } else {
+                render_fm_voice(voice, performance_state, patch, frequency, filter_cutoff, size);
+            }
+            dispatch(voice);
+        }
+    } else if (!performance_state.m_internal_exciter) {
+        // Every voice's excitation, then all strings side by side, then each
+        // voice's sum.
+        int32_t num_strings = 1;
+        for (int32_t voice = 0; voice < m_polyphony; ++voice) {
+            excite(voice);
+            num_strings = prepare_string_voice(voice,
+                                               performance_state,
+                                               patch,
+                                               m_prepared[voice].m_frequency,
+                                               m_prepared[voice].m_filter_cutoff,
+                                               size);
+        }
+        render_strings(num_strings, size);
+        for (int32_t voice = 0; voice < m_polyphony; ++voice) {
+            collect_string_voice(voice, num_strings, size);
+            dispatch(voice);
+        }
+    } else {
+        // Voice after voice: a voice's strings follow its string 0.
+        for (int32_t voice = 0; voice < m_polyphony; ++voice) {
+            excite(voice);
+            const int32_t num_strings = prepare_string_voice(voice,
+                                                             performance_state,
+                                                             patch,
+                                                             m_prepared[voice].m_frequency,
+                                                             m_prepared[voice].m_filter_cutoff,
+                                                             size);
+            render_strings_of_voice(voice, num_strings, size);
+            collect_string_voice(voice, num_strings, size);
+            dispatch(voice);
         }
     }
 

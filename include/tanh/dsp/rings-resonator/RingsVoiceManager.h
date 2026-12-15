@@ -43,6 +43,7 @@
 #include <tanh/dsp/rings-resonator/fx/RingsReverb.h>
 #include <tanh/dsp/utils/CosineOscillator.h>
 #include <tanh/dsp/utils/DelayLine.h>
+#include <tanh/dsp/utils/Float4.h>
 #include <tanh/dsp/utils/SoftLimiter.h>
 
 #include <algorithm>
@@ -116,12 +117,22 @@ private:
                             float frequency,
                             float filter_cutoff,
                             size_t size);
-    void render_string_voice(int32_t voice,
-                             const thl::dsp::resonator::RingsPerformanceState& performance_state,
-                             const thl::dsp::resonator::RingsPatch& patch,
-                             float frequency,
-                             float filter_cutoff,
-                             size_t size);
+    // The string models, in three steps: each voice's excitation and its
+    // strings' settings (prepare_string_voice()), then every string at once,
+    // four side by side (render_strings()), then each voice's strings summed
+    // in string order (collect_string_voice()). With the internal exciter a
+    // voice's other strings follow its string 0 (render_strings_of_voice()).
+    int32_t prepare_string_voice(
+        int32_t voice,
+        const thl::dsp::resonator::RingsPerformanceState& performance_state,
+        const thl::dsp::resonator::RingsPatch& patch,
+        float frequency,
+        float filter_cutoff,
+        size_t size);
+    void render_strings(int32_t num_strings, size_t size);
+    void render_strings_of_voice(int32_t voice, int32_t num_strings, size_t size);
+    void collect_string_voice(int32_t voice, int32_t num_strings, size_t size);
+
     void render_fm_voice(int32_t voice,
                          const thl::dsp::resonator::RingsPerformanceState& performance_state,
                          const thl::dsp::resonator::RingsPatch& patch,
@@ -168,7 +179,35 @@ private:
     int32_t m_polyphony = 1;
 
     std::array<thl::dsp::resonator::RingsModalResonator, k_max_polyphony> m_resonator;
-    std::array<thl::dsp::resonator::RingsString, k_num_strings> m_string;
+    // The strings, four side by side: slot `voice * num_strings + string`
+    // is lane slot % 4 of bank slot / 4 (the order the strings ran in one
+    // after the other, so they draw the same dispersion noise).
+    static constexpr size_t k_string_banks = k_num_strings / 4;
+    std::array<thl::dsp::resonator::RingsString4, k_string_banks> m_strings;
+    std::array<std::array<thl::dsp::utils::Float4, thl::dsp::resonator::k_max_block_size>,
+               k_string_banks>
+        m_string_in{};
+    std::array<std::array<thl::dsp::utils::Float4, thl::dsp::resonator::k_max_block_size>,
+               k_string_banks>
+        m_string_out{};
+    std::array<std::array<thl::dsp::utils::Float4, thl::dsp::resonator::k_max_block_size>,
+               k_string_banks>
+        m_string_aux{};
+    // A single string (String, polyphony 1) runs on its own: four lanes for
+    // one would cost more than they save. Chosen per configuration (a model
+    // or polyphony change prepares every string anew).
+    thl::dsp::resonator::RingsString m_single_string;
+    bool single_string() const {
+        return m_polyphony == 1 && (m_model == String || m_model == StringAndReverb);
+    }
+    // Each string slot's output, unpacked from the banks.
+    std::array<std::array<float, thl::dsp::resonator::k_max_block_size>, k_num_strings>
+        m_slot_out{};
+    std::array<std::array<float, thl::dsp::resonator::k_max_block_size>, k_num_strings>
+        m_slot_aux{};
+    // Each voice's excitation for its strings.
+    std::array<std::array<float, thl::dsp::resonator::k_max_block_size>, k_max_polyphony>
+        m_voice_input{};
     std::array<thl::dsp::utils::CosineOscillator, k_num_strings> m_lfo;
     std::array<RingsFmVoice, k_max_polyphony> m_fm_voice;
 
