@@ -95,6 +95,12 @@ public:
         m_skew = 1.0f / max_gain;
     }
 
+    /// One sample of process().
+    float process(float in) {
+        thl::dsp::utils::slope<float>(m_level, fabs(in), m_attack, m_decay);
+        return in / (m_skew + m_level);
+    }
+
     void process(const float* in, float* out, size_t size) {
         float level = m_level;
         while (size--) {
@@ -153,32 +159,38 @@ public:
     bool process(const thl::core::ConstBufferView& samples) {
         const float* samples_ptr = samples.get_read_pointer(0);
         const size_t size = samples.get_num_samples();
-        // Automatic gain control.
-        m_compressor.process(samples_ptr, m_bands[0].data(), size);
+        // Automatic gain control, then a quick and dirty filter bank that
+        // splits the signal in three bands, then each band's low-pass energy:
+        // one sample loop (the stages' feedback chains overlap), each stage's
+        // arithmetic as on its own. Band i is read every 4 >> i samples.
+        std::array<float, 3> envelope = m_envelope;
+        std::array<float, 3> band_energy = {0.0f, 0.0f, 0.0f};
+        for (size_t j = 0; j < size; ++j) {
+            const float compressed = m_compressor.process(samples_ptr[j]);
+            float low_mid = 0.0f;
+            float high = 0.0f;
+            m_mid_high_filter.split(compressed, low_mid, high);
+            float low = 0.0f;
+            float mid = 0.0f;
+            m_low_mid_filter.split(low_mid, low, mid);
+            const std::array<float, 3> bands = {low, mid, high};
+            for (size_t i = 0; i < 3; ++i) {
+                if ((j & ((4U >> i) - 1)) != 0) { continue; }
+                thl::dsp::utils::slope<float>(envelope[i],
+                                              bands[i] * bands[i],
+                                              m_attack[i],
+                                              m_decay[i]);
+                band_energy[i] += envelope[i];
+            }
+        }
 
-        // Quick and dirty filter bank - split the signal in three bands.
-        m_mid_high_filter.split(thl::core::ConstBufferView(m_bands[0].data(), size),
-                                thl::core::BufferView(m_bands[1].data(), size),
-                                thl::core::BufferView(m_bands[2].data(), size));
-        m_low_mid_filter.split(thl::core::ConstBufferView(m_bands[1].data(), size),
-                               thl::core::BufferView(m_bands[0].data(), size),
-                               thl::core::BufferView(m_bands[1].data(), size));
-
-        // Compute low-pass energy and onset detection function
-        // (derivative of energy) in each band.
+        // The onset detection function (derivative of energy) in each band.
         float onset_df = 0.0f;
         float total_energy = 0.0f;
         for (int32_t i = 0; i < 3; ++i) {
-            const float* const s = m_bands[i].data();
-            float energy = 0.0f;
-            float envelope = m_envelope[i];
             const size_t increment = 4 >> i;
-            for (size_t j = 0; j < size; j += increment) {
-                thl::dsp::utils::slope<float>(envelope, s[j] * s[j], m_attack[i], m_decay[i]);
-                energy += envelope;
-            }
-            energy = thl::dsp::utils::sqrt(energy) * float(increment);
-            m_envelope[i] = envelope;
+            const float energy = thl::dsp::utils::sqrt(band_energy[i]) * float(increment);
+            m_envelope[i] = envelope[i];
 
             const float derivative = energy - m_energy[i];
             onset_df += derivative + fabs(derivative);
@@ -215,8 +227,6 @@ private:
     std::array<float, 3> m_energy = {};
     std::array<float, 3> m_envelope = {};
     float m_onset_df = 0.0f;
-
-    std::array<std::array<float, 32>, 3> m_bands = {};
 
     ZScorer m_z_df;
 

@@ -263,6 +263,17 @@ public:
         m_bp = bp;
     }
 
+    /// One sample of split().
+    void split(float in, float& low, float& high) {
+        const float bp_normalized = m_bp * m_damp;
+        const float notch = in - bp_normalized;
+        m_lp += m_f * m_bp;
+        const float hp = notch - m_lp;
+        m_bp += m_f * hp;
+        low = m_lp;
+        high = hp;
+    }
+
     void split(const thl::core::ConstBufferView& in,
                thl::core::BufferView low,
                thl::core::BufferView high) {
