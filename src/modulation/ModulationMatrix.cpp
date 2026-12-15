@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <iterator>
 #include <list>
@@ -1695,6 +1696,178 @@ inline float compute_replace_value(const ResolvedRouting& routing,
     return src_sample * routing.m_depth_abs_precomputed.load(std::memory_order_relaxed);
 }
 
+// compute_replace_value() with the routing's settings read once, for a whole
+// block: the same arithmetic, in the same order, so the values are the same.
+// (A setting written mid-block lands at the next block instead.)
+struct ReplaceMap {
+    explicit ReplaceMap(const ResolvedRouting& routing) {
+        m_range = routing.m_has_replace_range.load(std::memory_order_relaxed);
+        if (m_range) {
+            const float raw_depth = routing.m_depth.load(std::memory_order_relaxed);
+            m_up = raw_depth >= 0.0f;
+            m_min = routing.m_replace_range_min.load(std::memory_order_relaxed);
+            m_max = routing.m_replace_range_max.load(std::memory_order_relaxed);
+            m_depth_abs = std::abs(raw_depth);
+            if (routing.m_replace_range_normalized.load(std::memory_order_relaxed) &&
+                routing.m_target != nullptr) {
+                m_curve = routing.m_target->m_range;
+            }
+        } else {
+            m_depth_abs = routing.m_depth_abs_precomputed.load(std::memory_order_relaxed);
+        }
+    }
+
+    float operator()(float src_sample) const TANH_NONBLOCKING_FUNCTION {
+        if (!m_range) { return src_sample * m_depth_abs; }
+        const float value = m_up ? m_min + src_sample * m_depth_abs * (m_max - m_min)
+                                 : m_max - src_sample * m_depth_abs * (m_max - m_min);
+        if (m_curve != nullptr) { return m_curve->from_normalized(std::clamp(value, 0.0f, 1.0f)); }
+        return value;
+    }
+
+    bool m_range = false;
+    bool m_up = true;
+    float m_min = 0.0f;
+    float m_max = 1.0f;
+    float m_depth_abs = 0.0f;
+    const thl::Range* m_curve = nullptr;
+};
+
+// Whether no sample of `mask` is set (vectorizes; cheaper than the per-sample
+// work it lets a resting source skip).
+inline bool none_active(const uint8_t* mask, size_t num_samples) TANH_NONBLOCKING_FUNCTION {
+    uint8_t any = 0;
+    for (size_t i = 0; i < num_samples; ++i) { any |= mask[i]; }
+    return any == 0;
+}
+
+// apply_replace_sample_voice() over a block for one voice of a multi-Replace
+// target (priority and freshness gates): the same writes and the same routing
+// state, kept in locals. `src_active` null: every sample is active.
+inline void replace_block_multi_voice(const ResolvedRouting& routing,
+                                      const ReplaceMap& map,
+                                      const float* src,
+                                      const uint8_t* src_active,
+                                      float* out,
+                                      uint8_t* out_active,
+                                      uint32_t* priority_buf,
+                                      uint64_t* freshness_buf,
+                                      size_t num_samples,
+                                      uint64_t block_offset,
+                                      uint32_t voice) TANH_NONBLOCKING_FUNCTION {
+    if (voice >= routing.m_held_voice_values.size() ||
+        voice >= routing.m_voice_was_active_prev.size() || num_samples == 0) {
+        return;
+    }
+    const bool hold = routing.m_combine_mode == CombineMode::ReplaceHold;
+    bool held_active = routing.m_held_voice_active[voice] != 0;
+    float held_value = routing.m_held_voice_values[voice];
+    uint64_t last_active = routing.m_voice_last_active_sample[voice];
+
+    if (src_active != nullptr && none_active(src_active, num_samples)) {
+        // At rest: the edge detector ends low, and only the held value (if
+        // any) competes, with the same priority and freshness all block.
+        routing.m_voice_was_active_prev[voice] = 0;
+        if (!hold || !held_active) { return; }
+        const uint32_t prio = routing.m_replace_hold_priority;
+        const uint64_t fresh = last_active;
+        for (size_t i = 0; i < num_samples; ++i) {
+            if (prio > priority_buf[i] || (prio == priority_buf[i] && fresh >= freshness_buf[i])) {
+                out[i] = held_value;
+                out_active[i] = 1;
+                priority_buf[i] = prio;
+                freshness_buf[i] = fresh;
+            }
+        }
+        return;
+    }
+
+    bool was_prev = routing.m_voice_was_active_prev[voice] != 0;
+    uint64_t phase_start = routing.m_voice_active_phase_start[voice];
+    const uint32_t live_prio = routing.m_replace_priority;
+    const uint32_t hold_prio = routing.m_replace_hold_priority;
+    for (size_t i = 0; i < num_samples; ++i) {
+        const bool active = src_active == nullptr || src_active[i] != 0;
+        const uint64_t now = block_offset + i;
+        const bool prev = was_prev;
+        was_prev = active;
+        if (active) {
+            if (!prev) { phase_start = now; }
+            last_active = now;
+            const float value = map(src[i]);
+            const uint64_t fresh = k_live_freshness_bit | phase_start;
+            if (live_prio > priority_buf[i] ||
+                (live_prio == priority_buf[i] && fresh >= freshness_buf[i])) {
+                out[i] = value;
+                out_active[i] = 1;
+                priority_buf[i] = live_prio;
+                freshness_buf[i] = fresh;
+            }
+            held_value = value;
+            held_active = true;
+        } else if (hold && held_active) {
+            const uint64_t fresh = last_active;
+            if (hold_prio > priority_buf[i] ||
+                (hold_prio == priority_buf[i] && fresh >= freshness_buf[i])) {
+                out[i] = held_value;
+                out_active[i] = 1;
+                priority_buf[i] = hold_prio;
+                freshness_buf[i] = fresh;
+            }
+        }
+    }
+    routing.m_voice_was_active_prev[voice] = was_prev ? 1 : 0;
+    routing.m_voice_active_phase_start[voice] = phase_start;
+    routing.m_voice_last_active_sample[voice] = last_active;
+    routing.m_held_voice_values[voice] = held_value;
+    routing.m_held_voice_active[voice] = held_active ? 1 : 0;
+}
+
+// apply_replace_sample() over a block on a single-Replace target (no priority
+// or freshness state): the same writes, with the held state kept in locals.
+// `src_active` null: every sample is active.
+inline void replace_block_single(const ReplaceMap& map,
+                                 bool hold,
+                                 const float* src,
+                                 const uint8_t* src_active,
+                                 float* out,
+                                 uint8_t* out_active,
+                                 size_t num_samples,
+                                 float& held_value,
+                                 bool& held_active) TANH_NONBLOCKING_FUNCTION {
+    if (num_samples == 0) { return; }
+    if (src_active == nullptr) {
+        for (size_t i = 0; i < num_samples; ++i) { out[i] = map(src[i]); }
+        std::memset(out_active, 1, num_samples);
+        held_value = out[num_samples - 1];
+        held_active = true;
+        return;
+    }
+    if (none_active(src_active, num_samples)) {
+        // At rest: only the held value, if any.
+        if (hold && held_active) {
+            std::fill_n(out, num_samples, held_value);
+            std::memset(out_active, 1, num_samples);
+        }
+        return;
+    }
+    float value = held_value;
+    bool active = held_active;
+    for (size_t i = 0; i < num_samples; ++i) {
+        if (src_active[i] != 0) {
+            value = map(src[i]);
+            active = true;
+            out[i] = value;
+            out_active[i] = 1;
+        } else if (hold && active) {
+            out[i] = value;
+            out_active[i] = 1;
+        }
+    }
+    held_value = value;
+    held_active = active;
+}
+
 // GlobalToGlobal: write to mono additive or mono replace buffer.
 //
 // Flag-gate rationale (applies to every apply_routing_* helper and to the
@@ -1779,7 +1952,19 @@ void apply_routing_global_to_global(const ResolvedRouting& routing,
                 }
             }
         }
-        if (source->is_fully_active()) {
+        const ReplaceMap map(routing);
+        if (prio_buf == nullptr) {
+            replace_block_single(
+                map,
+                routing.m_combine_mode == CombineMode::ReplaceHold,
+                src_output.data(),
+                source->is_fully_active() ? nullptr : source->get_output_active().data(),
+                mb->m_replace_buffer.data(),
+                mb->m_replace_active.data(),
+                num_samples,
+                routing.m_held_value,
+                routing.m_held_mono_active);
+        } else if (source->is_fully_active()) {
             for (size_t i = 0; i < num_samples; ++i) {
                 apply_replace_sample(routing,
                                      mb->m_replace_buffer.data(),
@@ -1788,7 +1973,7 @@ void apply_routing_global_to_global(const ResolvedRouting& routing,
                                      fresh_buf,
                                      i,
                                      block_offset,
-                                     compute_replace_value(routing, src_output[i]),
+                                     map(src_output[i]),
                                      true);
             }
         } else {
@@ -1801,7 +1986,7 @@ void apply_routing_global_to_global(const ResolvedRouting& routing,
                                      fresh_buf,
                                      i,
                                      block_offset,
-                                     compute_replace_value(routing, src_output[i]),
+                                     map(src_output[i]),
                                      active);
             }
         }
@@ -1839,50 +2024,41 @@ void apply_routing_scoped_to_scoped(const ResolvedRouting& routing,
         }
     } else {
         if (!vb->m_has_replace) { return; }
-        if (source->is_fully_active()) {
-            for (uint32_t v = 0; v < nv; ++v) {
-                const float* in = source->voice_output(v);
-                float* out = vb->replace_voice(v);
-                uint8_t* active = vb->replace_active_voice(v);
-                uint32_t* prio =
-                    vb->m_has_replace_priority ? vb->replace_priority_voice(v) : nullptr;
-                uint64_t* fresh =
-                    vb->m_has_replace_priority ? vb->replace_freshness_voice(v) : nullptr;
-                for (size_t i = 0; i < num_samples; ++i) {
-                    apply_replace_sample_voice(routing,
-                                               out,
-                                               active,
-                                               prio,
-                                               fresh,
-                                               i,
-                                               block_offset,
-                                               compute_replace_value(routing, in[i]),
-                                               true,
-                                               v);
-                }
+        const ReplaceMap map(routing);
+        if (!vb->m_has_replace_priority) {
+            const bool hold = routing.m_combine_mode == CombineMode::ReplaceHold;
+            const uint32_t held_voices =
+                std::min(nv, static_cast<uint32_t>(routing.m_held_voice_values.size()));
+            for (uint32_t v = 0; v < held_voices; ++v) {
+                float held_value = routing.m_held_voice_values[v];
+                bool held_active = routing.m_held_voice_active[v] != 0;
+                replace_block_single(
+                    map,
+                    hold,
+                    source->voice_output(v),
+                    source->is_fully_active() ? nullptr : source->voice_output_active(v),
+                    vb->replace_voice(v),
+                    vb->replace_active_voice(v),
+                    num_samples,
+                    held_value,
+                    held_active);
+                routing.m_held_voice_values[v] = held_value;
+                routing.m_held_voice_active[v] = held_active ? 1 : 0;
             }
         } else {
             for (uint32_t v = 0; v < nv; ++v) {
-                const float* in = source->voice_output(v);
-                const uint8_t* src_active = source->voice_output_active(v);
-                float* out = vb->replace_voice(v);
-                uint8_t* active = vb->replace_active_voice(v);
-                uint32_t* prio =
-                    vb->m_has_replace_priority ? vb->replace_priority_voice(v) : nullptr;
-                uint64_t* fresh =
-                    vb->m_has_replace_priority ? vb->replace_freshness_voice(v) : nullptr;
-                for (size_t i = 0; i < num_samples; ++i) {
-                    apply_replace_sample_voice(routing,
-                                               out,
-                                               active,
-                                               prio,
-                                               fresh,
-                                               i,
-                                               block_offset,
-                                               compute_replace_value(routing, in[i]),
-                                               src_active[i] != 0,
-                                               v);
-                }
+                replace_block_multi_voice(
+                    routing,
+                    map,
+                    source->voice_output(v),
+                    source->is_fully_active() ? nullptr : source->voice_output_active(v),
+                    vb->replace_voice(v),
+                    vb->replace_active_voice(v),
+                    vb->replace_priority_voice(v),
+                    vb->replace_freshness_voice(v),
+                    num_samples,
+                    block_offset,
+                    v);
             }
         }
     }
@@ -1919,7 +2095,25 @@ void apply_routing_global_to_scoped(const ResolvedRouting& routing,
         }
     } else {
         if (!vb->m_has_replace) { return; }
-        if (source->is_fully_active()) {
+        const ReplaceMap map(routing);
+        if (!vb->m_has_replace_priority) {
+            // One mono held state across the voices, in voice order, as the
+            // per-sample path keeps it.
+            const bool hold = routing.m_combine_mode == CombineMode::ReplaceHold;
+            const uint8_t* src_active =
+                source->is_fully_active() ? nullptr : source->get_output_active().data();
+            for (uint32_t v = 0; v < vb->m_num_voices; ++v) {
+                replace_block_single(map,
+                                     hold,
+                                     src_output.data(),
+                                     src_active,
+                                     vb->replace_voice(v),
+                                     vb->replace_active_voice(v),
+                                     num_samples,
+                                     routing.m_held_value,
+                                     routing.m_held_mono_active);
+            }
+        } else if (source->is_fully_active()) {
             for (uint32_t v = 0; v < vb->m_num_voices; ++v) {
                 float* out = vb->replace_voice(v);
                 uint8_t* active = vb->replace_active_voice(v);
@@ -1935,7 +2129,7 @@ void apply_routing_global_to_scoped(const ResolvedRouting& routing,
                                          fresh,
                                          i,
                                          block_offset,
-                                         compute_replace_value(routing, src_output[i]),
+                                         map(src_output[i]),
                                          true);
                 }
             }
@@ -1956,7 +2150,7 @@ void apply_routing_global_to_scoped(const ResolvedRouting& routing,
                                          fresh,
                                          i,
                                          block_offset,
-                                         compute_replace_value(routing, src_output[i]),
+                                         map(src_output[i]),
                                          src_act);
                 }
             }
