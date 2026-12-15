@@ -59,6 +59,10 @@ public:
     // the gate as last seen — e.g. to clock or gate a modulator from this
     // voice. Audio thread only, between process() calls.
     [[nodiscard]] uint32_t grains_triggered() const { return m_grain_engine.triggered_count(); }
+    /// Seeds the grains' randomness (spread, temperature), which otherwise
+    /// starts from std::random_device: for tests that compare renders. Not
+    /// while audio runs.
+    void seed(uint32_t value) { m_grain_engine.seed(value); }
     [[nodiscard]] uint32_t notes_started() const { return m_notes_started; }
     [[nodiscard]] bool gate_held() const { return m_last_playing_state; }
     // When this voice's grains start in the next block, from the trigger clock
