@@ -11,30 +11,41 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 - `thl::dsp::dynamics::MultibandDynamicsImpl`: three-band upward and downward compression, quiet
   parts of every band raised and loud parts lowered at once. A `BandSplitter` (fourth-order
-  Linkwitz-Riley, crossovers `CrossoverLow` and `CrossoverHigh`, defaults 120 Hz and 2.5 kHz)
-  feeds one detector per band: the channels' squares (`LevelDetector`), their mean
-  (`link_powers()`, `StereoLink::Average`) and a `utils::EnvelopeFollower` with the band's attack and
-  release, read by two `GainComputer` curves, Below (upward
-  compression under its threshold at 1:ratio, capped at `UpwardRange`) and Above (downward
-  compression over its threshold at ratio:1, up to limiting, capped at `DownwardRange`), with
-  one shared knee. A band's gain is amount · (fade · below + above + makeup) + band gain:
+  Linkwitz-Riley, crossovers `CrossoverLow` and `CrossoverHigh`, defaults 120 Hz and 2.5 kHz) feeds
+  one detector per band: the channels' largest peak as a power, held for the band's `k_band_hold_ms`
+  (25/10/1 ms: half a period of the band's lowest content, crossover leakage included; a peak within
+  `k_hold_refresh` of the held one restarts it, as a steady tone's sample peaks wobble) and then
+  released as a power with the band's release (about 4.3 dB per release time into silence), then
+  followed as a power with the band's attack, or within `k_fast_attack_ms` (0.3 ms) while the held
+  level lies more than `k_fast_attack_db` (6 dB) above it. The hold bridges the gap between a bass
+  tone's peaks, so at no lookahead its gain does not ripple with the waveform (no added harmonics: a
+  30 Hz sine at -6 dBFS stays under -60 dB THD+N, 20 to 60 Hz at most -57 dB), and the
+  fast attack keeps the first hit after a quiet passage within a few dB. Peaks are clamped to
+  `k_max_peak` (+40 dBFS), so a huge sample cannot overflow the detector. The level is read by two
+  `GainComputer` curves, Below (upward compression under its threshold at 1:ratio, capped at
+  `UpwardRange`) and Above (downward compression over its threshold at ratio:1, up to limiting,
+  capped at `DownwardRange`), with one shared knee. A band's gain is amount · (fade · (below +
+  makeup) + above) + band gain:
   - Auto makeup (default on) is minus the curves' gain at `ReferenceLevel` (-18 dBFS), so a
-    band at that level keeps it whatever the thresholds and ratios.
-  - Below the `NoiseFloor` (-72 dBFS) a band gets no upward gain, faded in over 12 dB
-    (smoothstep): silence and noise are not pulled up, and a hit after a silence overshoots
-    less.
+    band at that level keeps it whatever the thresholds and ratios, as long as the reference
+    lies at least `k_noise_floor_fade_db` (12 dB) above the `NoiseFloor`: closer, the fade
+    takes part of the makeup there too.
+  - Below the `NoiseFloor` (-72 dBFS) a band gets neither upward gain nor makeup, both faded in
+    over 12 dB (smoothstep): silence and noise are not pulled up, and a hit after a silence
+    overshoots less.
   - `Amount` scales the dynamic gain (0: only the band gains), `Time` every attack and release.
   - Per band: thresholds, ratios, attack, release, gain, bypass of Below or Above (with its
     makeup), solo (the other bands ramp to silence).
 
   Amount, makeup, band gains, input and output gain glide over 20 ms. A change of a threshold,
   ratio, knee, range or bypass starts from the gain the band had and fades the difference to the
-  new curves out over 20 ms, so changes are continuous even during a fade; the detected gain is
-  not smoothed further. Each band has its own default attack and
+  new curves out over 20 ms, so changes are continuous even during a fade; the gain is not
+  smoothed further, the detector is. Each band has its own default attack and
   release (`k_band_default_times_ms`: 15/150 ms low, 3/60 ms mid, 1/30 ms high), so the low band
   does not follow single cycles. `Lookahead` (0 to 10 ms, default 0) delays the bands' audio
   against their detectors, so a hit after a quiet passage overshoots less; it is
-  `latency_samples()`, and a change of it crossfades the delay over 20 ms. A non-finite input sample is read as silence. `process_with_dry()` writes the bands' sum before any gain. Meters:
+  `latency_samples()`, and a change of it crossfades the delay over 20 ms. A non-finite input
+  sample is read as silence. `process_with_dry()` writes the bands' sum before any gain. Meters:
   `band_level_db()` and `band_gain_db()`, for a display of each band's level against its
   thresholds. Parameters through `get_parameter_float()` and `get_band_parameter_float()`, read
   at every block position, defaults and ranges in `k_parameter_ranges` and
@@ -47,8 +58,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   while the input lies above it and the release's otherwise (`utils::slope()`). Times in ms
   (`set_times()`, one-pole time constants) or per-sample coefficients (`set_coefficients()`);
   flushed to 0 below 1e-30, a non-finite input reads as 0. It smooths the level, not the gain
-  (`GainSmoother`), for a detector that feeds several curves. `MultibandDynamicsImpl` and
-  `analysis::Follower` use it. Tests: `EnvelopeFollower.*`.
+  (`GainSmoother`), for a detector that feeds several curves. `analysis::Follower` uses it.
+  Tests: `EnvelopeFollower.*`.
 - `thl::dsp::utils::SmoothedValue::get_target_value()`: the value it glides to, without
   advancing.
 - `thl::dsp::utils::smoothstep(edge0, edge1, x)` (`DspMath.h`): 0 to 1 between the edges as

@@ -2,9 +2,7 @@
 #include <tanh/core/BufferOperations.h>
 #include <tanh/core/BufferView.h>
 #include <tanh/dsp/dynamics/GainComputer.h>
-#include <tanh/dsp/dynamics/LevelDetector.h>
 #include <tanh/dsp/dynamics/MultibandDynamics.h>
-#include <tanh/dsp/dynamics/StereoLink.h>
 #include <tanh/dsp/utils/BandSplitter.h>
 #include <tanh/dsp/utils/Decibels.h>
 #include <tanh/dsp/utils/DspMath.h>
@@ -18,7 +16,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <span>
 
 namespace thl::inline THL_ABI_NAMESPACE::dsp::dynamics {
 
@@ -59,11 +56,50 @@ float MultibandDynamicsImpl::floor_fade(float level_db) const TANH_NONBLOCKING_F
 }
 
 float MultibandDynamicsImpl::curve_db(const Curves& curves,
-                                      float level_db) const TANH_NONBLOCKING_FUNCTION {
+                                      float level_db,
+                                      float fade) TANH_NONBLOCKING_FUNCTION {
     float gain = 0.0f;
-    if (curves.m_below_on) { gain += floor_fade(level_db) * curves.m_below.gain_db(level_db); }
+    if (curves.m_below_on) { gain += fade * curves.m_below.gain_db(level_db); }
     if (curves.m_above_on) { gain += curves.m_above.gain_db(level_db); }
     return gain;
+}
+
+void MultibandDynamicsImpl::set_detector_times(Detector& detector,
+                                               float attack_ms,
+                                               float release_ms) const TANH_NONBLOCKING_FUNCTION {
+    if (attack_ms != detector.m_attack_ms) {
+        detector.m_attack_pole = utils::one_pole_pole(attack_ms, m_sample_rate);
+        detector.m_attack_ms = attack_ms;
+    }
+    if (release_ms != detector.m_release_ms) {
+        detector.m_release_pole = utils::one_pole_pole(release_ms, m_sample_rate);
+        detector.m_release_ms = release_ms;
+    }
+}
+
+float MultibandDynamicsImpl::detect(Detector& detector,
+                                    float peak_power) const TANH_NONBLOCKING_FUNCTION {
+    // Hold, then release, on power.
+    if (peak_power >= k_hold_refresh * detector.m_held_power) {
+        detector.m_held_power = std::max(detector.m_held_power, peak_power);
+        detector.m_hold_left = detector.m_hold_samples;
+    } else if (detector.m_hold_left > 0) {
+        --detector.m_hold_left;
+    } else {
+        detector.m_held_power =
+            peak_power + (detector.m_release_pole * (detector.m_held_power - peak_power));
+    }
+    // Attack, on power: fast while the held power lies more than k_fast_attack_db above.
+    const float held_power = detector.m_held_power;
+    const float pole = held_power > k_fast_attack_ratio * detector.m_power
+                           ? std::min(detector.m_attack_pole, m_fast_attack_pole)
+                           : detector.m_attack_pole;
+    detector.m_power = held_power + (pole * (detector.m_power - held_power));
+    // Flushed like EnvelopeFollower, so it never lingers in the subnormal range.
+    if (detector.m_power < k_min_power) { detector.m_power = 0.0f; }
+    if (detector.m_held_power < k_min_power) { detector.m_held_power = 0.0f; }
+    detector.m_level_db = utils::power_to_db(detector.m_power);
+    return detector.m_level_db;
 }
 
 void MultibandDynamicsImpl::read_parameters(uint32_t modulation_offset) TANH_NONBLOCKING_FUNCTION {
@@ -107,20 +143,23 @@ void MultibandDynamicsImpl::read_parameters(uint32_t modulation_offset) TANH_NON
         if (changed) {
             // The new curves start from the gain the band has now, at its level; the difference
             // fades out, from wherever an earlier change's fade has got to.
-            const float level_db = utils::power_to_db(band.m_follower.envelope());
+            const float level_db = band.m_detector.m_level_db;
+            const float fade = floor_fade(level_db);
             const float before_db =
-                curve_db(band.m_curves, level_db) + band.m_curve_offset.get_smoothed_value(0);
+                curve_db(band.m_curves, level_db, fade) + band.m_curve_offset.get_smoothed_value(0);
             band.m_curves = curves;
             band.m_curve_offset.set_current_and_target_value(before_db -
-                                                             curve_db(curves, level_db));
+                                                             curve_db(curves, level_db, fade));
             band.m_curve_offset.set_target_value(0.0f);
         }
         band.m_solo = band_value(Solo, b, modulation_offset) > 0.5f;
         any_solo = any_solo || band.m_solo;
         band.m_gain.set_target_value(band_value(Gain, b, modulation_offset));
-        band.m_makeup.set_target_value(auto_makeup ? -curve_db(band.m_curves, reference_db) : 0.0f);
-        band.m_follower.set_times(band_value(Attack, b, modulation_offset) * time,
-                                  band_value(Release, b, modulation_offset) * time);
+        band.m_makeup.set_target_value(
+            auto_makeup ? -curve_db(band.m_curves, reference_db, floor_fade(reference_db)) : 0.0f);
+        set_detector_times(band.m_detector,
+                           band_value(Attack, b, modulation_offset) * time,
+                           band_value(Release, b, modulation_offset) * time);
         band.m_lookahead.set_delay_samples(lookahead);
     }
     for (Band& band : m_bands) {
@@ -133,7 +172,7 @@ void MultibandDynamicsImpl::prepare(const double& sample_rate,
                                     const size_t& num_channels) {
     BandSplitter::prepare(sample_rate, samples_per_block, num_channels);
     m_sample_rate = sample_rate;
-    m_num_channels = std::min(num_channels, k_max_channels);
+    m_fast_attack_pole = utils::one_pole_pole(k_fast_attack_ms, sample_rate);
     m_band.resize(num_channels, samples_per_block);
     m_input_gains.resize(1, samples_per_block);
     m_amounts.resize(1, samples_per_block);
@@ -145,22 +184,26 @@ void MultibandDynamicsImpl::prepare(const double& sample_rate,
     const auto max_lookahead =
         static_cast<uint32_t>(std::ceil(utils::ms_to_samples(k_max_lookahead_ms, sample_rate)));
     set_max_latency_samples(max_lookahead);
-    for (Band& band : m_bands) {
+    for (size_t b = 0; b < k_num_bands; ++b) {
+        Band& band = m_bands[b];
+        // Times set before are recomputed at this sample rate by read_parameters().
+        band.m_detector.m_attack_ms = -1.0f;
+        band.m_detector.m_release_ms = -1.0f;
+        band.m_detector.m_hold_samples = static_cast<uint32_t>(
+            std::lround(utils::ms_to_samples(k_band_hold_ms[b], sample_rate)));
         band.m_level.reset(sample_rate, k_ramp_seconds);
         band.m_makeup.reset(sample_rate, k_ramp_seconds);
         band.m_gain.reset(sample_rate, k_ramp_seconds);
         band.m_curve_offset.reset(sample_rate, k_ramp_seconds);
-        band.m_follower.prepare(sample_rate);
         band.m_lookahead.set_max_delay_samples(max_lookahead);
         band.m_lookahead.set_crossfade_samples(
             static_cast<size_t>(std::lround(k_ramp_seconds * sample_rate)));
         band.m_lookahead.prepare(sample_rate, samples_per_block, num_channels);
     }
-    for (LevelDetector& detector : m_detectors) {
-        detector.prepare(sample_rate);
-        detector.set_mode(DetectorMode::Peak);
-    }
     read_parameters(0);
+    // The crossovers too, so reset() snaps the splitter to them: otherwise the first block
+    // glides over k_smoothing_seconds from BandSplitter's built-in frequencies.
+    read_crossover_parameters(0);
     reset();
 }
 
@@ -171,7 +214,10 @@ void MultibandDynamicsImpl::reset() TANH_NONBLOCKING_FUNCTION {
     m_output_gain.set_current_and_target_value(m_output_gain.get_target_value());
     for (size_t b = 0; b < k_num_bands; ++b) {
         Band& band = m_bands[b];
-        band.m_follower.reset();
+        band.m_detector.m_held_power = 0.0f;
+        band.m_detector.m_hold_left = 0;
+        band.m_detector.m_power = 0.0f;
+        band.m_detector.m_level_db = utils::k_min_db;
         band.m_lookahead.reset();
         band.m_curve_offset.set_current_and_target_value(0.0f);
         band.m_level.set_current_and_target_value(band.m_level.get_target_value());
@@ -240,28 +286,30 @@ void MultibandDynamicsImpl::process_band_dynamics(thl::core::BufferView band_buf
     Band& band = m_bands[band_index];
     const size_t num_samples = band_buffer.get_num_samples();
     const size_t channels = band_buffer.get_num_channels();
-    const size_t detected = std::min(channels, m_num_channels);
-    const std::span<const float> powers(m_powers.data(), detected);
     const float* input_gains = m_input_gains.get_read_pointer(0);
     const float* amounts = m_amounts.get_read_pointer(0);
     float* gains = m_gains.get_write_pointer(0);
 
     // The gain per sample, from the band as it comes in.
-    float level_db = utils::k_min_db;
+    float level_db = band.m_detector.m_level_db;
     float level = 1.0f;
     for (size_t i = 0; i < num_samples; ++i) {
         const float input_gain = input_gains[i];
 
-        // The channels' mean power after the input gain, through the band's attack and release.
-        for (size_t ch = 0; ch < detected; ++ch) {
-            m_powers[ch] = m_detectors[ch].process(band_buffer.get_read_pointer(ch)[i]);
+        // The channels' largest peak after the input gain, through the band's detector.
+        float peak = 0.0f;
+        for (size_t ch = 0; ch < channels; ++ch) {
+            peak = std::max(peak, std::abs(band_buffer.get_read_pointer(ch)[i]));
         }
-        const float power = link_powers(StereoLink::Average, powers) * input_gain * input_gain;
-        level_db = utils::power_to_db(band.m_follower.process(power));
+        // Clamped, so a huge sample's square cannot overflow and leave the detector NaN.
+        const float peak_gain = std::min(peak * input_gain, k_max_peak);
+        level_db = detect(band.m_detector, peak_gain * peak_gain);
 
+        // Near the noise floor neither the upward gain nor the makeup lifts the band.
+        const float fade = floor_fade(level_db);
         const float curves_db =
-            curve_db(band.m_curves, level_db) + band.m_curve_offset.get_smoothed_value();
-        const float makeup_db = band.m_makeup.get_smoothed_value();
+            curve_db(band.m_curves, level_db, fade) + band.m_curve_offset.get_smoothed_value();
+        const float makeup_db = fade * band.m_makeup.get_smoothed_value();
         band.m_last_gain_db =
             (amounts[i] * (curves_db + makeup_db)) + band.m_gain.get_smoothed_value();
 
