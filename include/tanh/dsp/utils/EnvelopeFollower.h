@@ -15,8 +15,8 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::utils {
  * DspMath.h).
  *
  * The level is whatever the caller detects: an amplitude (|x|, as analysis::Follower) or a power
- * (x², as dynamics::MultibandDynamicsImpl, so that several curves read one envelope). Smoothing
- * the level, not the gain (dynamics::GainSmoother), suits such a shared detector.
+ * (x², so that several curves read one envelope). Smoothing the level, not the gain
+ * (dynamics::GainSmoother), suits such a shared detector.
  *
  * The times come either in ms (set_times(): one-pole time constants, a step reaches 1 - 1/e,
  * 63 %, after one; 0 follows at once) or as per-sample coefficients (set_coefficients(): the
