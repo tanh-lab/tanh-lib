@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <variant>
@@ -17,6 +18,26 @@
 #include "tanh/utils/RealtimeSanitizer.h"
 
 namespace thl::inline THL_ABI_NAMESPACE::modulation {
+
+// The indices of the set flags, in order. Eight flags at a time where they
+// are all clear (most are).
+inline void collect_change_points(const uint8_t* flags,
+                                  size_t size,
+                                  std::vector<uint32_t>& out) TANH_NONBLOCKING_FUNCTION {
+    size_t i = 0;
+    while (i < size) {
+        if (i + 8 <= size) {
+            uint64_t word = 0;
+            std::memcpy(&word, flags + i, sizeof(word));
+            if (word == 0) {
+                i += 8;
+                continue;
+            }
+        }
+        if (flags[i] != 0) { out.push_back(static_cast<uint32_t>(i)); }
+        ++i;
+    }
+}
 
 // Per-voice modulation buffers. Owns flat contiguous storage for additive
 // and/or replace buffers across all voices, plus per-voice change-point state.
@@ -177,11 +198,7 @@ struct VoiceBuffers {
             auto& cp = m_change_points[v];
             cp.clear();
             const size_t base = static_cast<size_t>(v) * m_block_size;
-            for (size_t i = 0; i < m_block_size; ++i) {
-                if (m_change_point_flags_storage[base + i]) {
-                    cp.push_back(static_cast<uint32_t>(i));
-                }
-            }
+            collect_change_points(&m_change_point_flags_storage[base], m_block_size, cp);
         }
     }
 };
@@ -280,9 +297,7 @@ struct MonoBuffers {
     void build_change_points() {
         if (!m_dirty || (!m_has_additive && !m_has_replace)) { return; }
         m_change_points.clear();
-        for (size_t i = 0; i < m_block_size; ++i) {
-            if (m_change_point_flags[i]) { m_change_points.push_back(static_cast<uint32_t>(i)); }
-        }
+        collect_change_points(m_change_point_flags.data(), m_block_size, m_change_points);
     }
 };
 

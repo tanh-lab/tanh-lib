@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -1721,7 +1722,17 @@ struct ReplaceMap {
         if (!m_range) { return src_sample * m_depth_abs; }
         const float value = m_up ? m_min + src_sample * m_depth_abs * (m_max - m_min)
                                  : m_max - src_sample * m_depth_abs * (m_max - m_min);
-        if (m_curve != nullptr) { return m_curve->from_normalized(std::clamp(value, 0.0f, 1.0f)); }
+        if (m_curve != nullptr) {
+            // The curve (a pow() or so) only where the input changed: a
+            // source holds its value between change points.
+            const auto bits = std::bit_cast<uint32_t>(value);
+            if (!m_have_last || bits != m_last_in) {
+                m_last_out = m_curve->from_normalized(std::clamp(value, 0.0f, 1.0f));
+                m_last_in = bits;
+                m_have_last = true;
+            }
+            return m_last_out;
+        }
         return value;
     }
 
@@ -1731,6 +1742,10 @@ struct ReplaceMap {
     float m_max = 1.0f;
     float m_depth_abs = 0.0f;
     const thl::Range* m_curve = nullptr;
+    // The last curve conversion (operator()).
+    mutable uint32_t m_last_in = 0;
+    mutable float m_last_out = 0.0f;
+    mutable bool m_have_last = false;
 };
 
 // Whether no sample of `mask` is set (vectorizes; cheaper than the per-sample
