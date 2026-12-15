@@ -133,12 +133,11 @@ private:
     void render_strings_of_voice(int32_t voice, int32_t num_strings, size_t size);
     void collect_string_voice(int32_t voice, int32_t num_strings, size_t size);
 
-    void render_fm_voice(int32_t voice,
-                         const thl::dsp::resonator::RingsPerformanceState& performance_state,
-                         const thl::dsp::resonator::RingsPatch& patch,
-                         float frequency,
-                         float filter_cutoff,
-                         size_t size);
+    // An FM voice's settings for the block (process_voices() runs them).
+    void prepare_fm_voice(int32_t voice,
+                          const thl::dsp::resonator::RingsPerformanceState& performance_state,
+                          const thl::dsp::resonator::RingsPatch& patch,
+                          float frequency);
 
     inline float squash(float x) const {
         if (x < 0.5f) {

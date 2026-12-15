@@ -329,13 +329,11 @@ void RingsVoiceManager::render_modal_voice(
     r.process(thl::core::ConstBufferView(m_resonator_input.data(), size), out_view, aux_view);
 }
 
-void RingsVoiceManager::render_fm_voice(
+void RingsVoiceManager::prepare_fm_voice(
     int32_t voice,
     const thl::dsp::resonator::RingsPerformanceState& performance_state,
     const thl::dsp::resonator::RingsPatch& patch,
-    float frequency,
-    float /*filter_cutoff*/,
-    size_t size) {
+    float frequency) {
     RingsFmVoice& v = m_fm_voice[voice];
     if (performance_state.m_internal_exciter && voice == m_active_voice &&
         performance_state.m_strum) {
@@ -348,10 +346,6 @@ void RingsVoiceManager::render_fm_voice(
     v.set_feedback_amount(patch.m_position);
     v.set_position(/*patch.m_position*/ 0.0f);
     v.set_damping(patch.m_damping);
-    thl::core::ConstBufferView const in_view(m_resonator_input.data(), size);
-    thl::core::BufferView const out_view(m_out_buffer.data(), size);
-    thl::core::BufferView const aux_view(m_aux_buffer.data(), size);
-    v.process(in_view, out_view, aux_view);
 }
 
 int32_t RingsVoiceManager::prepare_string_voice(
@@ -658,16 +652,51 @@ void RingsVoiceManager::process(const thl::dsp::resonator::RingsPerformanceState
         }
     };
 
-    if (m_model == Modal || m_model == FmVoice) {
+    if (m_model == Modal) {
         for (int32_t voice = 0; voice < m_polyphony; ++voice) {
-            float const frequency = m_prepared[voice].m_frequency;
-            float const filter_cutoff = m_prepared[voice].m_filter_cutoff;
             excite(voice);
-            if (m_model == Modal) {
-                render_modal_voice(voice, performance_state, patch, frequency, filter_cutoff, size);
-            } else {
-                render_fm_voice(voice, performance_state, patch, frequency, filter_cutoff, size);
-            }
+            render_modal_voice(voice,
+                               performance_state,
+                               patch,
+                               m_prepared[voice].m_frequency,
+                               m_prepared[voice].m_filter_cutoff,
+                               size);
+            dispatch(voice);
+        }
+    } else if (m_model == FmVoice && m_polyphony == 1) {
+        excite(0);
+        prepare_fm_voice(0, performance_state, patch, m_prepared[0].m_frequency);
+        m_fm_voice[0].process(thl::core::ConstBufferView(m_resonator_input.data(), size),
+                              thl::core::BufferView(m_out_buffer.data(), size),
+                              thl::core::BufferView(m_aux_buffer.data(), size));
+        dispatch(0);
+    } else if (m_model == FmVoice) {
+        // Every voice's excitation and settings, then the voices interleaved,
+        // then each voice's output.
+        std::array<RingsFmVoice*, k_max_polyphony> voices{};
+        std::array<const float*, k_max_polyphony> inputs{};
+        std::array<float*, k_max_polyphony> outs{};
+        std::array<float*, k_max_polyphony> auxs{};
+        for (int32_t voice = 0; voice < m_polyphony; ++voice) {
+            excite(voice);
+            prepare_fm_voice(voice, performance_state, patch, m_prepared[voice].m_frequency);
+            const auto v = static_cast<size_t>(voice);
+            std::copy_n(m_resonator_input.data(), size, m_voice_input[v].data());
+            voices[v] = &m_fm_voice[v];
+            inputs[v] = m_voice_input[v].data();
+            outs[v] = m_slot_out[v].data();
+            auxs[v] = m_slot_aux[v].data();
+        }
+        RingsFmVoice::process_voices(voices.data(),
+                                     inputs.data(),
+                                     outs.data(),
+                                     auxs.data(),
+                                     static_cast<size_t>(m_polyphony),
+                                     size);
+        for (int32_t voice = 0; voice < m_polyphony; ++voice) {
+            const auto v = static_cast<size_t>(voice);
+            std::copy_n(m_slot_out[v].data(), size, m_out_buffer.data());
+            std::copy_n(m_slot_aux[v].data(), size, m_aux_buffer.data());
             dispatch(voice);
         }
     } else if (!performance_state.m_internal_exciter) {
