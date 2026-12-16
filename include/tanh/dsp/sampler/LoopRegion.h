@@ -135,7 +135,7 @@ struct LoopRegion {
                                   size_t min_frames = 1) {
         float const w = std::isfinite(window) ? std::clamp(window, -1.0f, 1.0f) : 1.0f;
         auto length = static_cast<size_t>(std::abs(w) * static_cast<float>(total_frames));
-        length = std::max(length, std::max<size_t>(1, min_frames));
+        length = std::max({length, size_t{1}, min_frames});
         return from_window_frames(to_frame(start, total_frames),
                                   length,
                                   w < 0.0f,
