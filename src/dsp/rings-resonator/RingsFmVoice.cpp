@@ -30,7 +30,6 @@
 #include <tanh/dsp/rings-resonator/RingsDspFunctions.h>
 #include <tanh/dsp/rings-resonator/RingsFmVoice.h>
 #include <tanh/dsp/utils/DspMath.h>
-#include <tanh/dsp/utils/ParameterInterpolator.h>
 
 #include <algorithm>
 #include <array>
@@ -43,7 +42,6 @@
 namespace thl::inline THL_ABI_NAMESPACE::dsp::synth {
 
 using namespace thl::dsp::utils;
-using ::thl::dsp::utils::ParameterInterpolator;
 
 void RingsFmVoice::prepare(float sample_rate) {
     m_sample_rate = sample_rate;

@@ -140,6 +140,7 @@ TEST(ChangePointScan, FindsEverySetFlagAtAnySize) {
             }
         }
         std::vector<uint32_t> found;
+        found.reserve(size);  // As the matrix reserves its lists.
         detail::collect_set_flags(flags.data(), size, found);
         EXPECT_EQ(found, expected) << "size " << size;
     }

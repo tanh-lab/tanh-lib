@@ -126,7 +126,8 @@ public:
         const Float4 phase_step = (target_increment - m_phase_increment) / n;
         const Float4 gain_step = (target_gain - m_gain) / n;
         const Float4 gain_saw_step = (target_gain_saw - m_gain_saw) / n;
-        Float4 phase_increment = m_phase_increment;
+        // Written only when interpolate_pitch.
+        Float4 phase_increment = m_phase_increment;  // NOLINT(misc-const-correctness)
         Float4 gain = m_gain;
         Float4 gain_saw = m_gain_saw;
 
@@ -145,7 +146,7 @@ public:
             next_sample = zero;
             next_sample_saw = zero;
 
-            Float4 increment = target_increment;
+            Float4 increment = target_increment;  // NOLINT(misc-const-correctness)
             if constexpr (interpolate_pitch) {
                 phase_increment += phase_step;
                 increment = phase_increment;

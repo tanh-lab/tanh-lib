@@ -58,7 +58,7 @@ struct Float4 {
 #if defined(THL_FLOAT4_NEON)
         return Float4(Native(vdupq_n_f32(value)));
 #elif defined(THL_FLOAT4_SSE2)
-        return Float4(Native(_mm_set1_ps(value)));
+        return {Native(_mm_set1_ps(value))};
 #else
         return Float4(Native{value, value, value, value});
 #endif
@@ -75,7 +75,7 @@ struct Float4 {
 #if defined(THL_FLOAT4_NEON)
         return Float4(Native(vld1q_f32(p)));
 #elif defined(THL_FLOAT4_SSE2)
-        return Float4(Native(_mm_loadu_ps(p)));
+        return {Native(_mm_loadu_ps(p))};
 #else
         return Float4(Native{p[0], p[1], p[2], p[3]});
 #endif

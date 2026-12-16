@@ -28,7 +28,9 @@
 
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/dsp/rings-resonator/RingsDsp.h>
+#include <tanh/dsp/rings-resonator/RingsStringSynthOscillator.h>
 #include <tanh/dsp/rings-resonator/RingsStringSynthPart.h>
+#include <tanh/dsp/utils/Float4.h>
 
 #include <algorithm>
 #include <array>
@@ -367,7 +369,7 @@ void RingsStringSynthPart::process(
     std::array<std::array<float, k_num_harmonic_pairs>, k_string_synth_voices> voice_amplitudes{};
     std::array<size_t, k_string_synth_voices> voice_harmonics{};
     std::array<bool, k_string_synth_voices> to_out{};
-    const int32_t num_voices = m_polyphony * chord_size;
+    const size_t num_voices = static_cast<size_t>(m_polyphony) * static_cast<size_t>(chord_size);
     for (int32_t group = 0; group < m_polyphony; ++group) {
         std::array<ChordNote, k_max_chord_size> notes{};
         std::array<float, k_num_harmonic_pairs> harmonics{};
@@ -388,7 +390,8 @@ void RingsStringSynthPart::process(
             note += performance_state.m_fm;
             note += notes[chord_note].m_note;
 
-            const auto voice = static_cast<size_t>(group * chord_size + chord_note);
+            const size_t voice = (static_cast<size_t>(group) * static_cast<size_t>(chord_size)) +
+                                 static_cast<size_t>(chord_note);
             auto& amplitudes = voice_amplitudes[voice];
             for (size_t i = 0; i < k_num_harmonic_pairs; ++i) {
                 amplitudes[i] = notes[chord_note].m_amplitude * harmonics[i];
@@ -410,11 +413,11 @@ void RingsStringSynthPart::process(
     }
 
     assert(size <= m_oscillator_out[0].size());
-    for (size_t bank = 0; bank * 4 < static_cast<size_t>(num_voices); ++bank) {
+    for (size_t bank = 0; bank * 4 < num_voices; ++bank) {
         std::array<float, 4> frequency{};
         for (size_t lane = 0; lane < 4; ++lane) {
             const size_t voice = bank * 4 + lane;
-            if (voice < static_cast<size_t>(num_voices)) { frequency[lane] = frequencies[voice]; }
+            if (voice < num_voices) { frequency[lane] = frequencies[voice]; }
         }
         for (size_t harmonic = 0; harmonic < k_num_harmonics; ++harmonic) {
             std::array<float, 4> gain{};
@@ -422,7 +425,7 @@ void RingsStringSynthPart::process(
             std::array<float, 4> runs{};
             for (size_t lane = 0; lane < 4; ++lane) {
                 const size_t voice = bank * 4 + lane;
-                if (voice >= static_cast<size_t>(num_voices) ||
+                if (voice >= num_voices ||
                     harmonic >= voice_harmonics[voice]) {
                     continue;
                 }
@@ -455,7 +458,7 @@ void RingsStringSynthPart::process(
         // after harmonic.
         for (size_t lane = 0; lane < 4; ++lane) {
             const size_t voice = bank * 4 + lane;
-            if (voice >= static_cast<size_t>(num_voices)) { break; }
+            if (voice >= num_voices) { break; }
             float* const dest = to_out[voice] ? out_ptr : aux_ptr;
             for (size_t harmonic = 0; harmonic < voice_harmonics[voice]; ++harmonic) {
                 const auto& bank_out = m_oscillator_out[harmonic];

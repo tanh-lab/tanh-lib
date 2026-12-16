@@ -20,8 +20,9 @@
 namespace thl::inline THL_ABI_NAMESPACE::modulation {
 
 namespace detail {
-// The indices of the set flags, in order. Eight flags at a time where they
-// are all clear (most are).
+// Appends the indices of the set flags, in order, to `out`, which must have
+// room for them (no allocation). Eight flags at a time where they are all
+// clear (most are).
 inline void collect_set_flags(const uint8_t* flags,
                               size_t size,
                               std::vector<uint32_t>& out) TANH_NONBLOCKING_FUNCTION {
@@ -52,11 +53,9 @@ inline void collect_set_flags(const uint8_t* flags,
 // build_change_points); that's single-threaded from the audio thread's
 // perspective and never collides with the writer.
 struct VoiceBuffers {
-    uint32_t m_num_voices = 0;
     size_t m_block_size = 0;
 
     // ── Additive — only allocated if m_has_additive ─────────────────────
-    bool m_has_additive = false;
     std::vector<float> m_additive_storage;
 
     // Change-point flags are needed whenever either additive or replace is
@@ -67,7 +66,6 @@ struct VoiceBuffers {
     // ── Replace — only allocated if m_has_replace ───────────────────────
     // uint8_t instead of bool: std::vector<bool> is a proxy type and does
     // not support pointer access into its storage.
-    bool m_has_replace = false;
     std::vector<float> m_replace_storage;
     std::vector<uint8_t> m_replace_active_storage;
 
@@ -80,7 +78,6 @@ struct VoiceBuffers {
     // bit 63 set = a live writer wrote this slot; lower 63 bits carry the
     // routing's active_phase_start (live) or last_active_sample (held).
     // Allocated together with the priority buffer.
-    bool m_has_replace_priority = false;
     std::vector<uint32_t> m_replace_priority_storage;
     std::vector<uint64_t> m_replace_freshness_storage;
 
@@ -89,6 +86,12 @@ struct VoiceBuffers {
     // the next clear and the change-point scan skip them.
     bool m_dirty = true;
 
+    // Declared last, with the flags, so the struct has no padding.
+    uint32_t m_num_voices = 0;
+    bool m_has_additive = false;
+    bool m_has_replace = false;
+    bool m_has_replace_priority = false;
+
     VoiceBuffers() = default;
 
     VoiceBuffers(uint32_t num_voices,
@@ -96,8 +99,8 @@ struct VoiceBuffers {
                  bool has_additive,
                  bool has_replace,
                  bool has_replace_priority)
-        : m_num_voices(num_voices)
-        , m_block_size(block_size)
+        : m_block_size(block_size)
+        , m_num_voices(num_voices)
         , m_has_additive(has_additive)
         , m_has_replace(has_replace)
         , m_has_replace_priority(has_replace_priority) {

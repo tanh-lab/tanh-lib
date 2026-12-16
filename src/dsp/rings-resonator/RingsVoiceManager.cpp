@@ -33,6 +33,7 @@
 #include <tanh/dsp/rings-resonator/RingsString.h>
 #include <tanh/dsp/rings-resonator/RingsVoiceManager.h>
 #include <tanh/dsp/utils/DspMath.h>
+#include <tanh/dsp/utils/Float4.h>
 
 #include <algorithm>
 #include <array>
@@ -487,7 +488,8 @@ int32_t RingsVoiceManager::prepare_string_voice(
             m_single_string.set_damping(string_damping);
             continue;
         }
-        const auto slot = static_cast<size_t>(voice * num_strings + string);
+        const size_t slot = (static_cast<size_t>(voice) * static_cast<size_t>(num_strings)) +
+                           static_cast<size_t>(string);
         thl::dsp::resonator::RingsString4& bank = m_strings[slot / 4];
         const size_t lane = slot % 4;
         bank.set_dispersion(dispersion, lane);
@@ -553,7 +555,7 @@ void RingsVoiceManager::render_strings(int32_t num_strings, size_t size) {
 
 void RingsVoiceManager::render_strings_of_voice(int32_t voice, int32_t num_strings, size_t size) {
     using thl::dsp::utils::Float4;
-    const auto first = static_cast<size_t>(voice * num_strings);
+    const size_t first = static_cast<size_t>(voice) * static_cast<size_t>(num_strings);
     const auto last = first + static_cast<size_t>(num_strings);
     // A run of the slots [from, to), each excited by `input`.
     const auto run = [&](size_t from, size_t to, const float* input) {
@@ -601,7 +603,8 @@ void RingsVoiceManager::collect_string_voice(int32_t voice, int32_t num_strings,
     fill(m_out_buffer.begin(), m_out_buffer.begin() + size, 0.0f);
     fill(m_aux_buffer.begin(), m_aux_buffer.begin() + size, 0.0f);
     for (int32_t string = 0; string < num_strings; ++string) {
-        const auto slot = static_cast<size_t>(voice * num_strings + string);
+        const size_t slot = (static_cast<size_t>(voice) * static_cast<size_t>(num_strings)) +
+                           static_cast<size_t>(string);
         for (size_t i = 0; i < size; ++i) {
             m_out_buffer[i] += m_slot_out[slot][i];
             m_aux_buffer[i] += m_slot_aux[slot][i];

@@ -269,19 +269,11 @@ private:
                               std::array<float, k_lanes>& iir_r,
                               std::array<float, k_lanes>& iir_h);
 
-    float m_sample_rate = k_default_sample_rate;
-    std::array<float, k_lanes> m_frequency{};
-    std::array<float, k_lanes> m_dispersion{};
-    std::array<float, k_lanes> m_brightness{};
-    std::array<float, k_lanes> m_damping{};
-    std::array<float, k_lanes> m_position{};
-
     T m_delay = T(0.0f);
     T m_clamped_position = T(0.0f);
     T m_previous_dispersion = T(0.0f);
     T m_previous_damping_compensation = T(0.0f);
 
-    bool m_enable_dispersion = false;
     T m_dispersion_noise = T(0.0f);
 
     T m_src_phase = T(0.0f);
@@ -315,6 +307,15 @@ private:
     // runs 24-sample blocks).
     std::array<std::array<float, k_max_block>, k_lanes> m_block_noise{};
     std::array<size_t, k_lanes> m_block_noise_index{};
+
+    // The per-lane parameters (after the vector members, so no padding).
+    float m_sample_rate = k_default_sample_rate;
+    std::array<float, k_lanes> m_frequency{};
+    std::array<float, k_lanes> m_dispersion{};
+    std::array<float, k_lanes> m_brightness{};
+    std::array<float, k_lanes> m_damping{};
+    std::array<float, k_lanes> m_position{};
+    bool m_enable_dispersion = false;
     bool m_block_noise_live = false;
 };
 
