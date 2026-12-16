@@ -11,7 +11,7 @@ turns slices into playable regions.
 
 ## SliceMap
 
-A `SliceMap` holds up to `k_max_slices` (64) slices as frame boundaries of a
+A `SliceMap` holds up to `k_max_slices` (128) slices as frame boundaries of a
 sample `m_total_frames` long: `m_bounds[0] == 0`, `m_bounds[m_count] == total`,
 strictly ascending. It is trivially copyable with a fixed capacity, so a host can
 hand a whole map to the audio thread by value (a seqlock, an atomic swap of a
@@ -44,13 +44,25 @@ allocates.
 Every threshold is in `TransientSlicer::Settings`. Picking a different count
 only re-runs `pick()`.
 
+`slice_count_for(analysis, sensitivity)` turns an onset sensitivity into a
+count instead: it counts the onsets `pick()` would accept whose strength reaches
+a threshold (0 keeps only the strongest onset, 1 every one) and returns
+onsets + 1, clamped to a count range. `pick(analysis, slice_count_for(analysis,
+s))` then slices at exactly those onsets.
+
 ## Slice space
 
 `SliceSteps.h` implements one way to drive slices from continuous controls.
-With N slices, a position-like value `u` picks slice `floor(u * N)` and a
-marker-like value picks boundary `round(u * N)`, however long each slice is. A
-pad, an LFO or a sequencer sweeping the control therefore steps through slices
-evenly. `region_from_steps(map, start, end, total)` turns two marker values into
-a `sampler::LoopRegion`: the slices between them, reversed when End is before
-Start, one slice when both pick the same boundary. `granular::PositionSprayHead`
-uses the same mapping for its Spray / Tilt window.
+With N slices, a position-like value `u` picks slice `floor(u * N)`, however
+long each slice is. A pad, an LFO or a sequencer sweeping the control therefore
+steps through slices evenly.
+
+`region_from_window(map, start, window, total)` turns a Start value and a signed
+Window into a `sampler::LoopRegion`. Start picks slice `s`; the Window picks a
+run of `k = min(N, floor(|window| * N) + 1)` slices (`slices_of_window()`), so 0
+is one slice and ±1 all of them. A positive Window plays slices `s .. s + k - 1`
+from the start of slice `s`; a negative one plays `s, s - 1, .. s - k + 1`
+backwards from the end of slice `s`. A run past the last (or first) slice wraps
+round the sample, so it always spans `k` slices, and the region re-enters at its
+own start: each run loops whole. `granular::PositionSprayHead` uses the same
+slice mapping for its Spray / Tilt window.
