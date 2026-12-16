@@ -489,7 +489,7 @@ int32_t RingsVoiceManager::prepare_string_voice(
             continue;
         }
         const size_t slot = (static_cast<size_t>(voice) * static_cast<size_t>(num_strings)) +
-                           static_cast<size_t>(string);
+                            static_cast<size_t>(string);
         thl::dsp::resonator::RingsString4& bank = m_strings[slot / 4];
         const size_t lane = slot % 4;
         bank.set_dispersion(dispersion, lane);
@@ -604,7 +604,7 @@ void RingsVoiceManager::collect_string_voice(int32_t voice, int32_t num_strings,
     fill(m_aux_buffer.begin(), m_aux_buffer.begin() + size, 0.0f);
     for (int32_t string = 0; string < num_strings; ++string) {
         const size_t slot = (static_cast<size_t>(voice) * static_cast<size_t>(num_strings)) +
-                           static_cast<size_t>(string);
+                            static_cast<size_t>(string);
         for (size_t i = 0; i < size; ++i) {
             m_out_buffer[i] += m_slot_out[slot][i];
             m_aux_buffer[i] += m_slot_aux[slot][i];

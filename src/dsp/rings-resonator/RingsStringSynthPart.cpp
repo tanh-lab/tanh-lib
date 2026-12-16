@@ -425,10 +425,7 @@ void RingsStringSynthPart::process(
             std::array<float, 4> runs{};
             for (size_t lane = 0; lane < 4; ++lane) {
                 const size_t voice = bank * 4 + lane;
-                if (voice >= num_voices ||
-                    harmonic >= voice_harmonics[voice]) {
-                    continue;
-                }
+                if (voice >= num_voices || harmonic >= voice_harmonics[voice]) { continue; }
                 gain[lane] = voice_amplitudes[voice][harmonic * 2];
                 gain_saw[lane] = voice_amplitudes[voice][harmonic * 2 + 1];
                 runs[lane] = 1.0f;

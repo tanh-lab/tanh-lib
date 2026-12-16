@@ -224,12 +224,13 @@ inline bool lane(Mask4 mask, std::size_t i) {
 }
 
 /// a * b + c, rounded as the compiler rounds that expression on one float:
-/// once (fused) on ARM, where it fuses by default, twice on x86 (SSE2 has no
-/// fused multiply-add). Lanes then match plain-float code bit for bit.
+/// once (fused) on ARM with clang or gcc, which fuse by default, twice with
+/// MSVC (which does not) and on x86 (SSE2 has no fused multiply-add). Lanes
+/// then match plain-float code bit for bit.
 inline Float4 mul_add(Float4 a, Float4 b, Float4 c) {
-#if defined(THL_FLOAT4_NEON)
+#if defined(THL_FLOAT4_NEON) && !(defined(_MSC_VER) && !defined(__clang__))
     return {vfmaq_f32(c.m_v, a.m_v, b.m_v)};
-#elif defined(THL_FLOAT4_SSE2)
+#elif defined(THL_FLOAT4_NEON) || defined(THL_FLOAT4_SSE2)
     return a * b + c;
 #else
     // One expression per lane, so it rounds as mul_add(float) does.

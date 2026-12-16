@@ -147,8 +147,8 @@ void Monitor::moved(const Event& event) noexcept {
     if (event.m_type == EventType::Controller) {
         // A 14-bit controller sends CC n (0 to 31), then CC n + 32 with the fine half:
         // the LSB right after its MSB on the same channel is that control, not one of its own.
-        const std::uint32_t key = (static_cast<std::uint32_t>(event.m_channel & 0xFU) << 8U) |
-                                  (event.m_index & 0x7FU);
+        const std::uint32_t key =
+            (static_cast<std::uint32_t>(event.m_channel & 0xFU) << 8U) | (event.m_index & 0x7FU);
         const bool lsb = event.m_index >= k_first_lsb && event.m_index < 2 * k_first_lsb &&
                          m_previous_controller == key - k_first_lsb;
         m_previous_controller = key;
