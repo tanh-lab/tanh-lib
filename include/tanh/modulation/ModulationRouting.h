@@ -139,6 +139,12 @@ struct ModulationRouting {
     float m_replace_range_min = 0.0f;
     float m_replace_range_max = 1.0f;
     bool m_has_replace_range = false;
+    // The replace range is in the target's normalized units (0 to 1) instead:
+    // the source sweeps it as the parameter's own control does, along the
+    // target's curve, and not in a straight line between two plain values (on a
+    // skewed range the two differ everywhere but at the ends). The routing's
+    // updates take normalized values then too.
+    bool m_replace_range_normalized = false;
 
     // Maximum decimation factor for this routing. The modulation matrix will
     // guarantee at least one change point every max_decimation samples along

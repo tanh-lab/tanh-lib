@@ -35,6 +35,7 @@
 #include <tanh/dsp/filter/Svf.h>
 #include <tanh/dsp/rings-resonator/RingsDsp.h>
 #include <tanh/dsp/rings-resonator/RingsDspFunctions.h>
+#include <tanh/dsp/utils/ParameterInterpolator.h>
 
 #include <algorithm>
 
@@ -51,6 +52,19 @@ public:
     void process(const thl::core::ConstBufferView& in,
                  thl::core::BufferView out,
                  thl::core::BufferView aux);
+
+    /// process() for several voices at once: each with its own input and
+    /// outputs, run interleaved sample by sample (each voice's feedback chain
+    /// overlaps the others' in the CPU), with the same result as one process()
+    /// after the other.
+    /// The most voices process_voices() takes.
+    static constexpr size_t k_max_voices = 4;
+    static void process_voices(RingsFmVoice* const* voices,
+                               const float* const* in,
+                               float* const* out,
+                               float* const* aux,
+                               size_t count,
+                               size_t size);
 
     inline void set_frequency(float frequency) { m_carrier_frequency = frequency; }
 
@@ -83,6 +97,22 @@ public:
 
 private:
     void prepare_coefficients();
+
+    // A block in progress: the ramps (as ParameterInterpolator steps them)
+    // and the oscillator state, kept in locals for the loop.
+    struct Run {
+        thl::dsp::utils::LinearRamp m_carrier_increment;
+        thl::dsp::utils::LinearRamp m_modulator_increment;
+        thl::dsp::utils::LinearRamp m_brightness;
+        thl::dsp::utils::LinearRamp m_feedback_amount;
+        uint32_t m_carrier_phase;
+        uint32_t m_modulator_phase;
+        float m_previous_sample;
+    };
+    Run begin(size_t size);
+    // One sample of the voice.
+    void step(Run& run, float in, float& out, float& aux);
+    void end(const Run& run);
 
     float m_sample_rate = thl::dsp::resonator::k_default_sample_rate;
     float m_carrier_frequency = 0.0f;

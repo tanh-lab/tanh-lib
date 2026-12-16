@@ -307,7 +307,9 @@ public:
     bool update_routing_offset(uint32_t routing_id, float new_offset);
 
     // Set replace range on a routing without schedule rebuild. Thread-safe.
-    // Maps source [0,1] to [range_min, range_max] in plain parameter units.
+    // Maps source [0,1] to [range_min, range_max] in the routing's units: plain
+    // parameter units, or normalized ones for a routing with
+    // m_replace_range_normalized.
     // Only meaningful for Replace/ReplaceHold combine modes.
     // Returns false if the routing was not found.
     bool update_routing_replace_range(std::string_view source_id,
@@ -317,7 +319,8 @@ public:
     bool update_routing_replace_range(uint32_t routing_id, float range_min, float range_max);
 
     // Normalized-[0,1] variant: converts the endpoints to plain units with the
-    // target parameter's Range (cached when the routing was added).
+    // target parameter's Range (cached when the routing was added); a routing
+    // with m_replace_range_normalized keeps them as they are.
     // Callers that already work in normalized coordinates can avoid a
     // separate lookup.
     // Returns false if the routing was not found.

@@ -49,6 +49,9 @@ public:
 
     float value() const { return m_y1 + 0.5f; }
 
+    /// The recurrence coefficient (u[n + 1] = coefficient u[n] - u[n - 1]).
+    [[nodiscard]] float coefficient() const { return m_iir_coefficient; }
+
     float next() {
         const float temp = m_y0;
         m_y0 = m_iir_coefficient * m_y0 - m_y1;

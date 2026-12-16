@@ -7,10 +7,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <iterator>
 #include <list>
@@ -884,6 +886,10 @@ bool ModulationMatrix::update_routing_replace_range_normalized(std::string_view 
     // A routing's target was resolved when it was added: its cached definition is the range.
     const auto target = m_targets.find(target_id);
     if (target == m_targets.end()) { return false; }
+    // A normalized range takes them as they are.
+    if (routing->m_replace_range_normalized) {
+        return update_routing_replace_range_with_lock(*routing, norm_min, norm_max);
+    }
     const Range& range = target->second.m_def.m_range;
     return update_routing_replace_range_with_lock(*routing,
                                                   range.from_normalized(norm_min),
@@ -1253,6 +1259,8 @@ void ModulationMatrix::rebuild_schedule_with_lock() {
         r.m_replace_range_min.store(routing.m_replace_range_min, std::memory_order_relaxed);
         r.m_replace_range_max.store(routing.m_replace_range_max, std::memory_order_relaxed);
         r.m_has_replace_range.store(routing.m_has_replace_range, std::memory_order_relaxed);
+        r.m_replace_range_normalized.store(routing.m_replace_range_normalized,
+                                           std::memory_order_relaxed);
 
         // Size per-voice held state for polyphonic Replace routings. Plain
         // Replace also gets m_held_voice_values sized so the apply helpers
@@ -1676,10 +1684,204 @@ inline float compute_replace_value(const ResolvedRouting& routing,
         const float rmin = routing.m_replace_range_min.load(std::memory_order_relaxed);
         const float rmax = routing.m_replace_range_max.load(std::memory_order_relaxed);
         const float depth_abs = std::abs(raw_depth);
-        if (raw_depth >= 0.0f) { return rmin + src_sample * depth_abs * (rmax - rmin); }
-        return rmax - src_sample * depth_abs * (rmax - rmin);
+        const float value = raw_depth >= 0.0f ? rmin + src_sample * depth_abs * (rmax - rmin)
+                                              : rmax - src_sample * depth_abs * (rmax - rmin);
+        // A normalized range goes through the target's curve to plain units
+        // (clamped: a bipolar source or a depth above 1 must not reach pow() below 0).
+        if (routing.m_replace_range_normalized.load(std::memory_order_relaxed) &&
+            routing.m_target != nullptr && routing.m_target->m_range != nullptr) {
+            return routing.m_target->m_range->from_normalized(std::clamp(value, 0.0f, 1.0f));
+        }
+        return value;
     }
     return src_sample * routing.m_depth_abs_precomputed.load(std::memory_order_relaxed);
+}
+
+// compute_replace_value() with the routing's settings read once, for a whole
+// block: the same arithmetic, in the same order, so the values are the same.
+// (A setting written mid-block lands at the next block instead.)
+struct ReplaceMap {
+    explicit ReplaceMap(const ResolvedRouting& routing) {
+        m_range = routing.m_has_replace_range.load(std::memory_order_relaxed);
+        if (m_range) {
+            const float raw_depth = routing.m_depth.load(std::memory_order_relaxed);
+            m_up = raw_depth >= 0.0f;
+            m_min = routing.m_replace_range_min.load(std::memory_order_relaxed);
+            m_max = routing.m_replace_range_max.load(std::memory_order_relaxed);
+            m_depth_abs = std::abs(raw_depth);
+            if (routing.m_replace_range_normalized.load(std::memory_order_relaxed) &&
+                routing.m_target != nullptr) {
+                m_curve = routing.m_target->m_range;
+            }
+        } else {
+            m_depth_abs = routing.m_depth_abs_precomputed.load(std::memory_order_relaxed);
+        }
+    }
+
+    float operator()(float src_sample) const TANH_NONBLOCKING_FUNCTION {
+        if (!m_range) { return src_sample * m_depth_abs; }
+        const float value = m_up ? m_min + src_sample * m_depth_abs * (m_max - m_min)
+                                 : m_max - src_sample * m_depth_abs * (m_max - m_min);
+        if (m_curve != nullptr) {
+            // The curve (a pow() or so) only where the input changed: a
+            // source holds its value between change points.
+            const auto bits = std::bit_cast<uint32_t>(value);
+            if (!m_have_last || bits != m_last_in) {
+                m_last_out = m_curve->from_normalized(std::clamp(value, 0.0f, 1.0f));
+                m_last_in = bits;
+                m_have_last = true;
+            }
+            return m_last_out;
+        }
+        return value;
+    }
+
+    bool m_range = false;
+    bool m_up = true;
+    float m_min = 0.0f;
+    float m_max = 1.0f;
+    float m_depth_abs = 0.0f;
+    const thl::Range* m_curve = nullptr;
+    // The last curve conversion (operator()).
+    mutable uint32_t m_last_in = 0;
+    mutable float m_last_out = 0.0f;
+    mutable bool m_have_last = false;
+};
+
+// Whether no sample of `mask` is set (vectorizes; cheaper than the per-sample
+// work it lets a resting source skip).
+inline bool none_active(const uint8_t* mask, size_t num_samples) TANH_NONBLOCKING_FUNCTION {
+    uint8_t any = 0;
+    for (size_t i = 0; i < num_samples; ++i) { any |= mask[i]; }
+    return any == 0;
+}
+
+// apply_replace_sample_voice() over a block for one voice of a multi-Replace
+// target (priority and freshness gates): the same writes and the same routing
+// state, kept in locals. `src_active` null: every sample is active.
+inline bool replace_block_multi_voice(const ResolvedRouting& routing,
+                                      const ReplaceMap& map,
+                                      const float* src,
+                                      const uint8_t* src_active,
+                                      float* out,
+                                      uint8_t* out_active,
+                                      uint32_t* priority_buf,
+                                      uint64_t* freshness_buf,
+                                      size_t num_samples,
+                                      uint64_t block_offset,
+                                      uint32_t voice) TANH_NONBLOCKING_FUNCTION {
+    if (voice >= routing.m_held_voice_values.size() ||
+        voice >= routing.m_voice_was_active_prev.size() || num_samples == 0) {
+        return false;
+    }
+    const bool hold = routing.m_combine_mode == CombineMode::ReplaceHold;
+    bool held_active = routing.m_held_voice_active[voice] != 0;
+    float held_value = routing.m_held_voice_values[voice];
+    uint64_t last_active = routing.m_voice_last_active_sample[voice];
+
+    if (src_active != nullptr && none_active(src_active, num_samples)) {
+        // At rest: the edge detector ends low, and only the held value (if
+        // any) competes, with the same priority and freshness all block.
+        routing.m_voice_was_active_prev[voice] = 0;
+        if (!hold || !held_active) { return false; }
+        const uint32_t prio = routing.m_replace_hold_priority;
+        const uint64_t fresh = last_active;
+        for (size_t i = 0; i < num_samples; ++i) {
+            if (prio > priority_buf[i] || (prio == priority_buf[i] && fresh >= freshness_buf[i])) {
+                out[i] = held_value;
+                out_active[i] = 1;
+                priority_buf[i] = prio;
+                freshness_buf[i] = fresh;
+            }
+        }
+        return true;
+    }
+
+    bool was_prev = routing.m_voice_was_active_prev[voice] != 0;
+    uint64_t phase_start = routing.m_voice_active_phase_start[voice];
+    const uint32_t live_prio = routing.m_replace_priority;
+    const uint32_t hold_prio = routing.m_replace_hold_priority;
+    for (size_t i = 0; i < num_samples; ++i) {
+        const bool active = src_active == nullptr || src_active[i] != 0;
+        const uint64_t now = block_offset + i;
+        const bool prev = was_prev;
+        was_prev = active;
+        if (active) {
+            if (!prev) { phase_start = now; }
+            last_active = now;
+            const float value = map(src[i]);
+            const uint64_t fresh = k_live_freshness_bit | phase_start;
+            if (live_prio > priority_buf[i] ||
+                (live_prio == priority_buf[i] && fresh >= freshness_buf[i])) {
+                out[i] = value;
+                out_active[i] = 1;
+                priority_buf[i] = live_prio;
+                freshness_buf[i] = fresh;
+            }
+            held_value = value;
+            held_active = true;
+        } else if (hold && held_active) {
+            const uint64_t fresh = last_active;
+            if (hold_prio > priority_buf[i] ||
+                (hold_prio == priority_buf[i] && fresh >= freshness_buf[i])) {
+                out[i] = held_value;
+                out_active[i] = 1;
+                priority_buf[i] = hold_prio;
+                freshness_buf[i] = fresh;
+            }
+        }
+    }
+    routing.m_voice_was_active_prev[voice] = was_prev ? 1 : 0;
+    routing.m_voice_active_phase_start[voice] = phase_start;
+    routing.m_voice_last_active_sample[voice] = last_active;
+    routing.m_held_voice_values[voice] = held_value;
+    routing.m_held_voice_active[voice] = held_active ? 1 : 0;
+    return true;
+}
+
+// apply_replace_sample() over a block on a single-Replace target (no priority
+// or freshness state): the same writes, with the held state kept in locals.
+// `src_active` null: every sample is active.
+inline bool replace_block_single(const ReplaceMap& map,
+                                 bool hold,
+                                 const float* src,
+                                 const uint8_t* src_active,
+                                 float* out,
+                                 uint8_t* out_active,
+                                 size_t num_samples,
+                                 float& held_value,
+                                 bool& held_active) TANH_NONBLOCKING_FUNCTION {
+    if (num_samples == 0) { return false; }
+    if (src_active == nullptr) {
+        for (size_t i = 0; i < num_samples; ++i) { out[i] = map(src[i]); }
+        std::memset(out_active, 1, num_samples);
+        held_value = out[num_samples - 1];
+        held_active = true;
+        return true;
+    }
+    if (none_active(src_active, num_samples)) {
+        // At rest: only the held value, if any.
+        if (!hold || !held_active) { return false; }
+        std::fill_n(out, num_samples, held_value);
+        std::memset(out_active, 1, num_samples);
+        return true;
+    }
+    float value = held_value;
+    bool active = held_active;
+    for (size_t i = 0; i < num_samples; ++i) {
+        if (src_active[i] != 0) {
+            value = map(src[i]);
+            active = true;
+            out[i] = value;
+            out_active[i] = 1;
+        } else if (hold && active) {
+            out[i] = value;
+            out_active[i] = 1;
+        }
+    }
+    held_value = value;
+    held_active = active;
+    return true;
 }
 
 // GlobalToGlobal: write to mono additive or mono replace buffer.
@@ -1739,6 +1941,7 @@ void apply_routing_global_to_global(const ResolvedRouting& routing,
         }
         const float depth = routing.m_depth_abs_precomputed.load(std::memory_order_relaxed);
         const float offset = routing.m_offset_abs_precomputed.load(std::memory_order_relaxed);
+        mb->m_dirty = true;
         if (source->is_fully_active()) {
             for (size_t i = 0; i < num_samples; ++i) {
                 mb->m_additive_buffer[i] += src_output[i] * depth + offset;
@@ -1757,6 +1960,7 @@ void apply_routing_global_to_global(const ResolvedRouting& routing,
         uint8_t* live_buf = mb->m_has_host_share ? mb->m_replace_live.data() : nullptr;
         const uint8_t* activity = source->output_activity();
         if (live_buf != nullptr) {
+            mb->m_dirty = true;
             for (size_t i = 0; i < num_samples; ++i) {
                 if (activity != nullptr
                         ? activity[i] != 0
@@ -1766,7 +1970,22 @@ void apply_routing_global_to_global(const ResolvedRouting& routing,
                 }
             }
         }
-        if (source->is_fully_active()) {
+        const ReplaceMap map(routing);
+        if (prio_buf == nullptr) {
+            if (replace_block_single(
+                    map,
+                    routing.m_combine_mode == CombineMode::ReplaceHold,
+                    src_output.data(),
+                    source->is_fully_active() ? nullptr : source->get_output_active().data(),
+                    mb->m_replace_buffer.data(),
+                    mb->m_replace_active.data(),
+                    num_samples,
+                    routing.m_held_value,
+                    routing.m_held_mono_active)) {
+                mb->m_dirty = true;
+            }
+        } else if (source->is_fully_active()) {
+            mb->m_dirty = true;
             for (size_t i = 0; i < num_samples; ++i) {
                 apply_replace_sample(routing,
                                      mb->m_replace_buffer.data(),
@@ -1775,10 +1994,11 @@ void apply_routing_global_to_global(const ResolvedRouting& routing,
                                      fresh_buf,
                                      i,
                                      block_offset,
-                                     compute_replace_value(routing, src_output[i]),
+                                     map(src_output[i]),
                                      true);
             }
         } else {
+            mb->m_dirty = true;
             for (size_t i = 0; i < num_samples; ++i) {
                 const bool active = source->get_output_active_at(static_cast<uint32_t>(i));
                 apply_replace_sample(routing,
@@ -1788,7 +2008,7 @@ void apply_routing_global_to_global(const ResolvedRouting& routing,
                                      fresh_buf,
                                      i,
                                      block_offset,
-                                     compute_replace_value(routing, src_output[i]),
+                                     map(src_output[i]),
                                      active);
             }
         }
@@ -1808,6 +2028,7 @@ void apply_routing_scoped_to_scoped(const ResolvedRouting& routing,
         if (!vb->m_has_additive) { return; }
         const float depth = routing.m_depth_abs_precomputed.load(std::memory_order_relaxed);
         const float offset = routing.m_offset_abs_precomputed.load(std::memory_order_relaxed);
+        vb->m_dirty = true;
         if (source->is_fully_active()) {
             for (uint32_t v = 0; v < nv; ++v) {
                 const float* in = source->voice_output(v);
@@ -1826,50 +2047,41 @@ void apply_routing_scoped_to_scoped(const ResolvedRouting& routing,
         }
     } else {
         if (!vb->m_has_replace) { return; }
-        if (source->is_fully_active()) {
-            for (uint32_t v = 0; v < nv; ++v) {
-                const float* in = source->voice_output(v);
-                float* out = vb->replace_voice(v);
-                uint8_t* active = vb->replace_active_voice(v);
-                uint32_t* prio =
-                    vb->m_has_replace_priority ? vb->replace_priority_voice(v) : nullptr;
-                uint64_t* fresh =
-                    vb->m_has_replace_priority ? vb->replace_freshness_voice(v) : nullptr;
-                for (size_t i = 0; i < num_samples; ++i) {
-                    apply_replace_sample_voice(routing,
-                                               out,
-                                               active,
-                                               prio,
-                                               fresh,
-                                               i,
-                                               block_offset,
-                                               compute_replace_value(routing, in[i]),
-                                               true,
-                                               v);
-                }
+        const ReplaceMap map(routing);
+        if (!vb->m_has_replace_priority) {
+            const bool hold = routing.m_combine_mode == CombineMode::ReplaceHold;
+            const uint32_t held_voices =
+                std::min(nv, static_cast<uint32_t>(routing.m_held_voice_values.size()));
+            for (uint32_t v = 0; v < held_voices; ++v) {
+                float held_value = routing.m_held_voice_values[v];
+                bool held_active = routing.m_held_voice_active[v] != 0;
+                vb->m_dirty |= replace_block_single(
+                    map,
+                    hold,
+                    source->voice_output(v),
+                    source->is_fully_active() ? nullptr : source->voice_output_active(v),
+                    vb->replace_voice(v),
+                    vb->replace_active_voice(v),
+                    num_samples,
+                    held_value,
+                    held_active);
+                routing.m_held_voice_values[v] = held_value;
+                routing.m_held_voice_active[v] = held_active ? 1 : 0;
             }
         } else {
             for (uint32_t v = 0; v < nv; ++v) {
-                const float* in = source->voice_output(v);
-                const uint8_t* src_active = source->voice_output_active(v);
-                float* out = vb->replace_voice(v);
-                uint8_t* active = vb->replace_active_voice(v);
-                uint32_t* prio =
-                    vb->m_has_replace_priority ? vb->replace_priority_voice(v) : nullptr;
-                uint64_t* fresh =
-                    vb->m_has_replace_priority ? vb->replace_freshness_voice(v) : nullptr;
-                for (size_t i = 0; i < num_samples; ++i) {
-                    apply_replace_sample_voice(routing,
-                                               out,
-                                               active,
-                                               prio,
-                                               fresh,
-                                               i,
-                                               block_offset,
-                                               compute_replace_value(routing, in[i]),
-                                               src_active[i] != 0,
-                                               v);
-                }
+                vb->m_dirty |= replace_block_multi_voice(
+                    routing,
+                    map,
+                    source->voice_output(v),
+                    source->is_fully_active() ? nullptr : source->voice_output_active(v),
+                    vb->replace_voice(v),
+                    vb->replace_active_voice(v),
+                    vb->replace_priority_voice(v),
+                    vb->replace_freshness_voice(v),
+                    num_samples,
+                    block_offset,
+                    v);
             }
         }
     }
@@ -1887,6 +2099,7 @@ void apply_routing_global_to_scoped(const ResolvedRouting& routing,
         if (!vb->m_has_additive) { return; }
         const float depth = routing.m_depth_abs_precomputed.load(std::memory_order_relaxed);
         const float offset = routing.m_offset_abs_precomputed.load(std::memory_order_relaxed);
+        vb->m_dirty = true;
         if (source->is_fully_active()) {
             for (uint32_t v = 0; v < vb->m_num_voices; ++v) {
                 float* out = vb->additive_voice(v);
@@ -1906,7 +2119,26 @@ void apply_routing_global_to_scoped(const ResolvedRouting& routing,
         }
     } else {
         if (!vb->m_has_replace) { return; }
-        if (source->is_fully_active()) {
+        const ReplaceMap map(routing);
+        if (!vb->m_has_replace_priority) {
+            // One mono held state across the voices, in voice order, as the
+            // per-sample path keeps it.
+            const bool hold = routing.m_combine_mode == CombineMode::ReplaceHold;
+            const uint8_t* src_active =
+                source->is_fully_active() ? nullptr : source->get_output_active().data();
+            for (uint32_t v = 0; v < vb->m_num_voices; ++v) {
+                vb->m_dirty |= replace_block_single(map,
+                                                    hold,
+                                                    src_output.data(),
+                                                    src_active,
+                                                    vb->replace_voice(v),
+                                                    vb->replace_active_voice(v),
+                                                    num_samples,
+                                                    routing.m_held_value,
+                                                    routing.m_held_mono_active);
+            }
+        } else if (source->is_fully_active()) {
+            vb->m_dirty = true;
             for (uint32_t v = 0; v < vb->m_num_voices; ++v) {
                 float* out = vb->replace_voice(v);
                 uint8_t* active = vb->replace_active_voice(v);
@@ -1922,11 +2154,12 @@ void apply_routing_global_to_scoped(const ResolvedRouting& routing,
                                          fresh,
                                          i,
                                          block_offset,
-                                         compute_replace_value(routing, src_output[i]),
+                                         map(src_output[i]),
                                          true);
                 }
             }
         } else {
+            vb->m_dirty = true;
             for (uint32_t v = 0; v < vb->m_num_voices; ++v) {
                 float* out = vb->replace_voice(v);
                 uint8_t* active = vb->replace_active_voice(v);
@@ -1943,7 +2176,7 @@ void apply_routing_global_to_scoped(const ResolvedRouting& routing,
                                          fresh,
                                          i,
                                          block_offset,
-                                         compute_replace_value(routing, src_output[i]),
+                                         map(src_output[i]),
                                          src_act);
                 }
             }
@@ -1975,9 +2208,11 @@ void apply_routing_enabled(const ResolvedRouting& routing, bool enabled) TANH_NO
         mb != nullptr && (mb->m_has_additive || mb->m_has_replace) &&
         !mb->m_change_point_flags.empty()) {
         mb->m_change_point_flags[0] = 1;
+        mb->m_dirty = true;
     }
     if (auto* vb = routing.m_target->m_voice.load(std::memory_order_acquire);
         vb != nullptr && (vb->m_has_additive || vb->m_has_replace)) {
+        vb->m_dirty = true;
         for (uint32_t v = 0; v < vb->m_num_voices; ++v) {
             const size_t base = static_cast<size_t>(v) * vb->m_block_size;
             if (base < vb->m_change_point_flags_storage.size()) {
@@ -1996,6 +2231,7 @@ void apply_modulation_sample_mono(const ResolvedRouting& routing,
                                   uint64_t block_offset) TANH_NONBLOCKING_FUNCTION {
     auto* mb = routing.m_target->m_mono.load(std::memory_order_acquire);
     if (mb == nullptr) { return; }
+    mb->m_dirty = true;
     if (is_chained_mode(routing.m_combine_mode)) {
         if (!mb->m_has_additive) { return; }
         if (!routing.m_chain_buffer.empty()) {
@@ -2058,6 +2294,7 @@ void ModulationMatrix::fold_chains_with_scope(const ProcessingConfig& config,
             clear_chain_samples(chain, num_samples);
             continue;
         }
+        mb->m_dirty = true;
         for (size_t i = 0; i < num_samples; ++i) {
             // The chain starts at 0 (no movement): an Additive routing adds to
             // it, a Multiply routing scales what the ones before it give, so a
@@ -2137,7 +2374,10 @@ void ModulationMatrix::process_source_bulk_with_scope(const ProcessingConfig& co
             if (auto* mb = routing->m_target->m_mono.load(std::memory_order_acquire);
                 mb != nullptr && (mb->m_has_additive || mb->m_has_replace)) {
                 for (const uint32_t cp : source->get_change_points()) {
-                    if (cp < num_samples) { mb->m_change_point_flags[cp] = 1; }
+                    if (cp < num_samples) {
+                        mb->m_change_point_flags[cp] = 1;
+                        mb->m_dirty = true;
+                    }
                 }
             }
         } else if (routing->m_routing_mode == RoutingMode::ScopedToScoped) {
@@ -2148,7 +2388,10 @@ void ModulationMatrix::process_source_bulk_with_scope(const ProcessingConfig& co
                     const auto& vcp = source->get_voice_change_points(v);
                     const size_t base = static_cast<size_t>(v) * vb->m_block_size;
                     for (const uint32_t cp : vcp) {
-                        if (cp < num_samples) { vb->m_change_point_flags_storage[base + cp] = 1; }
+                        if (cp < num_samples) {
+                            vb->m_change_point_flags_storage[base + cp] = 1;
+                            vb->m_dirty = true;
+                        }
                     }
                 }
             }
@@ -2158,6 +2401,7 @@ void ModulationMatrix::process_source_bulk_with_scope(const ProcessingConfig& co
                 // Broadcast mono change points to all voices
                 for (const uint32_t cp : source->get_change_points()) {
                     if (cp >= num_samples) { continue; }
+                    vb->m_dirty = true;
                     for (uint32_t v = 0; v < vb->m_num_voices; ++v) {
                         const size_t base = static_cast<size_t>(v) * vb->m_block_size;
                         vb->m_change_point_flags_storage[base + cp] = 1;
@@ -2233,6 +2477,7 @@ void ModulationMatrix::process_cyclic_with_scope(const ProcessingConfig& config,
                                 routing->m_target->is_in_gesture()) {
                                 continue;
                             }
+                            vb->m_dirty = true;
                             if (is_chained_mode(routing->m_combine_mode)) {
                                 if (!vb->m_has_additive) { continue; }
                                 if (active) {
@@ -2281,7 +2526,10 @@ void ModulationMatrix::process_cyclic_with_scope(const ProcessingConfig& config,
                 if (auto* mb = routing->m_target->m_mono.load(std::memory_order_acquire);
                     mb != nullptr && (mb->m_has_additive || mb->m_has_replace)) {
                     for (const uint32_t cp : source->get_change_points()) {
-                        if (cp < num_samples) { mb->m_change_point_flags[cp] = 1; }
+                        if (cp < num_samples) {
+                            mb->m_change_point_flags[cp] = 1;
+                            mb->m_dirty = true;
+                        }
                     }
                 }
             } else if (routing->m_routing_mode == RoutingMode::ScopedToScoped) {
@@ -2294,6 +2542,7 @@ void ModulationMatrix::process_cyclic_with_scope(const ProcessingConfig& config,
                         for (const uint32_t cp : vcp) {
                             if (cp < num_samples) {
                                 vb->m_change_point_flags_storage[base + cp] = 1;
+                                vb->m_dirty = true;
                             }
                         }
                     }
@@ -2317,6 +2566,8 @@ void ModulationMatrix::apply_routing_change_points_with_scope(const ResolvedRout
     const bool mb_ok = mb != nullptr && (mb->m_has_additive || mb->m_has_replace);
     const bool vb_ok = vb != nullptr && (vb->m_has_additive || vb->m_has_replace);
     if (!mb_ok && !vb_ok) { return; }
+    if (mb_ok) { mb->m_dirty = true; }
+    if (vb_ok) { vb->m_dirty = true; }
     for (size_t i = 0; i < num_samples; ++i) {
         if (routing.m_samples_until_update == 0) {
             if (mb_ok) { mb->m_change_point_flags[i] = 1; }
@@ -2395,6 +2646,7 @@ void apply_host_share(ResolvedTarget& target,
     // Flag-gate (see apply_routing_global_to_global): an old config may still
     // list a target whose new buffer is no longer shared.
     if (mb == nullptr || !mb->m_has_host_share || num_samples == 0) { return; }
+    mb->m_dirty = true;
 
     HostShareState& s = target.m_host_share;
     if (s.m_reset_pending.exchange(false, std::memory_order_acquire)) { s.reset(); }
@@ -2543,6 +2795,7 @@ nlohmann::json  // NOLINT(misc-include-cleaner)
         if (r.m_has_replace_range) {
             obj["replace_range_min"] = r.m_replace_range_min;
             obj["replace_range_max"] = r.m_replace_range_max;
+            if (r.m_replace_range_normalized) { obj["replace_range_normalized"] = true; }
         }
         if (r.m_skip_during_gesture) { obj["skip_during_gesture"] = true; }
         if (r.m_share_with_host) { obj["share_with_host"] = true; }
@@ -2602,6 +2855,7 @@ void ModulationMatrix::from_json(const nlohmann::json& json) {
             r.m_replace_range_min = obj.value("replace_range_min", 0.0f);
             r.m_replace_range_max = obj.value("replace_range_max", 1.0f);
             r.m_has_replace_range = true;
+            r.m_replace_range_normalized = obj.value("replace_range_normalized", false);
         }
         return r;
     };

@@ -14,7 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include <utility>
+#include <vector>
 
 #include "tanh/dsp/rings-resonator/RingsDsp.h"
 #include "tanh/dsp/rings-resonator/RingsPatch.h"
@@ -82,6 +82,10 @@ struct RingsResonatorSynthProcessor::EngineState {
     thl::core::RingBuffer<float> m_input_fifo;
     thl::core::RingBuffer<float> m_output_fifo_odd;
     thl::core::RingBuffer<float> m_output_fifo_even;
+    // A host block's outputs from the FIFOs (max_block_size each).
+    std::vector<float> m_odd_scratch;
+    std::vector<float> m_even_scratch;
+    std::vector<float> m_dry_scratch;
 
     void prepare(double sample_rate, int max_block_size) {
         m_host_sample_rate = sample_rate;
@@ -97,6 +101,9 @@ struct RingsResonatorSynthProcessor::EngineState {
         m_input_fifo.initialise_with_positions(1, max_block_size + k_block_size);
         m_output_fifo_odd.initialise_with_positions(1, max_block_size + k_block_size);
         m_output_fifo_even.initialise_with_positions(1, max_block_size + k_block_size);
+        m_odd_scratch.assign(static_cast<size_t>(max_block_size), 0.0f);
+        m_even_scratch.assign(static_cast<size_t>(max_block_size), 0.0f);
+        m_dry_scratch.assign(static_cast<size_t>(max_block_size), 0.0f);
 
         // 10 ms each way: 5 ms still let the new model's first cycles through
         // with an edge; 10 ms rounds them off without a long gap.
@@ -279,47 +286,48 @@ void RingsResonatorSynthProcessor::process(const thl::core::ConstBufferView& inp
     e.m_odd_even_mix = e.m_odd_even_smoother.skip(num_samples);
     e.m_dry_wet = e.m_dry_wet_smoother.skip(num_samples);
 
-    for (int i = 0; i < num_samples; ++i) { e.m_dry_delay_line.push_sample(0, input_ptr[i]); }
-    for (int i = 0; i < num_samples; ++i) { e.m_input_fifo.push_sample(0, input_ptr[i]); }
+    // The FIFOs a block at a time (push_block() / pop_block() are what the
+    // per-sample calls did, without their per-sample bookkeeping).
+    const auto n = static_cast<size_t>(num_samples);
+    e.m_dry_delay_line.push_block(0, input_ptr, n);
+    e.m_input_fifo.push_block(0, input_ptr, n);
 
     while (e.m_input_fifo.get_available_samples(0) >= k_block_size) {
         std::array<float, k_block_size> block_input;
         std::array<float, k_block_size> block_odd;
         std::array<float, k_block_size> block_even;
 
-        for (float& j : block_input) { j = e.m_input_fifo.pop_sample(0); }
+        e.m_input_fifo.pop_block(0, block_input.data(), k_block_size);
 
         e.render_block(block_input.data(), block_odd.data(), block_even.data());
 
-        for (size_t j = 0; j < k_block_size; ++j) {
-            e.m_output_fifo_odd.push_sample(0, block_odd[j]);
-            e.m_output_fifo_even.push_sample(0, block_even[j]);
-        }
+        e.m_output_fifo_odd.push_block(0, block_odd.data(), k_block_size);
+        e.m_output_fifo_even.push_block(0, block_even.data(), k_block_size);
     }
 
     const float odd_gain = 1.0f - e.m_odd_even_mix;
     const float even_gain = e.m_odd_even_mix;
 
-    for (int i = 0; i < num_samples; ++i) {
-        float odd = 0.0f, even = 0.0f;
-        if (e.m_output_fifo_odd.get_available_samples(0) > 0) {
-            odd = e.m_output_fifo_odd.pop_sample(0);
-        }
-        if (e.m_output_fifo_even.get_available_samples(0) > 0) {
-            even = e.m_output_fifo_even.pop_sample(0);
-        }
-        output_ptr[i] = odd * odd_gain + even * even_gain;
-    }
+    // What there is, then silence (pop_block() fills the rest with zeros).
+    float* const odd = e.m_odd_scratch.data();
+    float* const even = e.m_even_scratch.data();
+    float* const dry = e.m_dry_scratch.data();
+    e.m_output_fifo_odd.pop_block(0, odd, n);
+    e.m_output_fifo_even.pop_block(0, even, n);
+    // The dry path only once it holds more than the latency: the samples above
+    // it, then silence.
+    const size_t dry_available = e.m_dry_delay_line.get_available_samples(0);
+    const auto latency = static_cast<size_t>(e.m_latency);
+    const size_t dry_count = dry_available > latency ? std::min(n, dry_available - latency) : 0;
+    e.m_dry_delay_line.pop_block(0, dry, dry_count);
+    std::fill(dry + dry_count, dry + n, 0.0f);
 
     const float wet_gain = e.m_dry_wet;
     const float dry_gain = 1.0f - e.m_dry_wet;
 
-    for (int i = 0; i < num_samples; ++i) {
-        float dry = 0.0f;
-        if (std::cmp_greater(e.m_dry_delay_line.get_available_samples(0), e.m_latency)) {
-            dry = e.m_dry_delay_line.pop_sample(0);
-        }
-        output_ptr[i] = output_ptr[i] * wet_gain + dry * dry_gain;
+    for (size_t i = 0; i < n; ++i) {
+        output_ptr[i] = odd[i] * odd_gain + even[i] * even_gain;
+        output_ptr[i] = output_ptr[i] * wet_gain + dry[i] * dry_gain;
     }
 }
 

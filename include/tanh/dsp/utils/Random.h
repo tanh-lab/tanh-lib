@@ -12,6 +12,8 @@ public:
     static uint32_t state() { return m_rng_state; }
 
     static void seed(uint16_t seed) { m_rng_state = seed; }
+    /// Back to a state() read earlier (a test replaying the same numbers).
+    static void seed_state(uint32_t state) { m_rng_state = state; }
 
     static uint32_t get_word() {
         m_rng_state = m_rng_state * 1664525u + 1013904223u;

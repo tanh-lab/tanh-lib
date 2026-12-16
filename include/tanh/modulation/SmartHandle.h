@@ -118,6 +118,68 @@ public:
         return load_base();
     }
 
+    // load(offset + i, voice_index) for i in [0, num_samples), into `out`:
+    // the same values, with the buffers looked up once and the curve
+    // conversion only redone where base or modulation changed (they hold
+    // between change points). For a source or a mixer reading a whole run.
+    void load_block(uint32_t offset,
+                    size_t num_samples,
+                    uint32_t voice_index,
+                    T* out) const TANH_NONBLOCKING_FUNCTION {
+        if (!m_target) {
+            for (size_t i = 0; i < num_samples; ++i) { out[i] = load_base(); }
+            return;
+        }
+        const float* replace = nullptr;
+        const uint8_t* replace_active = nullptr;
+        const float* additive = nullptr;
+        size_t available = 0;  // samples the buffers hold from `offset`
+        if (auto* vb = m_target->m_voice.load(std::memory_order_acquire)) {
+            if (vb->m_has_replace) {
+                replace = vb->replace_voice(voice_index);
+                replace_active = vb->replace_active_voice(voice_index);
+            }
+            if (vb->m_has_additive) { additive = vb->additive_voice(voice_index); }
+            available = vb->m_block_size > offset ? vb->m_block_size - offset : 0;
+        } else if (auto* mb = m_target->m_mono.load(std::memory_order_acquire)) {
+            if (mb->m_has_replace) {
+                replace = mb->m_replace_buffer.data();
+                replace_active = mb->m_replace_active.data();
+            }
+            if (mb->m_has_additive) { additive = mb->m_additive_buffer.data(); }
+            available = mb->m_block_size > offset ? mb->m_block_size - offset : 0;
+        } else {
+            for (size_t i = 0; i < num_samples; ++i) { out[i] = load_base(); }
+            return;
+        }
+        // Samples past the buffers (offset + num_samples beyond the block
+        // size) go through load(), as a per-sample read would.
+        const size_t n = std::min(num_samples, available);
+        uint32_t last_base = 0;
+        uint32_t last_mod = 0;
+        bool have_last = false;
+        T last{};
+        for (size_t i = 0; i < n; ++i) {
+            const size_t idx = offset + i;
+            const float base_f = replace_active != nullptr && replace_active[idx]
+                                     ? replace[idx]
+                                     : static_cast<float>(load_base());
+            const float mod = additive != nullptr ? additive[idx] : 0.0f;
+            const auto base_bits = std::bit_cast<uint32_t>(base_f);
+            const auto mod_bits = std::bit_cast<uint32_t>(mod);
+            if (!have_last || base_bits != last_base || mod_bits != last_mod) {
+                last = apply_modulation(base_f, mod);
+                last_base = base_bits;
+                last_mod = mod_bits;
+                have_last = true;
+            }
+            out[i] = last;
+        }
+        for (size_t i = n; i < num_samples; ++i) {
+            out[i] = load(static_cast<uint32_t>(offset + i), voice_index);
+        }
+    }
+
     // Access the mono-change-point list for this parameter's target. Returns
     // nullptr if the target has no mono buffer (unmodulated or poly-only).
     // The returned pointer is valid for the duration of the current RCU block

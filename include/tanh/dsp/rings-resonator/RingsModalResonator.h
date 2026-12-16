@@ -97,7 +97,13 @@ private:
     int32_t m_num_modes = 0;
     bool m_dirty = true;
 
-    std::array<thl::dsp::filter::Svf, k_max_modes> m_f;
+    // The modes' band-pass filters, each a TPT state-variable filter as
+    // thl::dsp::filter::Svf, kept as arrays so four run side by side.
+    std::array<float, k_max_modes> m_g{};
+    std::array<float, k_max_modes> m_r{};
+    std::array<float, k_max_modes> m_h{};
+    std::array<float, k_max_modes> m_state_1{};
+    std::array<float, k_max_modes> m_state_2{};
 };
 
 }  // namespace thl::inline THL_ABI_NAMESPACE::dsp::resonator

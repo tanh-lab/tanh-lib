@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <variant>
@@ -18,6 +19,29 @@
 
 namespace thl::inline THL_ABI_NAMESPACE::modulation {
 
+namespace detail {
+// Appends the indices of the set flags, in order, to `out`, which must have
+// room for them (no allocation). Eight flags at a time where they are all
+// clear (most are).
+inline void collect_set_flags(const uint8_t* flags,
+                              size_t size,
+                              std::vector<uint32_t>& out) TANH_NONBLOCKING_FUNCTION {
+    size_t i = 0;
+    while (i < size) {
+        if (i + 8 <= size) {
+            uint64_t word = 0;
+            std::memcpy(&word, flags + i, sizeof(word));
+            if (word == 0) {
+                i += 8;
+                continue;
+            }
+        }
+        if (flags[i] != 0) { out.push_back(static_cast<uint32_t>(i)); }
+        ++i;
+    }
+}
+}  // namespace detail
+
 // Per-voice modulation buffers. Owns flat contiguous storage for additive
 // and/or replace buffers across all voices, plus per-voice change-point state.
 // Only allocated when at least one polyphonic routing targets this parameter.
@@ -29,11 +53,9 @@ namespace thl::inline THL_ABI_NAMESPACE::modulation {
 // build_change_points); that's single-threaded from the audio thread's
 // perspective and never collides with the writer.
 struct VoiceBuffers {
-    uint32_t m_num_voices = 0;
     size_t m_block_size = 0;
 
     // ── Additive — only allocated if m_has_additive ─────────────────────
-    bool m_has_additive = false;
     std::vector<float> m_additive_storage;
 
     // Change-point flags are needed whenever either additive or replace is
@@ -44,7 +66,6 @@ struct VoiceBuffers {
     // ── Replace — only allocated if m_has_replace ───────────────────────
     // uint8_t instead of bool: std::vector<bool> is a proxy type and does
     // not support pointer access into its storage.
-    bool m_has_replace = false;
     std::vector<float> m_replace_storage;
     std::vector<uint8_t> m_replace_active_storage;
 
@@ -57,9 +78,19 @@ struct VoiceBuffers {
     // bit 63 set = a live writer wrote this slot; lower 63 bits carry the
     // routing's active_phase_start (live) or last_active_sample (held).
     // Allocated together with the priority buffer.
-    bool m_has_replace_priority = false;
     std::vector<uint32_t> m_replace_priority_storage;
     std::vector<uint64_t> m_replace_freshness_storage;
+
+    // Written since the last clear_per_block() (audio thread; the matrix sets
+    // it wherever it writes). Buffers nothing wrote are still all zero, so
+    // the next clear and the change-point scan skip them.
+    bool m_dirty = true;
+
+    // Declared last, with the flags, so the struct has no padding.
+    uint32_t m_num_voices = 0;
+    bool m_has_additive = false;
+    bool m_has_replace = false;
+    bool m_has_replace_priority = false;
 
     VoiceBuffers() = default;
 
@@ -68,8 +99,8 @@ struct VoiceBuffers {
                  bool has_additive,
                  bool has_replace,
                  bool has_replace_priority)
-        : m_num_voices(num_voices)
-        , m_block_size(block_size)
+        : m_block_size(block_size)
+        , m_num_voices(num_voices)
         , m_has_additive(has_additive)
         , m_has_replace(has_replace)
         , m_has_replace_priority(has_replace_priority) {
@@ -148,6 +179,8 @@ struct VoiceBuffers {
     }
 
     void clear_per_block() {
+        if (!m_dirty) { return; }
+        m_dirty = false;
         if (m_has_additive) { std::ranges::fill(m_additive_storage, 0.0f); }
         if (m_has_additive || m_has_replace) {
             std::ranges::fill(m_change_point_flags_storage, uint8_t{0});
@@ -164,16 +197,13 @@ struct VoiceBuffers {
     }
 
     void build_change_points() {
-        if (!m_has_additive && !m_has_replace) { return; }
+        // Not written since the clear: no flag is set and the lists are empty.
+        if (!m_dirty || (!m_has_additive && !m_has_replace)) { return; }
         for (uint32_t v = 0; v < m_num_voices; ++v) {
             auto& cp = m_change_points[v];
             cp.clear();
             const size_t base = static_cast<size_t>(v) * m_block_size;
-            for (size_t i = 0; i < m_block_size; ++i) {
-                if (m_change_point_flags_storage[base + i]) {
-                    cp.push_back(static_cast<uint32_t>(i));
-                }
-            }
+            detail::collect_set_flags(m_change_point_flags_storage.data() + base, m_block_size, cp);
         }
     }
 };
@@ -218,6 +248,9 @@ struct MonoBuffers {
     std::vector<uint8_t> m_change_point_flags;
     std::vector<uint32_t> m_change_points;
 
+    // As VoiceBuffers::m_dirty.
+    bool m_dirty = true;
+
     MonoBuffers() = default;
 
     MonoBuffers(size_t block_size,
@@ -248,6 +281,8 @@ struct MonoBuffers {
     }
 
     void clear_per_block() {
+        if (!m_dirty) { return; }
+        m_dirty = false;
         if (m_has_additive) { std::ranges::fill(m_additive_buffer, 0.0f); }
         if (m_has_additive || m_has_replace) {
             std::ranges::fill(m_change_point_flags, uint8_t{0});
@@ -265,11 +300,9 @@ struct MonoBuffers {
     }
 
     void build_change_points() {
-        if (!m_has_additive && !m_has_replace) { return; }
+        if (!m_dirty || (!m_has_additive && !m_has_replace)) { return; }
         m_change_points.clear();
-        for (size_t i = 0; i < m_block_size; ++i) {
-            if (m_change_point_flags[i]) { m_change_points.push_back(static_cast<uint32_t>(i)); }
-        }
+        detail::collect_set_flags(m_change_point_flags.data(), m_block_size, m_change_points);
     }
 };
 

@@ -105,6 +105,7 @@ void MidiControllerSource::prepare(double sample_rate,
     m_glide_left = 0;
     std::ranges::fill(m_output_buffer, m_current);
     std::ranges::fill(get_output_active(), static_cast<std::uint8_t>(m_active));
+    m_steady = true;
 }
 
 void MidiControllerSource::pre_process_block() {
@@ -116,6 +117,8 @@ void MidiControllerSource::pre_process_block() {
     // What the other threads asked for: another controller, a pickup, or both at once.
     const std::uint64_t binding = m_binding.load(std::memory_order_acquire);
     const std::uint32_t address = address_of(binding);
+    // Something to render this block: a restart, a glide, an event.
+    bool moved = m_glide_left != 0;
     if (binding != m_bound) {
         const bool new_address = address != address_of(m_bound);
         const bool new_request = (binding & k_request_mask) != (m_bound & k_request_mask);
@@ -135,6 +138,7 @@ void MidiControllerSource::pre_process_block() {
             m_pickup = Pickup::FirstLook;
         }
         if (restart) {
+            moved = true;
             if (m_active) { mark(0); }
             m_active = false;
             m_current = 0.0f;
@@ -150,6 +154,7 @@ void MidiControllerSource::pre_process_block() {
         if (!m_active && !picks_up(value)) { continue; }
 
         const std::uint32_t offset = std::max(offset_in_block(event, end), position);
+        moved = true;
         render(position, offset);
         position = offset;
 
@@ -169,11 +174,21 @@ void MidiControllerSource::pre_process_block() {
         }
         mark(offset);
     }
-    render(position, end);
+    if (moved) {
+        render(position, end);
+        m_steady = false;
+    } else if (!m_steady) {
+        // Nothing moved: the whole buffer once, then nothing until something does (a
+        // source that rests costs no rendering, so many of them can wait for a binding).
+        render(0, bs);
+        m_steady = true;
+    }
 
     m_last_output = m_current;
     m_value.store(m_current, std::memory_order_relaxed);
-    m_waiting.store(m_pickup != Pickup::None, std::memory_order_relaxed);
+    // Release: a reader that sees the pickup done (waiting_for_pickup() false)
+    // sees this block's value() too, not one from before the pickup.
+    m_waiting.store(m_pickup != Pickup::None, std::memory_order_release);
 }
 
 void MidiControllerSource::render(std::uint32_t from, std::uint32_t to) {

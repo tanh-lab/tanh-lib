@@ -30,9 +30,11 @@
 #include <tanh/dsp/rings-resonator/RingsDspFunctions.h>
 #include <tanh/dsp/rings-resonator/RingsModalResonator.h>
 #include <tanh/dsp/utils/CosineOscillator.h>
+#include <tanh/dsp/utils/Float4.h>
 #include <tanh/dsp/utils/ParameterInterpolator.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -49,7 +51,8 @@ using ::thl::dsp::utils::ParameterInterpolator;
 void RingsModalResonator::prepare(float sample_rate) {
     m_sample_rate = sample_rate;
 
-    for (auto& i : m_f) { i.reset(); }
+    m_state_1.fill(0.0f);
+    m_state_2.fill(0.0f);
 
     set_frequency(220.0f / m_sample_rate);
     set_structure(0.25f);
@@ -81,7 +84,13 @@ int32_t RingsModalResonator::compute_filters() {
         } else {
             num_modes = i + 1;
         }
-        m_f[i].set_f_q<Approximation::Fast>(partial_frequency, 1.0f + partial_frequency * q);
+        // Svf::set_f_q<Fast>().
+        const auto m = static_cast<size_t>(i);
+        const float g = thl::dsp::filter::OnePole::tan<Approximation::Fast>(partial_frequency);
+        const float r = 1.0f / (1.0f + partial_frequency * q);
+        m_g[m] = g;
+        m_r[m] = r;
+        m_h[m] = 1.0f / (1.0f + r * g + g * g);
         stretch_factor += stiff;
         if (stiff < 0.0f) {
             // Make sure that the partials do not fold back into negative
@@ -115,20 +124,71 @@ void RingsModalResonator::process(const thl::core::ConstBufferView& in,
     }
     int32_t const num_modes = m_num_modes;
 
+    // The modes run in pairs: an even index to out, an odd one to aux (an odd
+    // count runs one more). Four modes at a time; a last pair on its own.
+    const auto modes = static_cast<size_t>((num_modes + 1) & ~1);
+    const size_t quads = modes / 4;
+    const bool tail = (modes & 2U) != 0;
+
     ParameterInterpolator position(m_previous_position, m_position, size);
     while (size--) {
-        CosineOscillator amplitudes;
-        amplitudes.prepare<thl::dsp::utils::CosineOscillatorMode::Approximate>(position.next());
+        // Each mode's pickup amplitude, the CosineOscillator's sequence
+        // u[n + 1] = c u[n] - u[n - 1] (u[0] = 0.5, u[-1] = c / 4, amplitude
+        // u[n] + 0.5), stepped four at a time as u[n + 4] = c4 u[n] - u[n - 4]
+        // with c4 = (c^2 - 2)^2 - 2: four independent chains instead of one
+        // through all the modes.
+        CosineOscillator oscillator;
+        oscillator.prepare<thl::dsp::utils::CosineOscillatorMode::Approximate>(position.next());
+        const float c = oscillator.coefficient();
+        const float u0 = 0.5f;
+        const float um1 = c * 0.25f;
+        const float u1 = c * u0 - um1;
+        const float u2 = c * u1 - u0;
+        const float u3 = c * u2 - u1;
+        const float um2 = c * um1 - u0;
+        const float um3 = c * um2 - um1;
+        const float um4 = c * um3 - um2;
+        const float c2 = c * c - 2.0f;
+        const Float4 c4 = Float4::splat(c2 * c2 - 2.0f);
+        const Float4 half = Float4::splat(0.5f);
+        Float4 u = Float4::set(u0, u1, u2, u3);
+        Float4 u_prev = Float4::set(um4, um3, um2, um1);
 
         float const input = *in_ptr++ * 0.125f;
-        float odd = 0.0f;
-        float even = 0.0f;
-        amplitudes.start();
-        for (int32_t i = 0; i < num_modes;) {
-            odd +=
-                amplitudes.next() * m_f[i++].process<thl::dsp::filter::FilterMode::BandPass>(input);
-            even +=
-                amplitudes.next() * m_f[i++].process<thl::dsp::filter::FilterMode::BandPass>(input);
+        const Float4 in4 = Float4::splat(input);
+        Float4 sum = Float4::splat(0.0f);  // lanes 0, 2: out; 1, 3: aux
+        for (size_t q = 0; q < quads; ++q) {
+            const size_t i = q * 4;
+            const Float4 g = Float4::load(&m_g[i]);
+            const Float4 s1 = Float4::load(&m_state_1[i]);
+            const Float4 s2 = Float4::load(&m_state_2[i]);
+            // Svf::process<BandPass>(), four modes.
+            const Float4 hp =
+                (in4 - Float4::load(&m_r[i]) * s1 - g * s1 - s2) * Float4::load(&m_h[i]);
+            const Float4 bp = g * hp + s1;
+            (g * hp + bp).store(&m_state_1[i]);
+            const Float4 lp = g * bp + s2;
+            (g * bp + lp).store(&m_state_2[i]);
+            sum += (u + half) * bp;
+            const Float4 u_next = c4 * u - u_prev;
+            u_prev = u;
+            u = u_next;
+        }
+        const auto lanes = sum.lanes();
+        float odd = lanes[0] + lanes[2];
+        float even = lanes[1] + lanes[3];
+        if (tail) {
+            const auto amplitude = (u + half).lanes();
+            for (size_t k = 0; k < 2; ++k) {
+                const size_t i = quads * 4 + k;
+                const float hp =
+                    (input - m_r[i] * m_state_1[i] - m_g[i] * m_state_1[i] - m_state_2[i]) * m_h[i];
+                const float bp = m_g[i] * hp + m_state_1[i];
+                m_state_1[i] = m_g[i] * hp + bp;
+                const float lp = m_g[i] * bp + m_state_2[i];
+                m_state_2[i] = m_g[i] * bp + lp;
+                (k == 0 ? odd : even) += amplitude[k] * bp;
+            }
         }
         *out_ptr++ = odd;
         *aux_ptr++ = even;

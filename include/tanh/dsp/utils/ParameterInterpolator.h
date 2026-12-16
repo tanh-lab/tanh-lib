@@ -14,6 +14,9 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::utils {
  */
 class LinearRamp {
 public:
+    /// A ramp standing at 0 (to fill an array before the real ones).
+    LinearRamp() noexcept : LinearRamp(0.0f, 0.0f, 0) {}
+
     /**
      * Create a ramp from `start` to `target` over `size` steps.
      *

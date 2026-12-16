@@ -112,8 +112,10 @@ public:
     /// Ends a pickup that is still waiting: the controller's next move takes over.
     void disarm_pickup() noexcept;
     /// True while an armed pickup has not been reached, for a "move the knob" hint.
+    /// Read it before value(): a pickup the audio thread saw done then comes with that
+    /// block's value (disarm_pickup() clears it without one).
     [[nodiscard]] bool waiting_for_pickup() const noexcept {
-        return m_waiting.load(std::memory_order_relaxed);
+        return m_waiting.load(std::memory_order_acquire);
     }
 
     /// The output at the end of the last block, for a meter.
@@ -146,6 +148,9 @@ private:
     float m_step = 0.0f;             // per sample while gliding
     std::uint32_t m_glide_left = 0;  // samples until the glide reaches m_target
     std::uint32_t m_since_mark = 0;  // samples since the glide's last change point
+    // The whole output buffer holds m_current and the active flag: a block in which
+    // nothing moves leaves it as it is.
+    bool m_steady = false;
     bool m_active = false;
     Pickup m_pickup = Pickup::None;
     float m_pickup_position = 0.0f;

@@ -409,6 +409,102 @@ TEST(ModulationMatrix, ReplaceRange_DepthScalesSource) {
     EXPECT_FLOAT_EQ(handle.load(0), 500.0f);
 }
 
+// A normalized replace range sweeps a skewed target along its curve: the
+// source's middle lands on the middle of the parameter's control, not halfway
+// between the plain endpoints.
+TEST(ModulationMatrix, ReplaceRangeNormalized_FollowsTheTargetsCurve) {
+    thl::State state;
+    const auto range = thl::Range::power_law(0.0f, 1000.0f, 3.0f, 0.0f);
+    state.create("size",
+                 thl::ParameterDefinition::make_float("Size", range, 500.0f).modulatable(true));
+    ModulationMatrix matrix(state);
+
+    ConstSource src;
+    src.m_value = 0.5f;
+
+    matrix.add_source("src", &src);
+    auto handle = matrix.get_smart_handle<float>("size");
+
+    ModulationRouting routing;
+    routing.m_source_id = "src";
+    routing.m_target_id = "size";
+    routing.m_combine_mode = CombineMode::Replace;
+    routing.m_replace_range_min = 0.2f;
+    routing.m_replace_range_max = 0.8f;
+    routing.m_has_replace_range = true;
+    routing.m_replace_range_normalized = true;
+    matrix.add_routing(routing);
+
+    matrix.prepare(k_sample_rate, k_block_size);
+    matrix.process(k_block_size);
+
+    // Normalized 0.2 + 0.5 * 0.6 = 0.5, through the curve: 1000 * 0.5^3 = 125.
+    EXPECT_NEAR(handle.load(0), range.from_normalized(0.5f), 1e-3f);
+    EXPECT_NEAR(handle.load(0), 125.0f, 1e-3f);
+
+    // Inverted too, and the updates take normalized values.
+    EXPECT_TRUE(matrix.update_routing_replace_range_normalized("src", "size", 1.0f, 0.0f));
+    src.m_value = 0.25f;
+    matrix.process(k_block_size);
+    EXPECT_NEAR(handle.load(0), range.from_normalized(0.75f), 1e-3f);
+    EXPECT_TRUE(matrix.update_routing_replace_range("src", "size", 0.0f, 0.5f));
+    src.m_value = 1.0f;
+    matrix.process(k_block_size);
+    EXPECT_NEAR(handle.load(0), range.from_normalized(0.5f), 1e-3f);
+
+    // Outside 0..1 (a bipolar source) it stays on the range, never NaN.
+    src.m_value = -1.0f;
+    matrix.process(k_block_size);
+    EXPECT_FLOAT_EQ(handle.load(0), 0.0f);
+    EXPECT_TRUE(matrix.update_routing_depth("src", "size", 3.0f));
+    src.m_value = 1.0f;
+    matrix.process(k_block_size);
+    EXPECT_FLOAT_EQ(handle.load(0), 1000.0f);
+}
+
+TEST(ModulationMatrix, ReplaceRangeNormalized_SurvivesJson) {
+    thl::State state;
+    state.create(
+        "size",
+        thl::ParameterDefinition::make_float("Size",
+                                             thl::Range::power_law(0.0f, 1000.0f, 3.0f, 0.0f),
+                                             500.0f)
+            .modulatable(true));
+    ModulationMatrix matrix(state);
+    ConstSource src;
+    matrix.add_source("src", &src);
+
+    ModulationRouting routing;
+    routing.m_source_id = "src";
+    routing.m_target_id = "size";
+    routing.m_combine_mode = CombineMode::Replace;
+    routing.m_replace_range_min = 0.2f;
+    routing.m_replace_range_max = 0.8f;
+    routing.m_has_replace_range = true;
+    routing.m_replace_range_normalized = true;
+    matrix.add_routing(routing);
+
+    const auto json = matrix.to_json(false);
+    ASSERT_EQ(json.size(), 1u);
+    EXPECT_TRUE(json[0].value("replace_range_normalized", false));
+
+    ModulationMatrix restored(state);
+    restored.add_source("src", &src);
+    restored.from_json(nlohmann::json{{"modulation_routings", json}});
+    const auto again = restored.to_json(false);
+    ASSERT_EQ(again.size(), 1u);
+    EXPECT_TRUE(again[0].value("replace_range_normalized", false));
+    EXPECT_FLOAT_EQ(again[0].value("replace_range_min", 0.0f), 0.2f);
+
+    // A plain range writes no flag, as before.
+    routing.m_replace_range_normalized = false;
+    routing.m_source_id = "src";
+    ModulationMatrix plain(state);
+    plain.add_source("src", &src);
+    plain.add_routing(routing);
+    EXPECT_FALSE(plain.to_json(false)[0].contains("replace_range_normalized"));
+}
+
 // Negative depth on a replace routing with an explicit range must reverse the
 // direction of the mapping: src=0 → rmax, src=1 → rmin. Regression for a bug
 // where inverted full-range mappings collapsed every source value to rmin.

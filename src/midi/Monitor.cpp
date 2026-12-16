@@ -67,6 +67,7 @@ void Monitor::reset() noexcept TANH_NONBLOCKING_FUNCTION {
     for (auto& value : m_pitch_bend) { value.store(0.0f, std::memory_order_relaxed); }
     for (auto& value : m_pressure) { value.store(0.0f, std::memory_order_relaxed); }
     m_held.store(0, std::memory_order_relaxed);
+    m_previous_controller = k_no_controller;
     for (auto& voice : m_voices) {
         voice.m_note.store(0, std::memory_order_relaxed);
         voice.m_velocity.store(0.0f, std::memory_order_relaxed);
@@ -143,6 +144,18 @@ void Monitor::note(const Event& event, bool on) noexcept {
 void Monitor::moved(const Event& event) noexcept {
     const bool indexed =
         event.m_type == EventType::Controller || event.m_type == EventType::AssignableController;
+    if (event.m_type == EventType::Controller) {
+        // A 14-bit controller sends CC n (0 to 31), then CC n + 32 with the fine half:
+        // the LSB right after its MSB on the same channel is that control, not one of its own.
+        const std::uint32_t key =
+            (static_cast<std::uint32_t>(event.m_channel & 0xFU) << 8U) | (event.m_index & 0x7FU);
+        const bool lsb = event.m_index >= k_first_lsb && event.m_index < 2 * k_first_lsb &&
+                         m_previous_controller == key - k_first_lsb;
+        m_previous_controller = key;
+        if (lsb) { return; }
+    } else {
+        m_previous_controller = k_no_controller;
+    }
     const std::uint64_t serial = (m_last.load(std::memory_order_relaxed) >> 32U) + 1;
     m_last_value.store(event.m_value, std::memory_order_relaxed);
     m_last.store((serial << 32U) | (static_cast<std::uint64_t>(event.m_type) << 24U) |

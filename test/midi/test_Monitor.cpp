@@ -110,6 +110,32 @@ TEST(MidiMonitor, ReportsTheControllerThatMovedLast) {
     EXPECT_EQ(monitor.last_controller().m_serial, 4U);
 }
 
+// A 14-bit controller sends its MSB, then its LSB (CC n + 32): the control is CC n.
+TEST(MidiMonitor, TheLsbOfAFourteenBitControllerCountsAsItsMsb) {
+    Monitor monitor;
+    observe(monitor,
+            {make(EventType::Controller, 3, 1, 0.5f), make(EventType::Controller, 3, 33, 0.2f)});
+    auto last = monitor.last_controller();
+    EXPECT_EQ(last.m_serial, 1U);
+    EXPECT_EQ(last.m_index, 1);
+    EXPECT_FLOAT_EQ(last.m_value, 0.5f);
+
+    // Turning on: every pair is one move of CC 1.
+    observe(monitor,
+            {make(EventType::Controller, 3, 1, 0.6f), make(EventType::Controller, 3, 33, 0.1f)});
+    EXPECT_EQ(monitor.last_controller().m_index, 1);
+    EXPECT_EQ(monitor.last_controller().m_serial, 2U);
+
+    // CC 33 on its own (or after CC 1 of another channel) is a control of its own.
+    observe(monitor, {make(EventType::Controller, 3, 33, 0.4f)});
+    EXPECT_EQ(monitor.last_controller().m_index, 33);
+    observe(monitor,
+            {make(EventType::Controller, 2, 1, 0.4f), make(EventType::Controller, 3, 33, 0.4f)});
+    last = monitor.last_controller();
+    EXPECT_EQ(last.m_index, 33);
+    EXPECT_EQ(last.m_channel, 3);
+}
+
 // Notes, mode messages and RPNs are nothing a parameter is mapped to.
 TEST(MidiMonitor, NotesModeMessagesAndRpnsAreNoControllerMoves) {
     Monitor monitor;

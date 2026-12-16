@@ -5,6 +5,7 @@ add_executable(${PROJECT_NAME})
 
 target_sources(${PROJECT_NAME} PRIVATE
 	test_AdaptivePeakPicker.cpp
+	test_Float4.cpp
 	test_Limiter.cpp
 	test_Resampler.cpp
 	test_LinearSmootherBank.cpp

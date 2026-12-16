@@ -36,7 +36,7 @@
 #include <tanh/dsp/rings-resonator/RingsDsp.h>
 #include <tanh/dsp/rings-resonator/RingsPatch.h>
 #include <tanh/dsp/rings-resonator/RingsPerformanceState.h>
-#include <tanh/dsp/rings-resonator/RingsStringSynthVoice.h>
+#include <tanh/dsp/rings-resonator/RingsStringSynthOscillator.h>
 #include <tanh/dsp/rings-resonator/fx/RingsChorus.h>
 #include <tanh/dsp/rings-resonator/fx/RingsEnsemble.h>
 #include <tanh/dsp/rings-resonator/fx/RingsReverb.h>
@@ -140,7 +140,15 @@ private:
                                 thl::core::BufferView out,
                                 thl::core::BufferView aux);
 
-    std::array<thl::dsp::synth::StringSynthVoice<k_num_harmonics>, k_string_synth_voices> m_voice;
+    // Each voice's oscillators (a fundamental and its octaves), four voices
+    // side by side: m_oscillator[harmonic][voice / 4], lane voice % 4.
+    static constexpr size_t k_voice_banks = (k_string_synth_voices + 3) / 4;
+    std::array<std::array<thl::dsp::synth::StringSynthOscillator4, k_voice_banks>, k_num_harmonics>
+        m_oscillator;
+    // A bank's output per harmonic (so the voices sum in their order).
+    std::array<std::array<thl::dsp::utils::Float4, thl::dsp::resonator::k_max_block_size>,
+               k_num_harmonics>
+        m_oscillator_out;
     std::array<VoiceGroup, k_max_string_synth_polyphony> m_group;
 
     std::array<thl::dsp::filter::Svf, k_num_formants> m_formant_filter;
