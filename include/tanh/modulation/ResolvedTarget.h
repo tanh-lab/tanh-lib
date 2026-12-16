@@ -23,8 +23,8 @@ namespace detail {
 // The indices of the set flags, in order. Eight flags at a time where they
 // are all clear (most are).
 inline void collect_set_flags(const uint8_t* flags,
-                                  size_t size,
-                                  std::vector<uint32_t>& out) TANH_NONBLOCKING_FUNCTION {
+                              size_t size,
+                              std::vector<uint32_t>& out) TANH_NONBLOCKING_FUNCTION {
     size_t i = 0;
     while (i < size) {
         if (i + 8 <= size) {

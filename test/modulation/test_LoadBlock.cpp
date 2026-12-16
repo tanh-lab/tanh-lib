@@ -134,7 +134,7 @@ TEST(ChangePointScan, FindsEverySetFlagAtAnySize) {
         std::vector<uint8_t> flags(size, 0);
         std::vector<uint32_t> expected;
         for (size_t i = 0; i < size; ++i) {
-            if (i % 5 == 3 || i + 1 == size) {
+            if (i % 20 == 3 || i % 20 == 4 || i + 1 == size) {
                 flags[i] = 1;
                 expected.push_back(static_cast<uint32_t>(i));
             }

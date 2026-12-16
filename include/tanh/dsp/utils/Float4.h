@@ -229,8 +229,13 @@ inline bool lane(Mask4 mask, std::size_t i) {
 inline Float4 mul_add(Float4 a, Float4 b, Float4 c) {
 #if defined(THL_FLOAT4_NEON)
     return {vfmaq_f32(c.m_v, a.m_v, b.m_v)};
-#else
+#elif defined(THL_FLOAT4_SSE2)
     return a * b + c;
+#else
+    // One expression per lane, so it rounds as mul_add(float) does.
+    Float4 r = c;
+    for (std::size_t i = 0; i < 4; ++i) { r.m_v[i] = a.m_v[i] * b.m_v[i] + c.m_v[i]; }
+    return r;
 #endif
 }
 
