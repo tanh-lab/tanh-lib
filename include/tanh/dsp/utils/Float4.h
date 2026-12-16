@@ -162,12 +162,12 @@ struct Float4 {
 #define THL_FLOAT4_COMPARE(op, neon, sse) \
     friend Mask4 operator op(Float4 a, Float4 b) { return {sse(a.m_v, b.m_v)}; }
 #else
-#define THL_FLOAT4_COMPARE(op, neon, sse)            \
-    friend Mask4 operator op(Float4 a, Float4 b) {   \
-        return Float4(Native{a.m_v[0] op b.m_v[0],   \
-                             a.m_v[1] op b.m_v[1],   \
-                             a.m_v[2] op b.m_v[2],   \
-                             a.m_v[3] op b.m_v[3]}); \
+#define THL_FLOAT4_COMPARE(op, neon, sse)          \
+    friend Mask4 operator op(Float4 a, Float4 b) { \
+        return Mask4{{a.m_v[0] op b.m_v[0],        \
+                      a.m_v[1] op b.m_v[1],        \
+                      a.m_v[2] op b.m_v[2],        \
+                      a.m_v[3] op b.m_v[3]}};      \
     }
 #endif
     THL_FLOAT4_COMPARE(<, vcltq_f32, _mm_cmplt_ps)
@@ -196,10 +196,8 @@ inline Mask4 operator&&(Mask4 a, Mask4 b) {
 #elif defined(THL_FLOAT4_SSE2)
     return {_mm_and_ps(a.m_v, b.m_v)};
 #else
-    return Float4(Native{a.m_v[0] && b.m_v[0],
-                         a.m_v[1] && b.m_v[1],
-                         a.m_v[2] && b.m_v[2],
-                         a.m_v[3] && b.m_v[3]});
+    return Mask4{
+        {a.m_v[0] && b.m_v[0], a.m_v[1] && b.m_v[1], a.m_v[2] && b.m_v[2], a.m_v[3] && b.m_v[3]}};
 #endif
 }
 

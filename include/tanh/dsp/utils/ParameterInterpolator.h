@@ -14,14 +14,14 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::utils {
  */
 class LinearRamp {
 public:
+    /// A ramp standing at 0 (to fill an array before the real ones).
+    LinearRamp() noexcept : LinearRamp(0.0f, 0.0f, 0) {}
+
     /**
      * Create a ramp from `start` to `target` over `size` steps.
      *
      * When `size` is 0, the increment is 0 and the ramp remains at `start`.
      */
-    /// A ramp standing at 0 (to fill an array before the real ones).
-    LinearRamp() noexcept : LinearRamp(0.0f, 0.0f, 0) {}
-
     LinearRamp(float start, float target, size_t size) noexcept
         : m_current(start)
         , m_increment(size == 0 ? 0.0f : (target - start) / static_cast<float>(size))

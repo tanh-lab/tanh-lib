@@ -152,7 +152,8 @@ public:
             for (size_t i = 0; i < num_samples; ++i) { out[i] = load_base(); }
             return;
         }
-        // Past the buffers (a mono read beyond them): what load() does there.
+        // Samples past the buffers (offset + num_samples beyond the block
+        // size) go through load(), as a per-sample read would.
         const size_t n = std::min(num_samples, available);
         uint32_t last_base = 0;
         uint32_t last_mod = 0;

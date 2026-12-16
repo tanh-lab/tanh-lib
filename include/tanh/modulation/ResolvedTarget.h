@@ -19,9 +19,10 @@
 
 namespace thl::inline THL_ABI_NAMESPACE::modulation {
 
+namespace detail {
 // The indices of the set flags, in order. Eight flags at a time where they
 // are all clear (most are).
-inline void collect_change_points(const uint8_t* flags,
+inline void collect_set_flags(const uint8_t* flags,
                                   size_t size,
                                   std::vector<uint32_t>& out) TANH_NONBLOCKING_FUNCTION {
     size_t i = 0;
@@ -38,6 +39,7 @@ inline void collect_change_points(const uint8_t* flags,
         ++i;
     }
 }
+}  // namespace detail
 
 // Per-voice modulation buffers. Owns flat contiguous storage for additive
 // and/or replace buffers across all voices, plus per-voice change-point state.
@@ -198,7 +200,7 @@ struct VoiceBuffers {
             auto& cp = m_change_points[v];
             cp.clear();
             const size_t base = static_cast<size_t>(v) * m_block_size;
-            collect_change_points(&m_change_point_flags_storage[base], m_block_size, cp);
+            detail::collect_set_flags(m_change_point_flags_storage.data() + base, m_block_size, cp);
         }
     }
 };
@@ -297,7 +299,7 @@ struct MonoBuffers {
     void build_change_points() {
         if (!m_dirty || (!m_has_additive && !m_has_replace)) { return; }
         m_change_points.clear();
-        collect_change_points(m_change_point_flags.data(), m_block_size, m_change_points);
+        detail::collect_set_flags(m_change_point_flags.data(), m_block_size, m_change_points);
     }
 };
 

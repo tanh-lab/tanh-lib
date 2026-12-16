@@ -56,6 +56,7 @@ if(TARGET tanh::State)
 		test_StateParameterBackend.cpp
 		test_Integration.cpp
 		test_PolyphonicModulation.cpp
+		test_LoadBlock.cpp
 		test_ConcurrentRebuild.cpp
 		test_ModulationScope.cpp
 		test_DspFixture_Wavefolder.cpp

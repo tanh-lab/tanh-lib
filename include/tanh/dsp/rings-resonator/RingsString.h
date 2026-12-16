@@ -187,6 +187,9 @@ public:
 
     // Settings per lane (one float string: lane 0), for the next block.
     void set_frequency(float frequency, size_t lane = 0) { m_frequency[lane] = frequency; }
+    // The old glide setter's signature: a float second argument would
+    // silently pick a lane. With glide, call set_frequency_glide().
+    void set_frequency(float frequency, float coefficient) = delete;
     void set_frequency_glide(float frequency, float coefficient, size_t lane = 0) {
         m_frequency[lane] += coefficient * (frequency - m_frequency[lane]);
     }
@@ -306,8 +309,10 @@ private:
     Ramp m_damping_compensation_ramp;
     T m_block_src_ratio = T(1.0f);
     // The block's dispersion noise per lane, drawn in begin_block() in the
-    // order the loop uses it (lane after lane); longer blocks of one float
-    // string draw it live.
+    // order the loop uses it (lane after lane). Blocks longer than
+    // k_max_block draw it live, sample by sample (for four lanes across the
+    // lanes, so not in the order of strings run one after another; Rings
+    // runs 24-sample blocks).
     std::array<std::array<float, k_max_block>, k_lanes> m_block_noise{};
     std::array<size_t, k_lanes> m_block_noise_index{};
     bool m_block_noise_live = false;
