@@ -884,6 +884,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Fixed
 
+- `Range::snap()` lands exactly on the grid when the step divides the range: a bipolar -1..1
+  range with step 0.01 snapped its middle to -2e-8, which a sign test reads as negative (a
+  reversed or mirrored 0). Test: `StateTests.RangeSnapLandsExactlyOnTheGrid`.
+
 - `Monitor::last_controller()` reported the LSB of a 14-bit controller (CC n + 32, sent right
   after CC n), so MIDI learn bound the control's fine half. An LSB right after its MSB on the
   same channel now counts as the MSB's move. Test: `MidiMonitor.TheLsbOfAFourteenBitControllerCountsAsItsMsb`.

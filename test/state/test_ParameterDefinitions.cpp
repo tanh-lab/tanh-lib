@@ -137,6 +137,26 @@ TEST(StateTests, RangeSnap) {
     EXPECT_FLOAT_EQ(5.0f, r.snap(5.0f));
 }
 
+// A step that is not exact in float (0.01) must still land exactly on the
+// grid: a bipolar control's middle is 0, not -2e-8, and a sign test on it
+// (reversed / mirrored) must read it as 0.
+TEST(StateTests, RangeSnapLandsExactlyOnTheGrid) {
+    const Range bipolar = Range::linear(-1.0f, 1.0f, 0.01f);
+    EXPECT_EQ(bipolar.snap(bipolar.from_normalized(0.5f)), 0.0f);
+    EXPECT_FALSE(bipolar.snap(-1e-4f) < 0.0f);  // rounds to the middle, not below it
+    EXPECT_EQ(bipolar.snap(-0.3f), -0.3f);
+    EXPECT_EQ(bipolar.snap(1.0f), 1.0f);
+    EXPECT_EQ(bipolar.snap(-1.0f), -1.0f);
+    const Range unit = Range::linear(0.0f, 1.0f, 0.01f);
+    for (int k = 0; k <= 100; ++k) {
+        EXPECT_EQ(unit.snap(static_cast<float>(k) / 100.0f), static_cast<float>(k / 100.0))
+            << "k=" << k;
+    }
+    // A step that does not divide the range keeps the old grid from m_min.
+    const Range odd = Range::linear(0.0f, 1.0f, 0.3f);
+    EXPECT_FLOAT_EQ(odd.snap(0.5f), 0.6f);
+}
+
 // =============================================================================
 // Parameter definition tests
 // =============================================================================
