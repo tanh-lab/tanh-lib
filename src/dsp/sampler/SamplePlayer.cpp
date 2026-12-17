@@ -14,16 +14,38 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::sampler {
 
 namespace {
 
+bool same_region(const LoopRegion& a, const LoopRegion& b) {
+    return a.m_start == b.m_start && a.m_end == b.m_end && a.m_reverse == b.m_reverse &&
+           a.m_total == b.m_total && a.m_loop_point == b.m_loop_point;
+}
+
+// Linear interpolation at `position` (in [0, frames)) where the frame after
+// the last is the first: a wrapped region reads straight across the seam.
+float read_ring(const SampleView& view, size_t channel, double position) {
+    if (!view.valid() || channel >= view.m_num_channels) { return 0.0f; }
+    size_t const frames = view.m_num_frames;
+    double const pos = std::clamp(position, 0.0, static_cast<double>(frames) - 1e-9);
+    auto const frame_a = std::min(static_cast<size_t>(pos), frames - 1);
+    size_t const frame_b = frame_a + 1 < frames ? frame_a + 1 : 0;
+    auto const frac = static_cast<float>(pos - static_cast<double>(frame_a));
+    const float* data = view.m_channels[channel];
+    return data[frame_a] * (1.0f - frac) + data[frame_b] * frac;
+}
+
 // One frame of `view` at `position`: its own channels, a mono source
 // duplicated into every channel, silence past a multichannel source's own.
+// `ring`: the region wraps, so the sample's end runs into its start.
 void read_source_frame(const SampleView& view,
                        double position,
                        size_t num_channels,
-                       std::array<float, k_max_channels>& frame) {
+                       std::array<float, k_max_channels>& frame,
+                       bool ring) {
     frame.fill(0.0f);
     if (!view.valid()) { return; }
     size_t const own = std::min(view.m_num_channels, num_channels);
-    for (size_t ch = 0; ch < own; ++ch) { frame[ch] = read_clamped(view, ch, position); }
+    for (size_t ch = 0; ch < own; ++ch) {
+        frame[ch] = ring ? read_ring(view, ch, position) : read_clamped(view, ch, position);
+    }
     if (view.m_num_channels == 1) {
         for (size_t ch = 1; ch < num_channels; ++ch) { frame[ch] = frame[0]; }
     }
@@ -52,6 +74,10 @@ void SamplePlayer::reset() {
     m_play_head = 0.0;
     m_fade_remaining = 0;
     m_fade_open = false;
+    m_pending = false;
+    m_joined = false;
+    m_pending_joined = false;
+    m_replan = false;
     for (auto& o : m_outgoing) { o.m_remaining = 0; }
 }
 
@@ -79,13 +105,43 @@ bool SamplePlayer::render(std::span<const SampleView> sources,
         reset();
         return false;
     }
+    if (m_started && blk.m_frames != m_total_frames) {
+        // A new sample of another length: the heads' frames mean nothing in
+        // it. A playing (or retriggered) head restarts rather than finish a
+        // pass past the new end; the old audio is gone, so nothing is parked
+        // (a tail would read the new sample at a stale spot, a held DC value
+        // past its end): it fades in from silence, as after a finished
+        // one-shot, and tails already fading are dropped for the same
+        // reason. The source index is taken as is (no switch crossfade).
+        for (auto& o : m_outgoing) { o.m_remaining = 0; }
+        if (!m_finished || m_restart) {
+            m_restart = true;
+            m_finished = true;
+        }
+        m_source = blk.m_source;
+    }
     // A loop fade in progress holds the region it opened with: End and Loop
     // moving under it would change the blend mid-fade. The new markers land
     // at the wrap (a retrigger closes the fade, so it takes them at once).
-    if (m_started && m_fade_open && !m_restart && m_loop) { blk.m_region = m_region; }
+    const LoopRegion asked = blk.m_region;
+    bool const asked_joined = blk.m_joined;
+    if (m_started && m_fade_open && !m_restart && m_loop) {
+        blk.m_region = m_region;
+        blk.m_joined = m_joined;
+        if (m_pending) {
+            // Keep the region waiting for the wrap current: markers that
+            // moved again (or back) during the fade land as last asked.
+            bool const back = same_region(asked, m_region);
+            m_pending = !back;
+            m_pending_region = asked;
+            m_pending_joined = asked_joined;
+        }
+    } else if (m_started && !m_restart && !m_finished) {
+        blk.m_region = steer_region(blk);
+    }
     begin_or_switch(blk);
     refresh_outgoing_sources(blk);
-    LoopPlan const plan = plan_loop(blk);
+    LoopPlan plan = plan_loop(blk);
 
     Frame frame{};
     for (size_t i = 0; i < num_frames; ++i) {
@@ -99,10 +155,15 @@ bool SamplePlayer::render(std::span<const SampleView> sources,
         mix_outgoing_tails(blk, frame);
         for (size_t ch = 0; ch < blk.m_channels; ++ch) { out[ch][i] = frame[ch]; }
         if (!m_finished) { advance_head(blk, plan); }
+        if (m_replan) {
+            plan = plan_loop(blk);
+            m_replan = false;
+        }
     }
     m_total_frames = blk.m_frames;
     m_block_speed = blk.m_speed;
     m_region = blk.m_region;
+    m_joined = blk.m_joined;
     return true;
 }
 
@@ -127,10 +188,18 @@ bool SamplePlayer::resolve_block(std::span<const SampleView> sources,
     out.m_frames = view.m_num_frames;
     out.m_channels = std::min(num_channels, k_max_channels);
     out.m_joined = false;
-    out.m_region =
-        m_use_region ? m_explicit_region
-                     : m_markers.resolve(view, m_start, m_end, m_loop_marker, m_snap, out.m_joined);
     if (m_use_region) {
+        out.m_region = m_explicit_region;
+    } else if (m_use_window) {
+        out.m_region =
+            m_markers.resolve_window(view, m_start, m_end, m_loop_marker, m_snap, out.m_joined);
+    } else {
+        out.m_region = m_markers.resolve(view, m_start, m_end, m_loop_marker, m_snap, out.m_joined);
+    }
+    if (m_use_region && out.m_region.m_total != out.m_frames) {
+        // A region cut for another length (or none given): fit it into this
+        // sample without wrapping.
+        out.m_region.m_total = 0;
         out.m_region.m_end = std::min(out.m_region.m_end, out.m_frames);
         out.m_region.m_start = std::min(out.m_region.m_start, out.m_region.m_end);
         out.m_region.m_loop_point =
@@ -158,7 +227,7 @@ void SamplePlayer::begin_or_switch(const Block& blk) {
         // Source switch: sources are equal-length and time-aligned, so the
         // head position stays valid; only the waveform is discontinuous.
         bool const old_valid = m_source < blk.m_sources.size() && blk.m_sources[m_source].valid();
-        start_crossfade(m_source, old_valid);
+        start_crossfade(m_source, old_valid, blk.m_region);
         m_source = blk.m_source;
     }
     if (m_restart) {
@@ -171,12 +240,53 @@ void SamplePlayer::begin_or_switch(const Block& blk) {
             // envelope may still be releasing: fade in rather than step.
             m_fade_remaining = m_curve.length();
         } else {
-            start_crossfade(blk.m_source, true);
+            start_crossfade(blk.m_source, true, blk.m_region);
         }
         m_finished = false;
+        m_pending = false;
         m_fade_open = false;
         m_play_head = static_cast<double>(blk.m_region.m_start);
     }
+}
+
+LoopRegion SamplePlayer::steer_region(Block& blk) {
+    // How a region change reaches a head that is already playing (the
+    // "hybrid"): a change that keeps the head inside the region applies at
+    // once; one that would leave the head behind the new exit lets the pass
+    // finish where it started and takes the new region at the wrap — so a
+    // modulated Window never makes the head jump mid-pass. A change of
+    // direction crossfades: the old head fades out the way it was going while
+    // the live head turns round on the same frame.
+    const LoopRegion& next = blk.m_region;
+    if (same_region(next, m_region)) {
+        m_pending = false;
+        return next;
+    }
+    double const v = next.to_virtual(m_region.physical(m_play_head));
+    bool const inside =
+        v >= static_cast<double>(next.m_start) && v < static_cast<double>(next.m_end);
+    if (next.m_reverse != m_region.m_reverse) {
+        start_crossfade(m_source, true, m_region);
+        m_pending = false;
+        if (!inside) {
+            // Turned round outside the new region: enter it at its start
+            // (the crossfade covers the jump). Setting m_region makes the
+            // rebase a no-op.
+            m_region = next;
+            m_play_head = static_cast<double>(next.m_start);
+        }
+        return next;
+    }
+    if (inside || !m_loop) {
+        // One-shot: the head simply ends early (advance_head parks it).
+        m_pending = false;
+        return next;
+    }
+    m_pending_region = next;
+    m_pending_joined = blk.m_joined;
+    m_pending = true;
+    blk.m_joined = m_joined;  // the held pass keeps its own join
+    return m_region;
 }
 
 void SamplePlayer::rebase_to_region(const LoopRegion& region) {
@@ -188,13 +298,12 @@ void SamplePlayer::rebase_to_region(const LoopRegion& region) {
     // a drag or modulation of either marker steps the reversed read position
     // once per block.
     if (region.m_start == m_region.m_start && region.m_end == m_region.m_end &&
-        region.m_reverse == m_region.m_reverse) {
+        region.m_reverse == m_region.m_reverse && region.m_total == m_region.m_total) {
         return;
     }
-    m_play_head = region.physical(m_region.physical(m_play_head));
-    for (auto& o : m_outgoing) {
-        if (o.m_remaining > 0) { o.m_head = region.physical(m_region.physical(o.m_head)); }
-    }
+    // Tails keep their own region (OutgoingHead::m_region), so only the live
+    // head is re-expressed.
+    m_play_head = region.to_virtual(m_region.physical(m_play_head));
     m_region = region;
 }
 
@@ -226,7 +335,7 @@ void SamplePlayer::update_loop_fade(const Block& blk, const LoopPlan& plan) {
     if (!m_loop) {
         // Loop switched off mid-fade: park the blend as it sounds now.
         if (m_fade_open) {
-            start_crossfade(m_source, true);
+            start_crossfade(m_source, true, blk.m_region);
             m_fade_open = false;
         }
         return;
@@ -272,6 +381,7 @@ void SamplePlayer::read_live_frame(const Block& blk, Frame& frame) {
     const SampleView& view = blk.m_sources[blk.m_source];
     if (m_fade_open) {
         read_blend(blk,
+                   blk.m_region,
                    view,
                    m_play_head,
                    m_loop_fade.m_copy_offset,
@@ -279,7 +389,11 @@ void SamplePlayer::read_live_frame(const Block& blk, Frame& frame) {
                    m_loop_fade.m_copy_gain,
                    frame);
     } else {
-        read_source_frame(view, blk.m_region.physical(m_play_head), blk.m_channels, frame);
+        read_source_frame(view,
+                          blk.m_region.physical(m_play_head),
+                          blk.m_channels,
+                          frame,
+                          blk.m_region.wraps());
     }
     if (m_fade_remaining == 0) { return; }
     float const gain_in = m_curve.in_gain(m_fade_remaining);
@@ -288,6 +402,7 @@ void SamplePlayer::read_live_frame(const Block& blk, Frame& frame) {
 }
 
 void SamplePlayer::read_blend(const Block& blk,
+                              const LoopRegion& region,
                               const SampleView& view,
                               double head,
                               double copy_offset,
@@ -295,8 +410,9 @@ void SamplePlayer::read_blend(const Block& blk,
                               float copy_gain,
                               Frame& frame) const {
     Frame copy{};
-    read_source_frame(view, blk.m_region.physical(head), blk.m_channels, frame);
-    read_source_frame(view, blk.m_region.physical(head - copy_offset), blk.m_channels, copy);
+    bool const ring = region.wraps();
+    read_source_frame(view, region.physical(head), blk.m_channels, frame, ring);
+    read_source_frame(view, region.physical(head - copy_offset), blk.m_channels, copy, ring);
     for (size_t ch = 0; ch < blk.m_channels; ++ch) {
         frame[ch] = frame[ch] * head_gain + copy[ch] * copy_gain;
     }
@@ -311,6 +427,7 @@ void SamplePlayer::mix_outgoing_tails(const Block& blk, Frame& frame) {
             const SampleView& view = blk.m_sources[o.m_source];
             if (o.m_copy_gain > 0.0f) {
                 read_blend(blk,
+                           o.m_region,
                            view,
                            o.m_head,
                            o.m_copy_offset,
@@ -318,7 +435,11 @@ void SamplePlayer::mix_outgoing_tails(const Block& blk, Frame& frame) {
                            o.m_copy_gain,
                            tail);
             } else {
-                read_source_frame(view, blk.m_region.physical(o.m_head), blk.m_channels, tail);
+                read_source_frame(view,
+                                  o.m_region.physical(o.m_head),
+                                  blk.m_channels,
+                                  tail,
+                                  o.m_region.wraps());
             }
             for (size_t ch = 0; ch < blk.m_channels; ++ch) { frame[ch] += tail[ch] * gain_out; }
         }
@@ -327,7 +448,7 @@ void SamplePlayer::mix_outgoing_tails(const Block& blk, Frame& frame) {
     }
 }
 
-void SamplePlayer::advance_head(const Block& blk, const LoopPlan& plan) {
+void SamplePlayer::advance_head(Block& blk, const LoopPlan& plan) {
     double const previous = m_play_head;
     m_play_head += blk.m_speed;
     auto const region_end = static_cast<double>(blk.m_region.m_end);
@@ -335,8 +456,27 @@ void SamplePlayer::advance_head(const Block& blk, const LoopPlan& plan) {
     if (!m_loop) {
         // One-shot: park the live head so it rides out the crossfade past
         // End instead of hard-cutting, then fall silent.
-        start_crossfade(blk.m_source, true);
+        start_crossfade(blk.m_source, true, blk.m_region);
         m_finished = true;
+        return;
+    }
+    if (m_pending) {
+        // A held pass ended: park the old head as it sounds and enter the
+        // region asked for at its loop point (its entry when it loops whole).
+        // The rest of this block plays the new region (render() re-plans).
+        start_crossfade(blk.m_source, true, blk.m_region);
+        m_fade_open = false;
+        const LoopRegion& next = m_pending_region;
+        double const overshoot = m_play_head - region_end;
+        blk.m_region = next;
+        blk.m_joined = m_pending_joined;
+        m_region = next;
+        // Enter at the loop point inside the region, carrying the overshoot
+        // (a Loop on End would otherwise read one frame past it).
+        auto const last = static_cast<double>(next.m_end) - 1.0;
+        m_play_head = std::min(static_cast<double>(next.m_loop_point) + overshoot, last);
+        m_pending = false;
+        m_replan = true;
         return;
     }
     // Loop wrap, carrying the fractional overshoot so the seam is
@@ -351,7 +491,7 @@ void SamplePlayer::advance_head(const Block& blk, const LoopPlan& plan) {
     double const overshoot = std::fmod(m_play_head - region_end, loop_size);
     bool const faded_before = m_fade_open && !m_fade_after_wrap;
     bool const fade_after = !faded_before && previous < region_end && plan.m_fade.m_post > 0.0;
-    if (!faded_before && !fade_after) { start_crossfade(blk.m_source, true); }
+    if (!faded_before && !fade_after) { start_crossfade(blk.m_source, true, blk.m_region); }
     m_fade_open = false;
     m_play_head = point + overshoot;
     if (fade_after) {
@@ -359,7 +499,9 @@ void SamplePlayer::advance_head(const Block& blk, const LoopPlan& plan) {
     }
 }
 
-void SamplePlayer::start_crossfade(size_t old_source, bool old_source_valid) {
+void SamplePlayer::start_crossfade(size_t old_source,
+                                   bool old_source_valid,
+                                   const LoopRegion& region) {
     // Park the live head as it sounds right now (including a fade-in still in
     // progress and a loop fade's blend), then restart the live head's fade-in.
     // A free slot is preferred; otherwise the tail closest to done (quietest)
@@ -389,6 +531,7 @@ void SamplePlayer::start_crossfade(size_t old_source, bool old_source_valid) {
     }
     slot->m_source = old_source;
     slot->m_source_valid = old_source_valid;
+    slot->m_region = region;
     slot->m_gain = m_curve.in_gain(m_fade_remaining);
     slot->m_remaining = m_curve.length();
     m_fade_remaining = m_curve.length();

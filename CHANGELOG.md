@@ -583,9 +583,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   - Its building blocks: `SampleView` with `read_clamped` / `read_wrapped`,
     `LoopRegion`, `LoopMarkers` (minimum span, zero-crossing snap, cache),
     `ZeroCrossing.h`, and `LoopCrossfade.h` (`FadeCurve`, `plan_loop_fade`).
-  - `dsp::slicing::SliceMap`: up to 64 slices in frames, trivially copyable for an
+  - `dsp::slicing::SliceMap`: up to 128 slices in frames, trivially copyable for an
     audio-thread handoff, rescaled for sources of another length; `SliceSteps.h`
-    for the slice-space mapping and `region_from_steps`;
+    for the slice-space mapping and `region_from_window`;
     `valid_normalized_bounds` for host edits.
   - `dsp::slicing::TransientSlicer`: offline band-flux transient detection that
     picks N slices, refines boundaries against the audio and falls back to the
@@ -702,9 +702,29 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- The sample region is Start plus a signed Window, with Loop relative to the region
+  (`docs/sphinx/sampler.md`, `slicing.md`):
+  - `sampler::SamplePlayer::set_window(start, window, loop)`: a Window in [-1, 1] is the region's
+    length from Start, negative to play backwards; Loop is 0..1 of the region in playing
+    direction. A region past the sample's end wraps round it (`LoopRegion::wraps()`,
+    `to_virtual()`, `from_window()`, `LoopMarkers::resolve_window()`). `set_markers()` keeps
+    the absolute, non-wrapping Start / End / Loop.
+  - A region change under a playing head no longer moves it mid-pass: it applies at once when
+    the head stays inside the new region, waits for the wrap when the head would be left behind
+    the new exit, and crossfades a change of direction. A new sample of another length restarts
+    the head with a fade-in.
+  - Breaking: `granular::VoiceParams::m_sample_end` is `m_sample_window` and
+    `m_sample_loop_point` is relative to the region; `GrainProcessorImpl::Param::SampleEnd` is
+    `SampleWindow`. `slicing::region_from_steps()` is replaced by `region_from_window()` (a
+    Start slice and a run of `slices_of_window()` slices in either direction, wrapping round
+    the sample).
+  - `slicing::k_max_slices` is 128 (was 64), and `TransientSlicer::slice_count_for()` turns an
+    onset sensitivity into a slice count.
+
 - `thl::dsp::analysis::Follower` (the Rings FM voice's envelope and centroid follower) runs its
   three band detectors on `utils::EnvelopeFollower` instead of its own `slope()` loop, with the
   same coefficients; a detector now flushes to 0 below 1e-30. `band()` is unchanged.
+
 - Licence: more components are Apache-2.0 (SPDX header in every file). Parameters as a whole;
   in DSP the transport (`TransportInfo` and the clocks), `probe/Probe` and
   `utils/{DelayProcessor, Mixer, SmoothedValue, DynamicDelayLine, DspMath}`; in MIDI the
@@ -883,6 +903,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   starts with it.
 
 ### Fixed
+
+- `Range::snap()` lands exactly on the grid when the step divides the range: a bipolar -1..1
+  range with step 0.01 snapped its middle to -2e-8, which a sign test reads as negative (a
+  reversed or mirrored 0). Test: `StateTests.RangeSnapLandsExactlyOnTheGrid`.
 
 - `Monitor::last_controller()` reported the LSB of a 14-bit controller (CC n + 32, sent right
   after CC n), so MIDI learn bound the control's fine half. An LSB right after its MSB on the

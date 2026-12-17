@@ -249,8 +249,20 @@ struct Range {
 
     // ── Quantization ───────────────────────────────────────────────────
 
+    /// The grid point nearest `plain`: m_min + k * m_step. When the step
+    /// divides the range (the usual case), the point is computed as a fraction
+    /// of the range in double, so it lands exactly where it should: a bipolar
+    /// -1..1 range snaps its middle to 0, never to the -2e-8 that
+    /// `k * 0.01f - 1` gives (a step like 0.01 is not exact in float).
     [[nodiscard]] float snap(float plain) const {
         if (m_step <= 0.0f) { return plain; }
+        const double span = static_cast<double>(m_max) - static_cast<double>(m_min);
+        const double steps = std::round(span / static_cast<double>(m_step));
+        if (steps >= 1.0 && std::abs(steps * static_cast<double>(m_step) - span) <= 1e-6 * span) {
+            const double k = std::round((static_cast<double>(plain) - static_cast<double>(m_min)) /
+                                        span * steps);
+            return static_cast<float>(static_cast<double>(m_min) + k / steps * span);
+        }
         return std::round((plain - m_min) / m_step) * m_step + m_min;
     }
 

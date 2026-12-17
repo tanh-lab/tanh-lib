@@ -82,6 +82,20 @@ public:
                                 size_t count,
                                 const core::BufferF* refine = nullptr) const;
 
+    /**
+     * @brief How many slices an onset sensitivity asks for.
+     *
+     * Counts the onsets `pick()` would accept (the same local maxima and
+     * minimum spacing) whose strength reaches a threshold: 0 keeps only the
+     * strongest onset, 1 every one. The count is onsets + 1, clamped to
+     * `min_count..max_count` and to what fits the analysed frames, so
+     * `pick(analysis, slice_count_for(analysis, s))` slices at those onsets.
+     */
+    [[nodiscard]] size_t slice_count_for(const TransientAnalysis& analysis,
+                                         float sensitivity,
+                                         size_t min_count = 2,
+                                         size_t max_count = k_max_slices) const;
+
 private:
     Settings m_settings{};
 };

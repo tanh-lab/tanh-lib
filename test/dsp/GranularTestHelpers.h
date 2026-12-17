@@ -138,6 +138,12 @@ struct PlayerRig {
     RecordingListener m_listener;
     thl::dsp::sampler::SamplePlayer m_player;
     VoiceParams m_params;
+    // Absolute End for the marker path (the player's set_markers()); the
+    // processor itself drives set_window() with m_params.m_sample_window.
+    float m_end{1.0f};
+    // true: drive the player like the processor does (Start, signed Window,
+    // relative Loop); false: absolute Start / End / Loop markers.
+    bool m_window_mode{false};
     std::vector<float> m_out;  // channel 0, everything rendered so far
 
     explicit PlayerRig(std::vector<thl::core::BufferF> banks) {
@@ -160,14 +166,16 @@ struct PlayerRig {
                       std::clamp(m_params.m_sample_index, 0, static_cast<int>(views.size()) - 1));
         size_t const source_channels = views.empty() ? 0 : views[source].m_num_channels;
         if (m_params.m_slicer && !views.empty()) {
-            m_player.set_region(thl::dsp::slicing::region_from_steps(m_params.m_slices,
-                                                                     m_params.m_sample_start,
-                                                                     m_params.m_sample_end,
-                                                                     views[source].m_num_frames));
+            m_player.set_region(thl::dsp::slicing::region_from_window(m_params.m_slices,
+                                                                      m_params.m_sample_start,
+                                                                      m_params.m_sample_window,
+                                                                      views[source].m_num_frames));
+        } else if (m_window_mode) {
+            m_player.set_window(m_params.m_sample_start,
+                                m_params.m_sample_window,
+                                m_params.m_sample_loop_point);
         } else {
-            m_player.set_markers(m_params.m_sample_start,
-                                 m_params.m_sample_end,
-                                 m_params.m_sample_loop_point);
+            m_player.set_markers(m_params.m_sample_start, m_end, m_params.m_sample_loop_point);
         }
         m_player.set_speed(m_params.m_velocity);
         m_player.set_loop(m_params.m_loop);

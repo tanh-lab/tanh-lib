@@ -29,7 +29,8 @@ player.note_on();
 
 // audio thread, per block
 const auto source = thl::dsp::sampler::SampleView::of(buffer);
-player.set_markers(start, end, loop);   // normalised
+player.set_markers(start, end, loop);   // normalised, absolute
+// or: player.set_window(start, window, loop);  // signed length, relative Loop
 player.set_speed(1.0f);
 player.set_loop(true);
 player.set_snap(true);
@@ -53,6 +54,28 @@ A Loop marker outside the region, or parked on its exit, loops the whole region
 from its entry. A UI that clamps Loop into [Start, End] parks it on End when
 the markers are squeezed together, and that must not leave a one-frame loop.
 
+### Start, Window and a relative Loop
+
+`set_window(start, window, loop)` describes the same region from its entry:
+Start, a signed Window in [-1, 1] (its length as a fraction of the sample,
+negative to play backwards from Start) and a Loop in [0, 1] of the region,
+measured in playing direction. Moving Start then moves the whole region, and
+Loop keeps its place inside it.
+
+A Window that reaches past the sample's end (or, backwards, below its start)
+wraps round: the region keeps its length and the head reads straight across the
+seam (`LoopRegion::wraps()`; `physical()` folds the position into the sample).
+The absolute markers of `set_markers()` never wrap.
+
+### Changing the region under a playing head
+
+A change that keeps the head inside the new region applies at once. One that
+would leave the head behind the new exit (a Window that shrinks below the head)
+does not make the head jump: the pass finishes where it started, and the head
+enters the new region at the wrap. A change of direction crossfades, the old
+direction fading out under the new one. With loop off, the head simply ends
+early. A new sample of another length restarts the head, fading in from silence.
+
 `set_region()` bypasses markers entirely, for hosts that resolve regions
 themselves (e.g. from a `slicing::SliceMap`, see [slicing](slicing.md)).
 
@@ -71,8 +94,9 @@ hardware sampler does:
 
 Each fade is at most half the loop body and at most `m_crossfade_seconds` of
 playback. The minimum loop body (`m_min_loop_seconds`) keeps it from shrinking
-to nothing. While a fade runs the region is held and marker moves land at the
-wrap.
+to nothing. While a fade runs the region is held; a change asked for meanwhile
+applies when the fade closes, or at the wrap if a region was already waiting
+there.
 
 The fade is equal-power, except when both ends of the jump sit on upward zero
 crossings (snap on and a crossing found). The two reads are then in phase, and
@@ -94,8 +118,9 @@ period away.
 
 `render()` takes a span of alternative sources and the index to play. Sources
 must be equal-length and time-aligned (see [pitch banks](pitch.md)). Switching
-keeps the head position and crossfades. A retrigger, a source switch, End moved
-behind the head and a one-shot reaching End all park a copy of the head in a
+keeps the head position and crossfades. A retrigger, a source switch, a change
+of direction, a held pass entering its waiting region and a one-shot reaching
+End all park a copy of the head in a
 pool of three outgoing heads. Those fade out while the live head fades back in;
 a fourth discontinuity inside a fade steals the quietest tail.
 

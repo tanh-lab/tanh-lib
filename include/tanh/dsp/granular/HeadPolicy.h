@@ -16,15 +16,19 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::granular {
 // pick_start's "trigger nothing" answer (a one-shot scan that is over).
 inline constexpr FramePos k_no_grain = -1;
 
-/// What a head policy reads each block. Markers and Position are normalised
-/// [0, 1]; Tilt is [-1, 1]; Spray is [-1, 1] (width |Spray|, negative reads
-/// Position mode's grains backwards). A non-null `m_slices` (a valid map) reads Start /
-/// End / Position in slice space (see slicing/SliceSteps.h).
+/// What a head policy reads each block. Start and Position are normalised
+/// [0, 1]; Window is [-1, 1] (|Window| of the sample from Start, negative
+/// plays backwards, past the sample's end it wraps round); Loop is [0, 1] of
+/// the region in playing direction; Tilt is [-1, 1]; Spray is [-1, 1] (width
+/// |Spray|, negative reads Position mode's grains backwards). A non-null
+/// `m_slices` (a valid map) reads Start / Window / Position in slice space
+/// (see slicing/SliceSteps.h).
 struct HeadInputs {
     float m_start{0.0f};
-    float m_end{1.0f};
+    float m_window{1.0f};
     float m_loop_point{0.0f};
-    bool m_loop{true};  ///< Scan: loop (true) or one pass (false).
+    size_t m_min_frames{1};  ///< Shortest region (a Window near 0).
+    bool m_loop{true};       ///< Scan: loop (true) or one pass (false).
     float m_position{0.0f};
     float m_spray{0.0f};
     float m_tilt{0.0f};
@@ -89,9 +93,13 @@ class LoopScanHead final : public HeadPolicy {
 public:
     LoopRegion region(size_t total_frames, const HeadInputs& p) const override {
         if (p.m_slices != nullptr) {
-            return slicing::region_from_steps(*p.m_slices, p.m_start, p.m_end, total_frames);
+            return slicing::region_from_window(*p.m_slices, p.m_start, p.m_window, total_frames);
         }
-        return LoopRegion::from_normalized(p.m_start, p.m_end, p.m_loop_point, total_frames);
+        return LoopRegion::from_window(p.m_start,
+                                       p.m_window,
+                                       p.m_loop_point,
+                                       total_frames,
+                                       p.m_min_frames);
     }
 
     FramePos pick_start(const LoopRegion& region,

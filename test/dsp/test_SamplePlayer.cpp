@@ -13,12 +13,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <utility>
 #include <vector>
 
 #include "GranularTestHelpers.h"
 
 using namespace granular_test;
+using thl::dsp::sampler::FramePos;
 using thl::dsp::sampler::LoopRegion;
 
 TEST(SamplePlayer, LoopWrapIsExactEqualPowerCrossfade) {
@@ -27,7 +29,7 @@ TEST(SamplePlayer, LoopWrapIsExactEqualPowerCrossfade) {
     // reads 3800 frames behind), so at End it already reads what follows
     // Loop and the jump is silent. Nothing past End is ever read.
     PlayerRig rig({make_ramp(1, 10000)});
-    rig.m_params.m_sample_end = 0.48f;
+    rig.m_end = 0.48f;
     rig.m_params.m_sample_loop_point = 0.1f;
     rig.render(6016);
 
@@ -48,7 +50,7 @@ TEST(SamplePlayer, RetriggerInsideLoopFadeParksTheBlend) {
     // keeps the blend it had (head and copy at their frozen gains) while it
     // fades out; the live head restarts at Start.
     PlayerRig rig({make_ramp(1, 10000)});
-    rig.m_params.m_sample_end = 0.48f;
+    rig.m_end = 0.48f;
     rig.m_params.m_sample_loop_point = 0.1f;
     rig.render(4320 + 224);
     rig.m_player.note_on();
@@ -71,10 +73,10 @@ TEST(SamplePlayer, MarkerMoveInsideLoopFadeWaitsForTheWrap) {
     // End moves from 4800 to 4600 while the fade toward 4800 runs: the fade
     // finishes against the old End, the next pass loops at the new one.
     PlayerRig rig({make_ramp(1, 10000)});
-    rig.m_params.m_sample_end = 0.48f;
+    rig.m_end = 0.48f;
     rig.m_params.m_sample_loop_point = 0.1f;
     rig.render(4416);
-    rig.m_params.m_sample_end = 0.46f;
+    rig.m_end = 0.46f;
     rig.render(4096);
 
     for (size_t k = 96; k < k_fade; ++k) {
@@ -193,7 +195,7 @@ TEST(SamplePlayer, LoopBodyFloorAndFadeFitTheLoop) {
     // Region [0, 500) with Loop at 490: the loop body is floored to 2 ms
     // (96 frames, Loop 404) and the fade shrinks to half the body (48).
     PlayerRig rig({make_ramp(1, 10000)});
-    rig.m_params.m_sample_end = 0.05f;
+    rig.m_end = 0.05f;
     rig.m_params.m_sample_loop_point = 0.049f;
     rig.render(1024);
     for (size_t k = 0; k < 48; ++k) {
@@ -212,7 +214,7 @@ TEST(SamplePlayer, LoopSnapWithoutCrossingsKeepsEqualPower) {
     // Loop Snap on, but a ramp has no zero crossing to snap to: the join is
     // not in phase, so the loop fade stays equal-power.
     PlayerRig rig({make_ramp(1, 10000)});
-    rig.m_params.m_sample_end = 0.48f;
+    rig.m_end = 0.48f;
     rig.m_params.m_sample_loop_point = 0.1f;
     rig.m_params.m_loop_snap = true;
     rig.render(4864);
@@ -236,7 +238,7 @@ TEST(SamplePlayer, LoopSnapJudgesThePhaseAtTheRealReentry) {
     banks.push_back(std::move(signed_ramp));
     PlayerRig rig(std::move(banks));
     rig.m_params.m_sample_start = 0.1f;
-    rig.m_params.m_sample_end = 0.6f;
+    rig.m_end = 0.6f;
     rig.m_params.m_sample_loop_point = 0.6f;
     rig.m_params.m_loop_snap = true;
     rig.render(5056);
@@ -252,7 +254,7 @@ TEST(SamplePlayer, LoopAtSampleStartFadesAfterTheWrap) {
     // fade runs after the wrap instead — the head restarts at 0 under a copy
     // carrying on past End (96 + k) that fades out over half the body (48).
     PlayerRig rig({make_ramp(1, 10000)});
-    rig.m_params.m_sample_end = 0.0096f;
+    rig.m_end = 0.0096f;
     rig.render(256);
     for (size_t n = 0; n < 96; ++n) {
         ASSERT_NEAR(rig.m_out[n], static_cast<float>(n), 1e-3f) << "n=" << n;
@@ -275,7 +277,7 @@ TEST(SamplePlayer, StartOnEndStillPlaysTheMinimumSpan) {
     // forwards from Start instead.
     PlayerRig rig({make_ramp(1, 10000)});
     rig.m_params.m_sample_start = 0.5f;
-    rig.m_params.m_sample_end = 0.5f;
+    rig.m_end = 0.5f;
     rig.render(256);
     for (size_t n = 0; n < 48; ++n) {
         ASSERT_NEAR(rig.m_out[n], static_cast<float>(5000 + n), 1e-3f) << "n=" << n;
@@ -298,7 +300,7 @@ TEST(SamplePlayer, LoopSnapMovesMarkersToUpwardCrossings) {
         std::vector<thl::core::BufferF> banks;
         banks.push_back(signed_ramp);
         PlayerRig rig(std::move(banks));
-        rig.m_params.m_sample_end = 0.598f;
+        rig.m_end = 0.598f;
         rig.m_params.m_sample_loop_point = 0.199f;
         rig.m_params.m_loop_snap = snap;
         rig.render(6400);
@@ -325,7 +327,7 @@ TEST(SamplePlayer, LoopSnapNeverReversesTheRegion) {
     banks.push_back(std::move(signed_ramp));
     PlayerRig rig(std::move(banks));
     rig.m_params.m_sample_start = 0.19f;
-    rig.m_params.m_sample_end = 0.195f;
+    rig.m_end = 0.195f;
     rig.m_params.m_loop_snap = true;
     rig.render(64);
     for (size_t n = 0; n < 48; ++n) {
@@ -349,7 +351,7 @@ TEST(SamplePlayer, SnappedTinyLoopOnASineHasNoJumps) {
     auto run = [&](bool snap) {
         PlayerRig rig(banks);
         rig.m_params.m_sample_start = 0.5f;
-        rig.m_params.m_sample_end = 0.5f;
+        rig.m_end = 0.5f;
         rig.m_params.m_loop_snap = snap;
         rig.render(9600);
         float peak = 0.0f;
@@ -378,7 +380,7 @@ TEST(SamplePlayer, ReverseRegionPlaysBackwardsAndLoopsAtTheMirroredPoint) {
     // loop fade mirrors too: the copy reads the audio just above Loop.
     PlayerRig rig({make_ramp(1, 10000)});
     rig.m_params.m_sample_start = 0.48f;
-    rig.m_params.m_sample_end = 0.0f;
+    rig.m_end = 0.0f;
     rig.m_params.m_sample_loop_point = 0.38f;
     rig.render(6016);
 
@@ -401,11 +403,11 @@ TEST(SamplePlayer, ReverseRegionMarkerMovesKeepTheHeadInPlace) {
     // running down one frame per frame; only reaching End wraps it.
     PlayerRig rig({make_ramp(1, 10000)});
     rig.m_params.m_sample_start = 0.9f;
-    rig.m_params.m_sample_end = 0.1f;
+    rig.m_end = 0.1f;
     rig.render(k_block);
     for (int b = 0; b < 40; ++b) {
         rig.m_params.m_sample_start -= 0.001f;  // 10 frames per block
-        rig.m_params.m_sample_end += 0.0013f;   // 13 frames per block
+        rig.m_end += 0.0013f;                   // 13 frames per block
         rig.render(k_block);
     }
     for (size_t n = 1; n < rig.m_out.size(); ++n) {
@@ -417,7 +419,7 @@ TEST(SamplePlayer, OneShotStopsAtEndWithTailFade) {
     // Region [0, 4800), Loop off: the head plays to End once, the outgoing
     // tail rides out the 10 ms fade past End and then everything is silent.
     PlayerRig rig({make_ramp(1, 10000)});
-    rig.m_params.m_sample_end = 0.48f;
+    rig.m_end = 0.48f;
     rig.m_params.m_loop = false;
     rig.render(6016);
     for (size_t n = 0; n < 4800; ++n) {
@@ -590,4 +592,208 @@ TEST(SamplePlayer, SourcesChangedDropsMarkersSnappedToTheOldAudio) {
     player.sources_changed();
     ASSERT_TRUE(player.render({&view, 1}, 0, block.out(), 2, k_block));
     EXPECT_EQ(player.region().m_end, 4990u);
+}
+
+TEST(SamplePlayer, WindowPastTheEndWrapsRoundToTheStart) {
+    // 10000 frames, Start 0.9, Window 0.3: 3000 frames — 1000 to the end,
+    // then on from frame 0 with no gap or click at the seam.
+    PlayerRig rig({make_ramp(1, 10000)});
+    rig.m_window_mode = true;
+    rig.m_params.m_sample_start = 0.9f;
+    rig.m_params.m_sample_window = 0.3f;
+    rig.m_params.m_sample_loop_point = 0.0f;
+    rig.m_params.m_loop = false;
+    rig.render(2560);
+    for (size_t n = 0; n < 1000; ++n) {
+        ASSERT_NEAR(rig.m_out[n], 9000.0f + static_cast<float>(n), 1e-3f) << "n=" << n;
+    }
+    for (size_t n = 1000; n < 2000; ++n) {
+        ASSERT_NEAR(rig.m_out[n], static_cast<float>(n - 1000), 1e-3f) << "n=" << n;
+    }
+}
+
+TEST(SamplePlayer, BackwardWindowWrapsBelowTheStart) {
+    // Start 0.05, Window -0.2: 2000 frames backwards — from 499 down to 0,
+    // then on from 9999 down.
+    PlayerRig rig({make_ramp(1, 10000)});
+    rig.m_window_mode = true;
+    rig.m_params.m_sample_start = 0.05f;
+    rig.m_params.m_sample_window = -0.2f;
+    rig.m_params.m_loop = false;
+    rig.render(1536);
+    for (size_t n = 0; n < 500; ++n) {
+        ASSERT_NEAR(rig.m_out[n], 499.0f - static_cast<float>(n), 1e-3f) << "n=" << n;
+    }
+    for (size_t n = 500; n < 1400; ++n) {
+        ASSERT_NEAR(rig.m_out[n], 9999.0f - static_cast<float>(n - 500), 1e-3f) << "n=" << n;
+    }
+}
+
+TEST(SamplePlayer, RelativeLoopFollowsAStartDrag) {
+    // Window 0.4 with Loop at half of it: the loop point rides along when
+    // Start moves (absolute Loop would have stayed behind).
+    LoopRegion a = LoopRegion::from_window(0.1f, 0.4f, 0.5f, 10000);
+    LoopRegion b = LoopRegion::from_window(0.3f, 0.4f, 0.5f, 10000);
+    EXPECT_EQ(a.m_loop_point - a.m_start, 2000u);
+    EXPECT_EQ(b.m_loop_point - b.m_start, 2000u);
+    EXPECT_EQ(b.m_start, 3000u);
+}
+
+TEST(LoopMarkers, WindowKeepsTheMinimumSpanAndWraps) {
+    auto const buffer = make_ramp(1, 10000);
+    auto const view = thl::dsp::sampler::SampleView::of(buffer);
+    thl::dsp::sampler::LoopMarkers markers;
+    markers.set_spans(96, 0);
+    bool joined = false;
+    // Window 0: the minimum span, from Start.
+    auto r = markers.resolve_window(view, 0.5f, 0.0f, 0.0f, false, joined);
+    EXPECT_EQ(r.m_start, 5000u);
+    EXPECT_EQ(r.size(), 96u);
+    // Start on the very last frame, forwards: wraps instead of giving way.
+    r = markers.resolve_window(view, 0.9999f, 0.01f, 0.0f, false, joined);
+    EXPECT_TRUE(r.wraps());
+    EXPECT_EQ(r.size(), 100u);
+    // Backwards from the very start: the run lands on the sample's last 100
+    // frames (no seam inside it) and enters on the last one.
+    r = markers.resolve_window(view, 0.0f, -0.01f, 0.0f, false, joined);
+    EXPECT_TRUE(r.m_reverse);
+    EXPECT_FALSE(r.wraps());
+    EXPECT_EQ(r.m_start, 9900u);
+    EXPECT_EQ(r.physical(FramePos{static_cast<FramePos>(r.m_start)}), 9999);
+    // Backwards across the start: wraps.
+    r = markers.resolve_window(view, 0.005f, -0.01f, 0.0f, false, joined);
+    EXPECT_TRUE(r.wraps());
+    EXPECT_EQ(r.physical(FramePos{static_cast<FramePos>(r.m_start)}), 49);
+    EXPECT_EQ(r.physical(FramePos{static_cast<FramePos>(r.m_start) + 50}), 9999);
+}
+
+TEST(SamplePlayer, WindowShrunkBehindTheHeadFinishesThePassFirst) {
+    // Start 0, Window 0.48 (4800 frames). 3000 frames in, the Window drops to
+    // 0.2: its exit (2000) is behind the head. The head must not jump there —
+    // it plays on to the old exit, then the next pass is the new region.
+    PlayerRig rig({make_ramp(1, 10000)});
+    rig.m_window_mode = true;
+    rig.m_params.m_sample_start = 0.0f;
+    rig.m_params.m_sample_window = 0.48f;
+    rig.m_params.m_sample_loop_point = 0.0f;
+    rig.render(3008);
+    rig.m_params.m_sample_window = 0.2f;
+    rig.render(4096);
+    // The old pass carries on untouched up to the old exit's loop fade.
+    for (size_t n = 3008; n < 4300; ++n) {
+        ASSERT_NEAR(rig.m_out[n], static_cast<float>(n), 1e-3f) << "n=" << n;
+    }
+    // Well after the wrap the head plays the new, shorter region: it never
+    // reads past 2000 again.
+    // (A loop fade after the wrap may read a few hundred frames on; the old
+    // region would read up to 4800.)
+    for (size_t n = 5400; n < 7104; ++n) { ASSERT_LT(rig.m_out[n], 2600.0f) << "n=" << n; }
+}
+
+TEST(SamplePlayer, DirectionFlipCrossfadesInsteadOfKinking) {
+    // A Window crossing 0 turns the head round on the frame it is on. The
+    // flip from +0.8 to -0.8 at Start 0.5 keeps the head inside the new
+    // (wrapped) region, so it turns where it is. The old direction fades out
+    // over the new one, so a sine never bends more than it does in steady
+    // play (an unfaded turn is a corner).
+    thl::core::BufferF sine(1, 10000, k_sample_rate);
+    for (size_t i = 0; i < 10000; ++i) {
+        sine.get_write_pointer(0)[i] =
+            static_cast<float>(std::sin(2.0 * std::numbers::pi * 220.0 * i / k_sample_rate));
+    }
+    PlayerRig rig({std::move(sine)});
+    rig.m_window_mode = true;
+    rig.m_params.m_sample_start = 0.5f;
+    rig.m_params.m_sample_window = 0.8f;
+    rig.render(1024);
+    rig.m_params.m_sample_window = -0.8f;
+    rig.render(1024);
+    // The second difference: a hard turn is a corner — the slope flips sign
+    // in one frame — which steady play never does.
+    auto max_bend = [&](size_t from, size_t to) {
+        float worst = 0.0f;
+        for (size_t n = from; n < to; ++n) {
+            worst = std::max(worst,
+                             std::abs(rig.m_out[n] - 2.0f * rig.m_out[n - 1] + rig.m_out[n - 2]));
+        }
+        return worst;
+    };
+    float const steady = max_bend(2, 1000);
+    ASSERT_GT(steady, 0.0f);
+    // Measured: ~4x steady with the crossfade, ~54x for a hard turn.
+    EXPECT_LT(max_bend(1000, 1600), steady * 10.0f);
+}
+
+TEST(SamplePlayer, ShorterSampleRestartsInsteadOfPlayingPastItsEnd) {
+    // 5000 frames into a 10000-frame loop, the sample becomes 1000 frames.
+    // The head must not finish the old pass past the new end (held at the
+    // last frame): it restarts in the new region, fading in from silence.
+    auto const longer = make_ramp(1, 10000);
+    auto const shorter = make_ramp(1, 1000);
+    auto const long_view = thl::dsp::sampler::SampleView::of(longer);
+    auto const short_view = thl::dsp::sampler::SampleView::of(shorter);
+    thl::dsp::sampler::SamplePlayer player;
+    player.prepare(k_sample_rate);
+    player.note_on();
+    player.set_loop(true);
+    player.set_window(0.0f, 1.0f, 0.0f);
+    Block block(1, k_block);
+    for (size_t done = 0; done < 5000; done += k_block) {
+        ASSERT_TRUE(player.render({&long_view, 1}, 0, block.out(), 1, k_block));
+    }
+    // Past the 480-frame fade-in: 9 blocks, head at 576 of the new ramp.
+    for (int b = 0; b < 9; ++b) {
+        ASSERT_TRUE(player.render({&short_view, 1}, 0, block.out(), 1, k_block));
+    }
+    EXPECT_EQ(player.region().m_end, 1000u);
+    // The output is the short ramp itself: rising one per frame from 512,
+    // never a held value.
+    for (size_t i = 0; i < k_block; ++i) {
+        ASSERT_NEAR(block.m_data[0][i], static_cast<float>(512 + i), 1e-3f) << "i=" << i;
+    }
+}
+
+TEST(SamplePlayer, DirectionFlipOutsideTheNewRegionEntersItAtItsStart) {
+    // Markers: Start 0.5, End 0.6, head at 5192 (before the loop fade, which
+    // would hold the region to the wrap). End drops to 0.4: the reversed
+    // region [4000, 5000) does not hold the head, so it enters at the
+    // region's start (physical 4999) instead of playing down from 5192
+    // outside it.
+    auto const ramp = make_ramp(1, 10000);
+    auto const view = thl::dsp::sampler::SampleView::of(ramp);
+    thl::dsp::sampler::SamplePlayer player;
+    player.prepare(k_sample_rate);
+    player.note_on();
+    player.set_loop(true);
+    player.set_markers(0.5f, 0.6f, 0.5f);
+    Block block(1, k_block);
+    for (size_t done = 0; done < 192; done += k_block) {
+        ASSERT_TRUE(player.render({&view, 1}, 0, block.out(), 1, k_block));
+    }
+    player.set_markers(0.5f, 0.4f, 0.5f);
+    for (int b = 0; b < 4; ++b) {
+        ASSERT_TRUE(player.render({&view, 1}, 0, block.out(), 1, k_block));
+        ASSERT_TRUE(player.region().m_reverse);
+        // 4999 minus the frames played since the flip.
+        EXPECT_NEAR(player.normalized_position(), (4999.0f - 64.0f * (b + 1)) / 10000.0f, 1e-4f);
+    }
+}
+
+TEST(SamplePlayer, WindowRestoredDuringTheLoopFadeCancelsThePendingRegion) {
+    // Start 0.1, Window 0.48: [1000, 5800). The Window shrinks behind the
+    // head (the pass is held, [1000, 3000) waits), then comes back while the
+    // old pass's loop fade before End is open. The wait is called off: the
+    // wrap stays in the old region instead of entering one no longer asked
+    // for.
+    PlayerRig rig({make_ramp(1, 10000)});
+    rig.m_window_mode = true;
+    rig.m_params.m_sample_start = 0.1f;
+    rig.m_params.m_sample_window = 0.48f;
+    rig.m_params.m_sample_loop_point = 0.0f;
+    rig.render(3008);
+    rig.m_params.m_sample_window = 0.2f;
+    rig.render(1408);  // head at 5416: inside the loop fade before 5800
+    rig.m_params.m_sample_window = 0.48f;
+    rig.render(384);  // the wrap (5800) falls in the last block
+    EXPECT_EQ(rig.m_player.region().m_end, 5800u);
 }

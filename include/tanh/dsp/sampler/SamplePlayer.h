@@ -44,8 +44,12 @@ struct PlayerSettings {
  * (see LoopFadePlan): over the last stretch before End the head blends into
  * the audio before Loop, or, without room there, fades out a copy running
  * past End after the wrap. Equal-power, or equal-gain when the join is in
- * phase (snapped). While a loop fade runs the region is held; marker moves
- * land at the wrap. With loop off the head plays Start -> End once and then
+ * phase (snapped). A region change that keeps the head inside the new
+ * region applies at once; one that would leave the head behind its exit lets
+ * the pass finish and is entered at the wrap; a change of direction
+ * crossfades. While a loop fade runs the region is held; a change asked for
+ * meanwhile applies when the fade closes (or at the wrap, if one was already
+ * waiting). With loop off the head plays Start -> End once and then
  * reports finished().
  *
  * @par Sources
@@ -55,10 +59,10 @@ struct PlayerSettings {
  * that becomes empty reads as silence.
  *
  * @par Discontinuities
- * A source switch, a retrigger, End moved behind the head or a one-shot
- * reaching End park a copy of the head in a small pool of outgoing heads
- * that fade out while the live head fades back in. A second discontinuity
- * inside a fade parks the head again with its current gain.
+ * A source switch, a retrigger, a change of direction, a held pass
+ * entering its waiting region or a one-shot reaching End park a copy of the head in a small pool of
+ * outgoing heads that fade out while the live head fades back in. A second discontinuity inside a
+ * fade parks the head again with its current gain.
  *
  * @par Real-Time Safety
  * prepare() allocates. Everything else is real-time safe and allocation
@@ -97,6 +101,19 @@ public:
         m_end = end;
         m_loop_marker = loop;
         m_use_region = false;
+        m_use_window = false;
+    }
+
+    /// Normalised Start, signed Window and relative Loop (see
+    /// LoopMarkers::resolve_window(): a region past the sample's end wraps
+    /// round), resolved per block with the minimum span and (if enabled)
+    /// snap. Replaces markers or a region set before.
+    void set_window(float start, float window, float loop) {
+        m_start = start;
+        m_end = window;
+        m_loop_marker = loop;
+        m_use_region = false;
+        m_use_window = true;
     }
 
     /// An exact region in frames (no minimum span, no snap, never in phase).
@@ -170,6 +187,9 @@ private:
         bool m_source_valid{false};  // false = source gone, reads silence
         size_t m_remaining{0};       // 0 = slot free
         float m_gain{1.0f};          // live head's fade-in gain when parked
+        // The region the tail was parked in: it keeps reading its own frames
+        // in its own direction whatever the live region does next.
+        LoopRegion m_region{};
     };
     static constexpr size_t k_max_outgoing_heads = 3;
 
@@ -212,7 +232,9 @@ private:
     void update_loop_fade(const Block& blk, const LoopPlan& plan);
     void open_fade(bool after_wrap, double to, double copy_offset, bool in_phase);
     void read_live_frame(const Block& blk, Frame& frame);
+    LoopRegion steer_region(Block& blk);
     void read_blend(const Block& blk,
+                    const LoopRegion& region,
                     const SampleView& view,
                     double head,
                     double copy_offset,
@@ -220,15 +242,16 @@ private:
                     float copy_gain,
                     Frame& frame) const;
     void mix_outgoing_tails(const Block& blk, Frame& frame);
-    void advance_head(const Block& blk, const LoopPlan& plan);
-    void start_crossfade(size_t old_source, bool old_source_valid);
+    void advance_head(Block& blk, const LoopPlan& plan);
+    void start_crossfade(size_t old_source, bool old_source_valid, const LoopRegion& region);
 
     // Controls
     float m_start{0.0f};
-    float m_end{1.0f};
+    float m_end{1.0f};  ///< End (set_markers) or the signed Window (set_window)
     float m_loop_marker{0.0f};
     LoopRegion m_explicit_region{};
     bool m_use_region{false};
+    bool m_use_window{false};
     float m_speed{1.0f};
     bool m_loop{true};
     bool m_snap{false};
@@ -249,6 +272,17 @@ private:
     size_t m_total_frames{0};
     float m_block_speed{1.0f};
     LoopRegion m_region{};
+    // The latest region asked for while the current pass is held (its exit
+    // would be behind the head): the head finishes the pass, then wraps into
+    // this one (see steer_region()).
+    LoopRegion m_pending_region{};
+    bool m_pending{false};
+    // Whether the playing / pending region's join is in phase: a held pass
+    // keeps its own, not the one resolved for the region asked for.
+    bool m_joined{false};
+    bool m_pending_joined{false};
+    // The region changed inside this block (a held pass ended): re-plan.
+    bool m_replan{false};
     // Loop fade of this pass, from m_fade_from to m_fade_to (virtual): before
     // End, or after the wrap (m_fade_after_wrap).
     bool m_fade_open{false};
