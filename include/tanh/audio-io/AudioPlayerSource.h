@@ -307,6 +307,9 @@ private:
     bool rebuild_data_source(uint32_t decoded_channels,
                              uint32_t decoded_sample_rate,
                              uint64_t initial_frame);
+    /// Whether `ds`'s cursor reached its length (a short read there is the
+    /// end; anywhere else a streamed file is still decoding after a seek).
+    static bool at_end_of_file(const audio_io::DataSource& ds);
 
     audio_io::AudioFileLoader m_loader;
     AtomicSharedPtr<audio_io::DataSource> m_data_source;

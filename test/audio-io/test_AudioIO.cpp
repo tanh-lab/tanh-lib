@@ -1870,6 +1870,61 @@ TEST(AudioPlayerSource, StopFrameEndsPlaybackWithFadeAndFinishedCallback) {
     std::filesystem::remove(test_file);
 }
 
+TEST(AudioPlayerSource, SeekIntoAStreamedFilePlaysOnInsteadOfFinishing) {
+    // Files stream: right after a seek, reads return nothing while the new
+    // position decodes. That silence is not the end of the file — the player
+    // keeps going and plays [seek, stop) in full, then finishes once.
+    std::filesystem::path test_file =
+        std::filesystem::temp_directory_path() / "test_player_seek_stream.wav";
+
+    constexpr size_t k_frame_count = 48000;
+    constexpr size_t k_num_channels = 1;
+    constexpr size_t k_sample_rate = 48000;
+    constexpr uint64_t k_seek = 12000;
+    constexpr uint64_t k_stop = 24000;
+    constexpr uint32_t k_block = 512;
+
+    std::vector<float> original_data(k_frame_count, 0.5f);
+    {
+        AudioFileSink sink;
+        ASSERT_TRUE(sink.open_file(test_file.string(), k_num_channels, k_sample_rate));
+        sink.start_recording();
+        std::vector<float> output(k_frame_count);
+        sink.process(output.data(), original_data.data(), k_frame_count, k_num_channels, 0);
+        sink.close_file();
+    }
+
+    AudioPlayerSource player;
+    ASSERT_TRUE(player.load_file(test_file.string(), k_num_channels, k_sample_rate));
+    player.set_fade_enabled(false);
+    int finished = 0;
+    player.set_finished_callback([&finished]() { ++finished; });
+    player.seek_to_frame(k_seek);
+    player.set_stop_frame(k_stop);
+    player.play();
+
+    std::array<float, k_block> played{};
+    std::array<float, k_block> input{};
+    size_t audible = 0;
+    for (int i = 0; i < 20000 && finished == 0; ++i) {
+        played.fill(0.0f);
+        player.process(played.data(), input.data(), k_block, 0, k_num_channels);
+        for (float v : played) {
+            if (v > 0.25f) { ++audible; }
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    EXPECT_EQ(finished, 1);
+    EXPECT_FALSE(player.is_playing());
+    // The stop fade (64 frames) dips half of its frames under the threshold.
+    EXPECT_NEAR(static_cast<double>(audible),
+                static_cast<double>(k_stop - k_seek),
+                AudioPlayerSource::k_fade_samples);
+
+    player.unload_file();
+    std::filesystem::remove(test_file);
+}
+
 TEST(AudioPlayerSource, StopFrameFadeIsWholeAcrossSmallBlocks) {
     // 32-frame blocks: the 64-frame fade before the stop frame spans two
     // blocks and must still ramp by distance, not be cut to the last block.
