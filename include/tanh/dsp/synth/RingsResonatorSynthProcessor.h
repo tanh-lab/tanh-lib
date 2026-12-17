@@ -37,6 +37,7 @@ public:
     RingsResonatorSynthProcessor& operator=(RingsResonatorSynthProcessor&&) noexcept;
 
     void prepare(double sample_rate, int max_block_size);
+    void reset() noexcept;
     void process(const thl::core::ConstBufferView& input, thl::core::BufferView output);
     int get_latency() const;
 

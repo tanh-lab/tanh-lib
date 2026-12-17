@@ -140,8 +140,12 @@ private:
     // thread: no locks, no allocation — a seqlock / atomic copy, nothing more.
     virtual bool read_slice_map(slicing::SliceMap& /*out*/) { return false; }
 
+    // A host with different marker semantics can convert the three region
+    // controls using the same slice snapshot as playback. Audio thread.
+    virtual void map_region(VoiceParams&) const noexcept {}
+
     // process() in order:
-    AudioBlock begin_block(thl::core::BufferView buffer);  // pointers, clear
+    AudioBlock begin_block(thl::core::BufferView& buffer);  // pointers, clear
     // The one place the parameter system is read: once per process() call,
     // clamped into the ranges the components rely on.
     VoiceParams read_params(uint32_t modulation_offset);

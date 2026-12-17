@@ -44,6 +44,10 @@ set(TANH_ABI_NAMESPACE "AUTO" CACHE STRING
 set(TANH_COMPONENTS Core State DSP AudioIO)
 
 # Option to control which components to build
+foreach(component Platform GUI WebView Plugin CLAP AUv3)
+    string(TOUPPER "${component}" flag)
+    option(TANH_BUILD_${flag} "Build tanh::${component}" OFF)
+endforeach()
 option(TANH_BUILD_CORE "Build Core component" ON)
 option(TANH_BUILD_STATE "Build State component" ON)
 option(TANH_BUILD_DSP "Build DSP component" ON)
@@ -1015,6 +1019,12 @@ endif()
 # and miniaudio, nlohmann::json and moodycamel must never leave the component that
 # embeds them. test/exports verifies the result in CTest. Static components in a
 # plugin are hidden by construction; the plugin's own export list does the rest.
+# Enable discovery before entering the plugin test subdirectory.
+if(TANH_WITH_TESTS)
+    set_property(GLOBAL PROPERTY CTEST_TARGETS_ADDED 1)
+    include(CTest)
+endif()
+include(cmake/plugin-components.cmake)
 include(cmake/tanh/symbol-policy.cmake)
 include(cmake/tanh/sanitizers.cmake)
 
@@ -1103,9 +1113,6 @@ endif()
 # ==============================================================================
 
 if (TANH_WITH_TESTS)
-    # Suppress the CTest dashboard targets, then googletest / google benchmark once.
-    set_property(GLOBAL PROPERTY CTEST_TARGETS_ADDED 1)
-    include(CTest)
     include(cmake/tanh/test-deps.cmake)
     tanh_fetch_googletest(VERSION v1.14.0)
     # test-deps.cmake includes GoogleTest inside a function, which breaks test discovery on
@@ -1174,7 +1181,7 @@ if (TANH_WITH_TESTS)
     endforeach()
 endif()
 
-if(TANH_WITH_EXAMPLES AND TANH_OPERATING_SYSTEM STREQUAL "iOS")
+if(TANH_WITH_EXAMPLES AND TARGET tanh_audio_io AND TANH_OPERATING_SYSTEM STREQUAL "iOS")
     add_subdirectory(examples/ios/audio-io)
 endif()
 

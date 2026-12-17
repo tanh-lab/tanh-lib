@@ -12,7 +12,10 @@
 // pasted into the class name instead (TanhDownloadDelegate_v0_4).
 #define THL_OBJC_CLASS_NAME_IMPL(name, ns) name##_##ns
 #define THL_OBJC_CLASS_NAME(name, ns) THL_OBJC_CLASS_NAME_IMPL(name, ns)
-#define THL_DOWNLOAD_DELEGATE THL_OBJC_CLASS_NAME(TanhDownloadDelegate, THL_ABI_NAMESPACE)
+#ifndef THL_HTTP_DELEGATE_BASE
+#define THL_HTTP_DELEGATE_BASE TanhDownloadDelegate
+#endif
+#define THL_DOWNLOAD_DELEGATE THL_OBJC_CLASS_NAME(THL_HTTP_DELEGATE_BASE, THL_ABI_NAMESPACE)
 
 /// NSURLSession is asynchronous; the caller's thread blocks on a semaphore that
 /// the delegate signals from the session queue.

@@ -1,0 +1,37 @@
+function(tanh_add_plugin)
+    cmake_parse_arguments(P "" "IMPL_TARGET" "PLUGIN_FORMATS" ${ARGN})
+    if(NOT CLAP IN_LIST P_PLUGIN_FORMATS)
+        list(PREPEND P_PLUGIN_FORMATS CLAP)
+    endif()
+    if(AUV3 IN_LIST P_PLUGIN_FORMATS AND NOT TARGET tanh::AUv3)
+        message(FATAL_ERROR "Enable TANH_BUILD_AUV3 to produce an app extension")
+    endif()
+    set(format_target tanh::CLAP)
+    if(AUV3 IN_LIST P_PLUGIN_FORMATS)
+        set(format_target tanh::AUv3)
+        get_target_property(CLAP_WRAPPER_CMAKE_CURRENT_SOURCE_DIR tanh_auv3 TANH_WRAPPER_ROOT)
+    endif()
+    target_link_libraries(${P_IMPL_TARGET} PUBLIC ${format_target} clap)
+    set_target_properties(${P_IMPL_TARGET} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    make_clapfirst_plugins(IMPL_TARGET ${P_IMPL_TARGET}
+        ENTRY_SOURCE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/clap/Entry.cpp"
+        PLUGIN_FORMATS ${P_PLUGIN_FORMATS} ${P_UNPARSED_ARGUMENTS})
+endfunction()
+
+# A DAW can load multiple formats (or products) into one Objective-C runtime.
+# Supply the HTTP backend object before the static Net archive so each bundle
+# owns a uniquely named NSURLSession delegate, even at the same ABI version.
+function(tanh_plugin_isolate_apple_http target)
+    if(NOT APPLE OR TANH_NET_FORCE_CURL OR NOT TARGET tanh::Net)
+        return()
+    endif()
+    get_target_property(net_type tanh::Net TYPE)
+    if(NOT net_type STREQUAL "STATIC_LIBRARY")
+        return()
+    endif()
+    set(client "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/net/http/Client_apple.mm")
+    string(MAKE_C_IDENTIFIER "${target}" suffix)
+    target_sources(${target} PRIVATE "${client}")
+    set_source_files_properties("${client}" PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_compile_definitions(${target} PRIVATE THL_HTTP_DELEGATE_BASE=TanhDownloadDelegate_${suffix})
+endfunction()

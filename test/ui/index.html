@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>tanh-lib UI lifecycle test</title>
+<body>
+<p>Testing the WebView, JavaScript bridge and timer…</p>
+<script>
+    window.addEventListener("error", event => document.body.textContent = event.message);
+    window.addEventListener("unhandledrejection", event => document.body.textContent = event.reason);
+</script>
+<script src="tanh_ui_lifecycle.js"></script>
+</body>
+</html>
