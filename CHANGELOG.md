@@ -904,6 +904,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Fixed
 
+- `AudioPlayerSource`: a seek into a streamed file no longer ends the playback. Right after the
+  seek the stream reads nothing while it decodes the new position, and the player took that short
+  read for the end of the file: it went silent and fired the finished callback after one block (a
+  preview from a start point never played). A short read now ends playback only when the cursor
+  reached the file's length; before that the block is silence and playback goes on. Test:
+  `AudioPlayerSource.SeekIntoAStreamedFilePlaysOnInsteadOfFinishing`.
+
 - `Range::snap()` lands exactly on the grid when the step divides the range: a bipolar -1..1
   range with step 0.01 snapped its middle to -2e-8, which a sign test reads as negative (a
   reversed or mirrored 0). Test: `StateTests.RangeSnapLandsExactlyOnTheGrid`.

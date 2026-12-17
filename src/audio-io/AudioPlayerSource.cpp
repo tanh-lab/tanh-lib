@@ -179,6 +179,11 @@ void AudioPlayerSource::process(float* output_buffer,
     if (num_output_channels != ds->get_channel_count()) { return; }
 
     uint64_t const frames_read = ds->read_pcm_frames(output_buffer, frame_count);
+    // A short read is the end of the file only when the cursor got there: a
+    // streamed file reads nothing for a moment after a seek while it decodes
+    // the new position (miniaudio's MA_BUSY), and that silence must not end
+    // the playback.
+    bool const at_end = frames_read < frame_count && at_end_of_file(*ds);
 
     if (frames_read < frame_count) {
         std::memset(output_buffer + frames_read * num_output_channels,
@@ -259,11 +264,17 @@ void AudioPlayerSource::process(float* output_buffer,
         return;
     }
 
-    if (frames_read < frame_count) {
+    if (at_end) {
         m_playing.store(false, std::memory_order_release);
         auto callback = atomic_load(m_finished_callback);
         if (callback) { (*callback)(); }
     }
+}
+
+bool AudioPlayerSource::at_end_of_file(const audio_io::DataSource& ds) {
+    // A source that cannot tell its length ends on its first short read.
+    uint64_t const total = ds.get_total_frames();
+    return total == 0 || ds.get_cursor() >= total;
 }
 
 void AudioPlayerSource::release_resources() {
