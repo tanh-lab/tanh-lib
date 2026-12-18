@@ -89,12 +89,6 @@ struct RingsResonatorSynthProcessor::EngineState {
 
     void prepare(double sample_rate, int max_block_size) {
         m_host_sample_rate = sample_rate;
-        auto sr = static_cast<float>(sample_rate);
-
-        m_part.prepare(m_reverb_buffer.data(), sr);
-        m_string_synth.prepare(m_reverb_buffer.data(), sr);
-        m_strummer.prepare(0.01f, sr / k_block_size, sr);
-
         m_latency = static_cast<int>(k_block_size);
 
         m_dry_delay_line.initialise_with_positions(1, m_latency + max_block_size + 16);
@@ -112,6 +106,22 @@ struct RingsResonatorSynthProcessor::EngineState {
         m_switch_step = static_cast<float>(
             1.0 / std::max(1.0, std::round(k_switch_fade_seconds * sample_rate)));
         m_switch_hold_samples = static_cast<int>(std::round(k_switch_hold_seconds * sample_rate));
+        reset();
+    }
+
+    void reset() noexcept {
+        const double sample_rate = m_host_sample_rate;
+        m_dry_delay_line.clear_with_positions();
+        m_input_fifo.clear_with_positions();
+        m_output_fifo_odd.clear_with_positions();
+        m_output_fifo_even.clear_with_positions();
+        m_reverb_buffer.fill(0);
+        const auto sr = static_cast<float>(sample_rate);
+
+        m_part.prepare(m_reverb_buffer.data(), sr);
+        m_string_synth.prepare(m_reverb_buffer.data(), sr);
+        m_strummer.prepare(0.01f, sr / k_block_size, sr);
+
         m_switch_phase = SwitchPhase::Idle;
         m_switch_gain = 1.0f;
         m_switch_hold_remaining = 0;
@@ -229,6 +239,10 @@ RingsResonatorSynthProcessor::RingsResonatorSynthProcessor(
 
 RingsResonatorSynthProcessor& RingsResonatorSynthProcessor::operator=(
     RingsResonatorSynthProcessor&&) noexcept = default;
+
+void RingsResonatorSynthProcessor::reset() noexcept {
+    m_engine->reset();
+}
 
 void RingsResonatorSynthProcessor::prepare(double sample_rate, int max_block_size) {
     m_engine->prepare(sample_rate, max_block_size);

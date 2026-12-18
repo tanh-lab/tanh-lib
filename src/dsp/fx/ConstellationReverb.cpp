@@ -2,6 +2,7 @@
 #include <tanh/core/Numbers.h>
 #include <tanh/dsp/fx/ConstellationReverb.h>
 #include <tanh/dsp/utils/DspMath.h>
+#include <tanh/utils/RealtimeSanitizer.h>
 
 #include <algorithm>
 #include <array>
@@ -53,6 +54,25 @@ ConstellationReverbImpl::ConstellationReverbImpl() = default;
 ConstellationReverbImpl::~ConstellationReverbImpl() = default;
 
 // ── BaseProcessor interface ───────────────────────────────────────────────────
+
+void ConstellationReverbImpl::reset() TANH_NONBLOCKING_FUNCTION {
+    for (auto& ap : m_input_ap) { ap.reset(); }
+    m_predelay.reset();
+    m_ap_a1.reset();
+    m_ap_a2.reset();
+    m_ap_b1.reset();
+    m_ap_b2.reset();
+    m_delay_a1.reset();
+    m_delay_a2.reset();
+    m_delay_b1.reset();
+    m_delay_b2.reset();
+    m_pitch_a.reset();
+    m_pitch_b.reset();
+    m_fshift_a.reset();
+    m_fshift_b.reset();
+    m_hp_state = m_bw_state = m_damp_a = m_damp_b = 0.f;
+    m_tank_a_out = m_tank_b_out = 0.f;
+}
 
 void ConstellationReverbImpl::prepare(const double& sample_rate,
                                       const size_t& /*samples_per_block*/,

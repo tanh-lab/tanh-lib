@@ -118,7 +118,7 @@ VoiceParams GrainProcessorImpl::read_params(uint32_t offset) {
         float const v = get_parameter<float>(p, offset);
         return std::isfinite(v) ? v : fallback;
     };
-    auto unit = [&finite](Parameter p) { return std::clamp(finite(p, 0.0f), 0.0f, 1.0f); };
+    const auto unit = [&finite](Parameter p) { return std::clamp(finite(p, 0.0f), 0.0f, 1.0f); };
     VoiceParams v;
     v.m_playing = get_parameter<bool>(Playing, offset);
     v.m_volume = finite(Volume, 0.0f);
@@ -163,6 +163,7 @@ VoiceParams GrainProcessorImpl::read_params(uint32_t offset) {
     v.m_env_attack_curve = finite(EnvelopeAttackCurve, 0.0f);
     v.m_env_decay_curve = finite(EnvelopeDecayCurve, 0.0f);
     v.m_env_release_curve = finite(EnvelopeReleaseCurve, 0.0f);
+    map_region(v);
     return v;
 }
 
@@ -188,7 +189,7 @@ void GrainProcessorImpl::process(thl::core::BufferView buffer, uint32_t modulati
     report_visualization();
 }
 
-AudioBlock GrainProcessorImpl::begin_block(thl::core::BufferView buffer) {
+AudioBlock GrainProcessorImpl::begin_block(thl::core::BufferView& buffer) {
     AudioBlock block;
     block.m_num_frames = buffer.get_num_samples();
     block.m_num_channels =

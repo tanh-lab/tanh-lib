@@ -41,6 +41,13 @@ class TANH_API MetronomePlayerImpl : public BaseProcessor {
 public:
     explicit MetronomePlayerImpl(transport::TransportClock& clock);
 
+    void reset() TANH_NONBLOCKING_FUNCTION override {
+        for (auto& voice : m_voices) {
+            voice.m_env.reset();
+            voice.m_phase = 0.f;
+        }
+    }
+
     void prepare(const double& sample_rate,
                  const size_t& samples_per_block,
                  const size_t& num_channels) override;

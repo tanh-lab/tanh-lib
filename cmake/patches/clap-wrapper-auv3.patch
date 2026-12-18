@@ -1,0 +1,624 @@
+--- a/auv3_audiounit.mm
++++ b/auv3_audiounit.mm
+@@ -241,7 +241,8 @@
+   // Cached latency in samples — queried on init and when the plugin calls
+   // latency_changed(). The AUv3 host reads the latency property from any
+   // thread, so we cache it to avoid calling into the plugin on the wrong thread.
+-  uint32_t _cachedLatencySamples = 0;
++  std::atomic_uint32_t _cachedLatencySamples{0};
++  std::atomic_bool _refreshLatency{false}, _refreshTail{false}, _pendingReset{false};
+
+   // Queue for audio -> UI thread parameter notifications
+   ClapWrapper::detail::shared::fixedqueue<queueEvent, 8192> _queueToUI;
+@@ -269,7 +270,9 @@
+   }
+   void restartPlugin() override
+   {
+-    AUV3LOG("IHost::restartPlugin() called");
++    // tanh requests a restart for latency changes. AU owns activation;
++    // publish live compensation without tearing down the running processor.
++    _refreshLatency = true;
+   }
+
+   void request_process() override
+@@ -299,7 +302,6 @@
+
+     auto plugin = _plugin;
+     auto *flag = &_requestUICallback;
+-    auto *processing = &_initialized;  // true between start_processing/stop_processing
+     auto *self = this;
+     dispatch_source_set_event_handler(_idleTimer, ^{
+       // Move parameter events in both directions when the host has stopped
+@@ -335,16 +337,36 @@
+         }
+       }
+
+-      // Do NOT call on_main_thread() while the plugin is processing.
+-      // JUCE's on_main_thread() acquires locks that process() also needs —
+-      // calling both concurrently (main thread vs render thread) deadlocks.
+-      if (processing->load()) return;
+-
+-      // Service request_callback
++      // tanh processors service main-thread work concurrently with render.
+       if (flag->exchange(false))
+       {
+         auto guard = plugin->AlwaysMainThread();
+         plugin->_plugin->on_main_thread(plugin->_plugin);
++        // Also detect a move back to the original activation latency.
++        self->_refreshLatency = true;
++      }
++      if (self->_refreshLatency.exchange(false))
++      {
++        auto guard = plugin->AlwaysMainThread();
++        auto *p = plugin->_plugin;
++        auto *bridge = static_cast<const tanh_auv3::Bridge *>(p->get_extension(p, tanh_auv3::k_bridge_id));
++        if (bridge)
++        {
++          uint32_t samples = bridge->m_latency(p);
++          if (samples != self->_cachedLatencySamples.load())
++          {
++            auto *au = self->_audioUnit;
++            [au willChangeValueForKey:@"latency"];
++            self->_cachedLatencySamples = samples;
++            [au didChangeValueForKey:@"latency"];
++          }
++        }
++      }
++      if (self->_refreshTail.exchange(false))
++      {
++        auto *au = self->_audioUnit;
++        [au willChangeValueForKey:@"tailTime"];
++        [au didChangeValueForKey:@"tailTime"];
+       }
+     });
+     dispatch_resume(_idleTimer);
+@@ -850,7 +872,7 @@
+     {
+       auto mainGuard = _plugin->AlwaysMainThread();
+       _cachedLatencySamples = _plugin->_ext._latency->get(_plugin->_plugin);
+-      AUV3LOG("IHost::latency_changed() -> %u samples", _cachedLatencySamples);
++      AUV3LOG("IHost::latency_changed() -> %u samples", _cachedLatencySamples.load());
+
+       // Notify the AUv3 host via KVO so it re-reads the latency property
+       if (_audioUnit)
+@@ -863,7 +885,7 @@
+
+   void tail_changed() override
+   {
+-    AUV3LOG("IHost::tail_changed() called");
++    _refreshTail = true;
+   }
+
+   bool gui_can_resize() override
+@@ -1024,7 +1046,7 @@
+     queueEvent evt;
+     evt._type = queueEvent::type::editstart;
+     evt._data._id = id;
+-    _queueToUI.push(evt);
++    if (!_queueToUI.tryPush(evt)) _requestMarkDirty = true;
+   }
+
+   void onPerformEdit(const clap_event_param_value_t *value) override
+@@ -1032,7 +1054,7 @@
+     queueEvent evt;
+     evt._type = queueEvent::type::editvalue;
+     evt._data._value = *value;
+-    _queueToUI.push(evt);
++    if (!_queueToUI.tryPush(evt)) _requestMarkDirty = true;
+   }
+
+   void onEndEdit(clap_id id) override
+@@ -1040,7 +1062,7 @@
+     queueEvent evt;
+     evt._type = queueEvent::type::editend;
+     evt._data._id = id;
+-    _queueToUI.push(evt);
++    if (!_queueToUI.tryPush(evt)) _requestMarkDirty = true;
+   }
+
+   // Drain the audio→UI parameter queue and forward automation events to the host.
+@@ -1082,7 +1104,10 @@
+               [_parameterTree parameterWithAddress:(AUParameterAddress)evt._data._value.param_id];
+           if (param)
+           {
+-            [param setValue:(AUValue)evt._data._value.value
++            if (evt._data._value.header.flags & CLAP_EVENT_DONT_RECORD)
++              [param setValue:(AUValue)evt._data._value.value originator:_parameterObserverToken];
++            else
++              [param setValue:(AUValue)evt._data._value.value
+                  originator:_parameterObserverToken
+                  atHostTime:0
+                   eventType:AUParameterAutomationEventTypeValue];
+@@ -1122,24 +1147,25 @@
+   {
+     auto *self = static_cast<AUv3ImplDetail *>(list->ctx);
+     if (ev->space_id != CLAP_CORE_EVENT_SPACE_ID) return true;
++    queueEvent evt{};
+     switch (ev->type)
+     {
+       case CLAP_EVENT_PARAM_VALUE:
+-        if (ev->size >= sizeof(clap_event_param_value_t))
+-          self->onPerformEdit(reinterpret_cast<const clap_event_param_value_t *>(ev));
++        if (ev->size < sizeof(clap_event_param_value_t)) return false;
++        evt._type = queueEvent::type::editvalue;
++        evt._data._value = *reinterpret_cast<const clap_event_param_value_t *>(ev);
+         break;
+       case CLAP_EVENT_PARAM_GESTURE_BEGIN:
+-        if (ev->size >= sizeof(clap_event_param_gesture_t))
+-          self->onBeginEdit(reinterpret_cast<const clap_event_param_gesture_t *>(ev)->param_id);
+-        break;
+       case CLAP_EVENT_PARAM_GESTURE_END:
+-        if (ev->size >= sizeof(clap_event_param_gesture_t))
+-          self->onEndEdit(reinterpret_cast<const clap_event_param_gesture_t *>(ev)->param_id);
++        if (ev->size < sizeof(clap_event_param_gesture_t)) return false;
++        evt._type = ev->type == CLAP_EVENT_PARAM_GESTURE_BEGIN ? queueEvent::type::editstart
++                                                               : queueEvent::type::editend;
++        evt._data._id = reinterpret_cast<const clap_event_param_gesture_t *>(ev)->param_id;
+         break;
+       default:
+-        break;
+-    }
+-    return true;
++        return true;
++    }
++    return self->_queueToUI.tryPush(evt);
+   }
+
+   // Calls clap_plugin_params.flush() with the given input list, excluded from
+@@ -1218,7 +1244,7 @@
+     // Cleared before the work, not after: a request that arrives while the
+     // plugin is inside flush() is about events this flush cannot have seen,
+     // and has to survive into the next tick.
+-    _requestedFlush = false;
++    if (!_requestedFlush.exchange(false)) return;
+
+     ClapWrapper::detail::shared::SpinLockGuard processGuard(_processLock);
+     if (_initialized && _processAdapter)
+@@ -1497,7 +1523,7 @@
+     if (_impl->_plugin->_ext._latency)
+     {
+       _impl->_cachedLatencySamples = _impl->_plugin->_ext._latency->get(_impl->_plugin->_plugin);
+-      AUV3LOG("init: initial latency = %u samples", _impl->_cachedLatencySamples);
++      AUV3LOG("init: initial latency = %u samples", _impl->_cachedLatencySamples.load());
+     }
+
+     // Start the idle timer on the main queue. This services request_callback()
+@@ -1865,7 +1891,7 @@
+   if (_impl && _impl->_plugin && _impl->_plugin->_ext._tail)
+   {
+     uint32_t samples = _impl->_plugin->_ext._tail->get(_impl->_plugin->_plugin);
+-    if (samples == UINT32_MAX) return INFINITY;
++    if (samples >= INT32_MAX) return INFINITY;
+     double sr = [self _busSampleRate];
+     if (sr > 0) return (double)samples / sr;
+   }
+@@ -2120,18 +2146,20 @@
+ - (void)setFullState:(NSDictionary<NSString *, id> *)fullState
+ {
+   AUV3LOG("setFullState (restore): entered");
+-  [super setFullState:fullState];
++  if (!fullState[@"clapState"]) [super setFullState:fullState];
+
+   if (_impl && _impl->_plugin && _impl->_plugin->_ext._state)
+   {
+     NSData *clapState = fullState[@"clapState"];
+     if (clapState)
+     {
++      if (![clapState isKindOfClass:NSData.class]) return;
+       AUV3LOG("setFullState (restore): loading %zu bytes of CLAP state", (size_t)[clapState length]);
+       Clap::StateMemento chunk;
+       chunk.setData((const uint8_t *)[clapState bytes], [clapState length]);
+       auto mainGuard = _impl->_plugin->AlwaysMainThread();
+-      _impl->_plugin->_ext._state->load(_impl->_plugin->_plugin, chunk);
++      if (!_impl->_plugin->_ext._state->load(_impl->_plugin->_plugin, chunk)) return;
++      [super setFullState:fullState];
+
+       // Refresh the parameter cache after state restore — all values may have
+       // changed. Collect first so the lock is not held across get_value() calls.
+@@ -2250,6 +2278,7 @@
+       _impl->_midi_preferred_dialect, _impl->_midi_supported_dialects);
+
+   // Set transport state and musical context blocks
++  _impl->_processAdapter->parameterOutput = {_impl.get(), free_audio::auv3_wrapper::AUv3ImplDetail::flushOutputTryPush};
+   _impl->_processAdapter->setTransportStateBlock(self.transportStateBlock);
+   _impl->_processAdapter->setMusicalContextBlock(self.musicalContextBlock);
+
+@@ -2448,6 +2477,12 @@
+
+ // --- Render block ---
+
++- (void)reset
++{
++  [super reset];
++  if (_impl) _impl->_pendingReset = true;
++}
++
+ - (AUInternalRenderBlock)internalRenderBlock
+ {
+   // Capture the stable _impl pointer — the framework may cache this block before
+@@ -2478,13 +2513,15 @@
+     // thread during init, so the default heuristic is wrong.
+     AUAudioUnitStatus status = kAudioUnitErr_Uninitialized;
+     {
+-      // Excludes the idle timer's flush (see serviceFlushRequest()), which
+-      // only runs once three blocks have passed without a render — so in a
+-      // rendering host this lock is free. Taken after the _renderInFlight
+-      // announcement so deallocation, which waits on that counter without
+-      // holding the lock, cannot form a cycle with a render waiting here.
+-      ClapWrapper::detail::shared::SpinLockGuard processGuard(impl->_processLock);
++      // Never spin on an idle flush. Let the host retry a contended render.
++      std::unique_lock<ClapWrapper::detail::shared::SpinLock> guard(impl->_processLock, std::try_to_lock);
++      if (!guard.owns_lock())
++      {
++        impl->_renderInFlight.fetch_sub(1);
++        return kAudioUnitErr_CannotDoInCurrentContext;
++      }
+       auto audioGuard = impl->_plugin->AlwaysAudioThread();
++      if (impl->_pendingReset.exchange(false)) adapter->reset();
+       status = adapter->process(actionFlags, timestamp, frameCount, outputBusNumber, outputData,
+                                 realtimeEventListHead, pullInputBlock);
+     }
+@@ -2492,15 +2529,6 @@
+     // next idle tick has nothing to make up for.
+     impl->_renderedSinceIdle = true;
+     impl->_renderInFlight.fetch_sub(1);
+-
+-    // Do NOT dispatch on_main_thread() from the render block. Surge XT's
+-    // on_main_thread() acquires JUCE locks that process() also needs — dispatching
+-    // it asynchronously causes lock contention: on_main_thread() runs on main while
+-    // process() runs on render thread, both needing the same lock → deadlock.
+-    //
+-    // The _requestUICallback flag is still set by request_callback(). It will be
+-    // serviced when a GUI is active (via idle timer) or when the plugin is not
+-    // processing (e.g., after deallocateRenderResources).
+
+     return status;
+   };
+--- a/auv3_parameters.mm
++++ b/auv3_parameters.mm
+@@ -113,6 +113,7 @@
+     if (!isReadonly && isAutomatable)
+     {
+       flags |= kAudioUnitParameterFlag_IsWritable;
++      if (!isStepped) flags |= kAudioUnitParameterFlag_CanRamp;
+     }
+
+     if (isStepped)
+--- a/process.h
++++ b/process.h
+@@ -14,6 +14,8 @@
+ */
+
+ #include <clap/clap.h>
++#include "Bridge.h"
++#include "Ramps.h"
+
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wnullability-completeness"
+@@ -94,6 +96,8 @@
+   // lock and claims the thread identity CLAP demands for the plugin's
+   // current state ([active ? audio-thread : main-thread]).
+   void flush();
++  void reset();
++  clap_output_events_t parameterOutput{};
+
+   // MIDI output event block (set by the AU host) — legacy 3-byte MIDI 1.0 path
+   AUMIDIOutputEventBlock __nullable midiOutputEventBlock;
+@@ -118,6 +122,12 @@
+                                      const clap_event_header_t *event);
+
+   void sortEventIndices();
++  void append(const clap_multi_event_t &event, uint32_t duration = 0);
++  void expandRamps(uint32_t frames);
++  const tanh_auv3::Bridge *_bridge = nullptr;
++  tanh_auv3::Ramps _ramps;
++  std::vector<uint32_t> _durations;
++  bool _overflow = false;
+   bool enqueueOutputEvent(const clap_event_header_t *event);
+   void translateAUv3Events(const AURenderEvent *head, AUEventSampleTime bufferStartTime,
+                            AVAudioFrameCount frameCount);
+--- a/process.mm
++++ b/process.mm
+@@ -68,6 +68,9 @@
+ {
+   _plugin = plugin;
+   _ext_params = ext_params;
++  _bridge = static_cast<const tanh_auv3::Bridge *>(plugin->get_extension(plugin, tanh_auv3::k_bridge_id));
++  if (ext_params) _ramps.prepare(ext_params->count(plugin));
++  _durations.resize(8192);
+   _automation = automation;
+   _preferred_midi_dialect =
+       ClapWrapper::detail::shared::chooseInputDialect(preferredMIDIDialect, supportedMIDIDialects);
+@@ -184,19 +187,16 @@
+   _eventindices.clear();
+   _eventindices.reserve(8192);
+
+-  // Reserved up front so enqueueOutputEvent normally never allocates on
+-  // the render thread. Should a plugin ever push more than 8192 output
+-  // events in one block, we accept the (rare, one-time) growth rather
+-  // than drop events — the vector never shrinks, so it amortizes to zero.
++  // Backpressure instead of allocation when the output queue fills.
+   _outevents.clear();
+   _outevents.reserve(8192);
+   _sysexBuffers.prepare(16);
+   _sysexOutBuffers.prepare(16);
+
+   _activeNotes.clear();
+-  _activeNotes.reserve(32);
++  _activeNotes.reserve(2048);
+   _reorderScratch.clear();
+-  _reorderScratch.reserve(128);
++  _reorderScratch.reserve(8192);
+   _nextNoteId = 0;
+ }
+
+@@ -208,6 +208,47 @@
+ void ProcessAdapter::setMusicalContextBlock(AUHostMusicalContextBlock __nullable block)
+ {
+   _musicalContextBlock = block;
++}
++
++void ProcessAdapter::reset()
++{
++  _lastProcessedSampleTime = std::numeric_limits<double>::quiet_NaN();
++  _activeNotes.clear();
++  _ramps.reset();
++  _sysexReassembler.reset();
++  _plugin->reset(_plugin);
++}
++
++void ProcessAdapter::append(const clap_multi_event_t &event, uint32_t duration)
++{
++  if (_events.size() >= _durations.size())
++  {
++    _overflow = true;
++    return;
++  }
++  _durations[_events.size()] = duration;
++  _eventindices.emplace_back(_events.size());
++  _events.emplace_back(event);
++}
++
++void ProcessAdapter::expandRamps(uint32_t frames)
++{
++  if (!_bridge) return;
++  auto emit = [this](clap_id id, double value, uint32_t offset) {
++    addParameterEvent(id, value, offset);
++  };
++  auto read = [this](clap_id id) { return _bridge->m_value(_plugin, id); };
++  const auto count = _eventindices.size();
++  for (size_t i = 0; i < count; ++i)
++  {
++    const auto index = _eventindices[i];
++    auto &e = _events[index];
++    if (e.header.type != CLAP_EVENT_PARAM_VALUE) continue;
++    e.param.value = _ramps.change(e.param.param_id, e.param.value, e.header.time,
++                                   _durations[index], read, emit);
++  }
++  _ramps.end_block(frames, emit);
++  if (_eventindices.size() != count) sortEventIndices();
+ }
+
+ void ProcessAdapter::sortEventIndices()
+@@ -337,8 +378,7 @@
+       n.note.velocity = (float)(data2 & 0x7F) / 127.0f;
+       n.note.channel = channel;
+
+-      _eventindices.emplace_back(_events.size());
+-      _events.emplace_back(n);
++      append(n);
+       addToActiveNotes(&n.note);
+       return;
+     }
+@@ -354,8 +394,7 @@
+       // before removeFromActiveNotes drops the active record).
+       n.note.note_id = lookupNoteId(n.note.port_index, n.note.channel, n.note.key);
+
+-      _eventindices.emplace_back(_events.size());
+-      _events.emplace_back(n);
++      append(n);
+       removeFromActiveNotes(&n.note);
+       return;
+     }
+@@ -371,8 +410,7 @@
+           lookupNoteId(n.noteexpression.port_index, n.noteexpression.channel, n.noteexpression.key);
+       n.noteexpression.value = (double)(data2 & 0x7F) / 127.0;
+
+-      _eventindices.emplace_back(_events.size());
+-      _events.emplace_back(n);
++      append(n);
+       return;
+     }
+     else if (strippedStatus == 0x0D)  // Channel Pressure → channel-wide PRESSURE
+@@ -386,8 +424,7 @@
+       n.noteexpression.note_id = -1;
+       n.noteexpression.value = (double)(data1 & 0x7F) / 127.0;
+
+-      _eventindices.emplace_back(_events.size());
+-      _events.emplace_back(n);
++      append(n);
+       return;
+     }
+     else if (strippedStatus == 0x0E)  // Pitch Bend → channel-wide TUNING
+@@ -404,8 +441,7 @@
+       uint16_t bendValue = ((uint16_t)(data2 & 0x7F) << 7) | (data1 & 0x7F);
+       n.noteexpression.value = ((double)bendValue - 8192.0) / 8192.0 * 2.0;
+
+-      _eventindices.emplace_back(_events.size());
+-      _events.emplace_back(n);
++      append(n);
+       return;
+     }
+   }
+@@ -418,8 +454,7 @@
+   n.midi.data[1] = data1;
+   n.midi.data[2] = data2;
+
+-  _eventindices.emplace_back(_events.size());
+-  _events.emplace_back(n);
++  append(n);
+ }
+
+ void ProcessAdapter::translateAUv3Events(const AURenderEvent *head, AUEventSampleTime bufferStartTime,
+@@ -494,8 +529,7 @@
+         n.param.note_id = -1;
+         n.param.cookie = cookieIt->second;
+
+-        _eventindices.emplace_back(_events.size());
+-        _events.emplace_back(n);
++        append(n, event->head.eventType == AURenderEventParameterRamp ? pe.rampDurationSampleFrames : 0);
+         break;
+       }
+
+@@ -520,8 +554,7 @@
+         n.sysex.buffer = se.data;
+         n.sysex.size = se.length;
+
+-        _eventindices.emplace_back(_events.size());
+-        _events.emplace_back(n);
++        append(n);
+         break;
+       }
+
+@@ -557,8 +590,7 @@
+                   m.midi2.data[1] = (nWords > 1) ? pkt->words[i + 1] : 0;
+                   m.midi2.data[2] = (nWords > 2) ? pkt->words[i + 2] : 0;
+                   m.midi2.data[3] = (nWords > 3) ? pkt->words[i + 3] : 0;
+-                  _eventindices.emplace_back(_events.size());
+-                  _events.emplace_back(m);
++                  append(m);
+                 }
+                 else
+                 {
+@@ -574,27 +606,8 @@
+                 // MIDI 1.0 channel voice packed in one UMP word
+                 translateMidi1Bytes((w0 >> 16) & 0xFF, (w0 >> 8) & 0xFF, w0 & 0xFF, sampleOffset);
+               }
+-              else if (mt == 0x3u)
+-              {
+-                // UMP SysEx7 (may span multiple packets)
+-                const uint32_t w1 = (nWords > 1) ? pkt->words[i + 1] : 0u;
+-                if (_sysexReassembler.feed(w0, w1))
+-                {
+-                  const auto &msg = _sysexReassembler.framedMessage();
+-                  const auto &owned = _sysexBuffers.acquire(msg.data(), (uint32_t)msg.size());
+-                  clap_multi_event_t s;
+-                  memset(&s, 0, sizeof(s));
+-                  s.header.time = sampleOffset;
+-                  s.header.type = CLAP_EVENT_MIDI_SYSEX;
+-                  s.header.size = sizeof(clap_event_midi_sysex_t);
+-                  s.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+-                  s.sysex.port_index = 0;
+-                  s.sysex.buffer = owned.data();
+-                  s.sysex.size = (uint32_t)owned.size();
+-                  _eventindices.emplace_back(_events.size());
+-                  _events.emplace_back(s);
+-                }
+-              }
++              // tanh has no SysEx callback. Do not allocate a reassembly
++              // buffer for UMP SysEx7 that the plugin would discard.
+               // other message types (utility / system) are not translated
+               i += nWords;
+             }
+@@ -637,6 +650,7 @@
+   _lastProcessedSampleTime = timestamp->mSampleTime;
+   _lastProcessedHostTime = timestamp->mHostTime;
+
++  _overflow = false;
+   // Clear events from previous cycle
+   _events.clear();
+   _eventindices.clear();
+@@ -664,6 +678,14 @@
+ #endif
+   // Sort events by timestamp (stable in arrival order for same-time ties).
+   sortEventIndices();
++
++  expandRamps(frameCount);
++  if (_overflow)
++  {
++    // A truncated list may lose a note-off. Recover without growing the vectors.
++    reset();
++    return kAudioUnitErr_TooManyFramesToProcess;
++  }
+
+   // Guard against the AU scheduler reordering a same-block NOTE_ON/NOTE_OFF
+   // pair into NOTE_OFF-first order, which otherwise causes stuck notes in
+@@ -752,6 +774,9 @@
+   // Pull input audio
+   PROCLOG("process: pulling input (_numInputs=%u, pullInputBlock=%{public}s)", _numInputs,
+           pullInputBlock ? "yes" : "nil");
++  // Host buffer pointers expire at the end of each render.
++  for (uint32_t bus = 0; bus < _numInputs; ++bus)
++    std::fill_n(_input_ports[bus].data32, _input_ports[bus].channel_count, _silent_input);
+   if (_numInputs > 0 && pullInputBlock)
+   {
+     for (uint32_t bus = 0; bus < _numInputs; ++bus)
+@@ -772,11 +797,13 @@
+       AUAudioUnitStatus status =
+           pullInputBlock(&pullFlags, timestamp, frameCount, bus, _inputBufferList);
+       PROCLOG("process: pull bus %u status=%d", bus, (int)status);
+-      if (status == noErr)
++      if (status == noErr && !(pullFlags & kAudioUnitRenderAction_OutputIsSilence))
+       {
+         for (uint32_t ch = 0; ch < numCh && ch < _inputBufferList->mNumberBuffers; ++ch)
+         {
+-          _input_ports[bus].data32[ch] = (float *)_inputBufferList->mBuffers[ch].mData;
++          const auto &buffer = _inputBufferList->mBuffers[ch];
++          if (buffer.mData && buffer.mDataByteSize >= frameCount * sizeof(float))
++            _input_ports[bus].data32[ch] = (float *)buffer.mData;
+         }
+       }
+       else
+@@ -801,7 +828,12 @@
+   }
+
+   // Process once for all buses
+-  _plugin->process(_plugin, &_processData);
++  if (_plugin->process(_plugin, &_processData) == CLAP_PROCESS_ERROR)
++  {
++    _outevents.clear();
++    _lastProcessedSampleTime = std::numeric_limits<double>::quiet_NaN();
++    return kAudioUnitErr_CannotDoInCurrentContext;
++  }
+
+   // Process output events. Prefer the modern UMP / MIDIEventList block when the
+   // host provided one (built as protocol-1.0 UMP; the framework up-converts to the
+@@ -1008,6 +1040,7 @@
+   }
+   sortEventIndices();
+
++  for (const auto &event : _events) _ramps.cancel(event.param.param_id);
+   _ext_params->flush(_plugin, &_in_events, &_out_events);
+
+   // Only parameter events can leave a flush. MIDI and note output the plugin
+@@ -1067,8 +1100,7 @@
+   n.param.channel = -1;
+   n.param.note_id = -1;
+
+-  _eventindices.emplace_back(_events.size());
+-  _events.emplace_back(n);
++  append(n);
+ }
+
+ // --- CLAP event callbacks ---
+@@ -1100,7 +1132,12 @@
+
+ bool ProcessAdapter::enqueueOutputEvent(const clap_event_header_t *event)
+ {
+-  if (event->size <= sizeof(clap_multi_event_t))
++  // Preserve try_push backpressure all the way to the plugin, including flush.
++  if (parameterOutput.try_push && event->space_id == CLAP_CORE_EVENT_SPACE_ID &&
++      (event->type == CLAP_EVENT_PARAM_VALUE || event->type == CLAP_EVENT_PARAM_GESTURE_BEGIN ||
++       event->type == CLAP_EVENT_PARAM_GESTURE_END))
++    return parameterOutput.try_push(&parameterOutput, event);
++  if (_outevents.size() < _outevents.capacity() && event->size <= sizeof(clap_multi_event_t))
+   {
+     clap_multi_event_t e;
+     memcpy(&e, event, event->size);
+@@ -1131,5 +1168,6 @@
+       return;
+     }
+   }
++  if (_activeNotes.size() == _activeNotes.capacity()) { _overflow = true; return; }
+   _activeNotes.emplace_back(ActiveNote{true, note->note_id, note->port_index, note->channel, note->key});
+ }

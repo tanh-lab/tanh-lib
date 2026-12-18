@@ -9,6 +9,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Added
 
+- Optional Platform, GUI and WebView libraries for native app and plugin editors.
+  The Plugin and CLAP components share processor, editor, parameter, transport and
+  state contracts across CLAP, standalone and Apple AUv3 bundles. See the
+  [component guide](docs/plugin-components.md) for builds, host integration and tests.
+- DSP reset support for Constellation reverb, Rings and the metronome, plus a
+  granular voice hook for translating existing sample markers to region controls.
+
 - `ModulationRouting::m_replace_range_normalized`: a Replace range in the target's normalized
   units. The source sweeps it as the parameter's own control does, along the target's curve,
   where a plain range is a straight line between two plain values (on a skewed range the two

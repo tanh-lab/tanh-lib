@@ -46,6 +46,12 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/tanh/utils
 # resonator headers live inside dsp/ and are installed by the DSP entry (the
 # Resonator component is only ever built together with DSP).
 set(_tanh_header_dirs
+    "tanh_platform=platform"
+    "tanh_gui=gui"
+    "tanh_webview=webview"
+    "tanh_plugin=plugin"
+    "tanh_clap=clap"
+
     "${PROJECT_NAME}_core=core"
     "${PROJECT_NAME}_parameters=parameters"
     "${PROJECT_NAME}_state=state"
@@ -102,9 +108,9 @@ foreach(target IN LISTS TANH_BUILT_COMPONENTS)
     endforeach()
 endforeach()
 
-# The Java half of the Android MIDI backend and its R8 keep rules: an app that builds
+# The Java half of the Android MIDI and UI backends and their R8 keep rules: an app that builds
 # against an installed tanh-lib compiles them in from here (docs/sphinx/midi.md).
-if(TARGET ${PROJECT_NAME}_midi AND TANH_OPERATING_SYSTEM STREQUAL "Android")
+if((TARGET ${PROJECT_NAME}_midi OR TARGET tanh_platform) AND TANH_OPERATING_SYSTEM STREQUAL "Android")
     install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/android/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/tanh/android
         COMPONENT dev
@@ -114,6 +120,9 @@ endif()
 # --- Targets -------------------------------------------------------------------
 
 set(TARGETS_TO_EXPORT ${TANH_BUILT_COMPONENTS})
+if(TARGET tanh_auv3)
+    list(APPEND TARGETS_TO_EXPORT tanh_auv3)
+endif()
 
 # nlohmann_json is a PUBLIC dependency of State and Modulation; export it with
 # the set so the installed targets resolve (its own config is also installed
@@ -150,6 +159,9 @@ include(CMakePackageConfigHelpers)
 
 # Public component names (the EXPORT_NAME of each built target) for the Config.
 set(TANH_EXPORTED_COMPONENTS "")
+if(TARGET tanh_auv3)
+    list(APPEND TANH_EXPORTED_COMPONENTS AUv3)
+endif()
 foreach(target IN LISTS TANH_BUILT_COMPONENTS)
     get_target_property(_export_name ${target} EXPORT_NAME)
     list(APPEND TANH_EXPORTED_COMPONENTS ${_export_name})

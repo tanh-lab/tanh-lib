@@ -1,0 +1,27 @@
+# Only the AUv3 sources are patched. Leave FetchContent and caller-provided
+# checkouts pristine, and never apply the patch over an earlier build's copy.
+function(tanh_prepare_auv3 source)
+    set(root "${CMAKE_CURRENT_BINARY_DIR}/tanh-auv3-wrapper")
+    set(overlay "${root}/src/detail/auv3")
+    set(patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/patches/clap-wrapper-auv3.patch")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}")
+    foreach(dir cmake include libs src)
+        file(COPY "${source}/${dir}" DESTINATION "${root}" PATTERN ".git" EXCLUDE
+            REGEX "/detail/auv3/(auv3_audiounit\\.mm|auv3_parameters\\.mm|process\\.(h|mm))$" EXCLUDE)
+    endforeach()
+    set(stage "${CMAKE_CURRENT_BINARY_DIR}/tanh-auv3-stage")
+    set(files auv3_audiounit.mm auv3_parameters.mm process.h process.mm)
+    foreach(file IN LISTS files)
+        configure_file("${source}/src/detail/auv3/${file}" "${stage}/${file}" COPYONLY)
+    endforeach()
+    find_program(tanh_patch NAMES patch REQUIRED)
+    execute_process(COMMAND "${tanh_patch}" -f -F 0 -p1 -i "${patch}"
+        WORKING_DIRECTORY "${stage}" COMMAND_ERROR_IS_FATAL ANY)
+    foreach(file IN LISTS files)
+        file(COPY_FILE "${stage}/${file}" "${overlay}/${file}" ONLY_IF_DIFFERENT)
+    endforeach()
+    foreach(file Bridge.h Ramps.h)
+        configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/auv3/${file}" "${overlay}/${file}" COPYONLY)
+    endforeach()
+    set_property(TARGET tanh_auv3 PROPERTY TANH_WRAPPER_ROOT "${root}")
+endfunction()

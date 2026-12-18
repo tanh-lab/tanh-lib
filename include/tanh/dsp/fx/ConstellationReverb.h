@@ -59,6 +59,7 @@ public:
     ConstellationReverbImpl();
     ~ConstellationReverbImpl() override;
 
+    void reset() TANH_NONBLOCKING_FUNCTION override;
     void prepare(const double& sample_rate,
                  const size_t& samples_per_block,
                  const size_t& num_channels) override;
