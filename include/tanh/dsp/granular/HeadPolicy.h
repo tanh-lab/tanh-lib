@@ -91,6 +91,14 @@ protected:
 // per trigger), so the scan is always 1x regardless of density.
 class LoopScanHead final : public HeadPolicy {
 public:
+    /// Set the next grain's absolute virtual position inside the region. While parked, keep
+    /// drawing around this point without advancing or finishing a one-shot.
+    void set_scan_position(const LoopRegion& region, double position, bool parked) {
+        m_sequential_position =
+            static_cast<FramePos>(position) - static_cast<FramePos>(region.m_start);
+        m_parked = parked;
+    }
+
     LoopRegion region(size_t total_frames, const HeadInputs& p) const override {
         if (p.m_slices != nullptr) {
             return slicing::region_from_window(*p.m_slices,
@@ -129,6 +137,8 @@ public:
         }
         FramePos const picked = jitter_and_wrap(start, temperature, region, rng);
 
+        if (m_parked) { return picked; }
+
         // Scanner traverses the full region (start -> end), then restarts at
         // loop_point — or, one-shot, stops triggering.
         m_sequential_position = start + static_cast<FramePos>(interval);
@@ -143,6 +153,7 @@ public:
     }
 
     void reset() override {
+        m_parked = false;
         m_sequential_position = 0;
         m_finished = false;
     }
@@ -150,6 +161,7 @@ public:
     bool finished() const override { return m_finished; }
 
 private:
+    bool m_parked{false};
     FramePos m_sequential_position{0};
     bool m_finished{false};
 };

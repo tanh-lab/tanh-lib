@@ -124,9 +124,62 @@ End all park a copy of the head in a
 pool of three outgoing heads. Those fade out while the live head fades back in;
 a fourth discontinuity inside a fade steals the quietest tail.
 
+## Scrubbing a waveform
+
+For a `GrainProcessorImpl` voice, call `voice.prepare_scrubbing()` after
+`prepare()` off the audio thread. This builds one shared filter table for all
+voices. Hosts that skip this step keep the original playback behaviour and
+are never asked for the new parameter.
+
+Bind `ScrubEnabled` as a boolean (default false) and reuse the normalized
+`Position` parameter for the waveform, LFO or XY pad. The processor reads
+both at the supplied modulation offset. Keep the gesture itself transient.
+On the audio thread, split blocks at gesture boundaries and control the
+voice as follows.
+
+```cpp
+// With ScrubEnabled set, supply the initial Position before touch-down.
+voice.set_scrub_active(true);
+voice.process(block, offset);
+// Process subsequent blocks with the changing Position values.
+voice.set_scrub_active(false);
+voice.process(next_block, next_offset);
+```
+
+Hold the gesture active for as long as an automation lane should drive the
+head. The first active block starts at Position. Each subsequent block
+interpolates toward its new target. Releasing with the gate held resumes
+playback. Releasing both together lets the motion settle under the ADSR.
+A gesture alone cannot open the gate or restart a finished one-shot.
+
+Positions run continuously from the first source frame (0) to the last (1),
+even when a slice or reversed window is selected. The head stays inside the
+current region. A new move interrupts the previous segment. Release resumes
+from the actual rendered position, which can lag behind the finger.
+
+- **Sample** follows the drag in either direction. Motion determines pitch.
+  The head fades to silence at rest and uses a shared band-limited filter
+  table at speed. Travel is limited to eight source frames per output frame.
+  A gap larger than half the output sample rate in frames causes a seek
+  with a short fade. There is no additional tape coloration.
+- **Granular Loop** follows the same motion for new grain positions. A held
+  touch sustains a cloud at that point. Existing grains, pitch, scatter and
+  the trigger clock continue unchanged.
+- **Granular Position** already places grains directly. Drive its existing
+  Position control to retain slice selection. It ignores the scrub head.
+
+For standalone playback, prepare one `thl::dsp::sampler::ScrubHead` per
+voice at the output sample rate. For Sample, also call
+`player.prepare_scrubbing()` after `player.prepare()` off the audio thread.
+Call `begin(position)`, `move(position, output_frames)` and `end()` on the
+head from the audio thread. Pass its address as the final argument to
+`SamplePlayer::render()` or in `GrainParams::m_scrub` for `HeadMode::Scan`.
+The player borrows the head for the call. Advance each head in only one
+renderer at a time. Leave it inactive for ordinary playback.
+
 ## Varispeed head
 
-`SamplePlayer` interpolates linearly and keeps its speed positive. A head that
+During ordinary playback `SamplePlayer` interpolates linearly and keeps its speed positive. A head that
 follows a hand crank needs more: a speed that is any real number (slowing to a
 stop, turning back), no aliasing when cranked fast, and a motion that follows a
 position arriving every few milliseconds without lag or steps. That is

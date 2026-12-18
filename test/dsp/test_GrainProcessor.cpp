@@ -36,6 +36,9 @@ public:
     }
     bool m_playing{false};
     bool m_loop{true};
+    bool m_scrub_enabled{false};
+    uint32_t m_position_offset{};
+    void set_position(float p) { m_f[Position] = p; }
     bool m_slicer{false};
     bool m_has_map{false};
     thl::dsp::slicing::SliceMap m_map{};
@@ -67,8 +70,12 @@ public:
 private:
     std::array<float, NumParameters> m_f{};
     std::array<int, NumParameters> m_i{};
-    float get_parameter_float(Parameter p, uint32_t) override { return m_f[p]; }
+    float get_parameter_float(Parameter p, uint32_t offset) override {
+        if (p == Position) { m_position_offset = offset; }
+        return m_f[p];
+    }
     bool get_parameter_bool(Parameter p, uint32_t) override {
+        if (p == ScrubEnabled) { return m_scrub_enabled; }
         if (p == LoopEnabled) { return m_loop; }
         if (p == SlicerEnabled) { return m_slicer; }
         return p == Playing && m_playing;
@@ -334,4 +341,124 @@ TEST(GrainProcessor, GrainScheduleForetellsTheNextBlocksTriggers) {
     voice.set_mode(EngineMode::Sample);
     voice.run(static_cast<size_t>(k_sample_rate) / 10);  // past the mode crossfade
     EXPECT_FALSE(voice.grain_schedule().m_active);
+}
+
+TEST(GrainProcessor, ScrubDoesNotOpenTheGateOrRetriggerASustainedVoice) {
+    thl::dsp::audio::AudioDataStore store;
+    load(store, {make_ramp(1, 96001)});
+    StubVoice voice(store);
+    voice.set_mode(EngineMode::Sample);
+    voice.prepare(k_sample_rate, k_block, 2);
+    voice.prepare_scrubbing();
+    voice.m_scrub_enabled = true;
+    voice.set_position(.25f);
+    voice.set_scrub_active(true);
+    EXPECT_EQ(voice.run(256), std::vector<float>(256, 0));
+    EXPECT_EQ(voice.notes_started(), 0u);
+    voice.m_playing = true;
+    EXPECT_EQ(voice.run(256), std::vector<float>(256, 0));
+    voice.set_scrub_active(false);
+    auto const resumed = voice.run(512);
+    EXPECT_NEAR(resumed.back(), 24511, .01);
+    EXPECT_EQ(voice.notes_started(), 1u);
+    voice.set_scrub_active(true);
+    voice.reset_grains();
+    EXPECT_NEAR(voice.run(256).back(), 255, .01);
+}
+
+TEST(GrainProcessor, ScrubUsesPositionAtTheModulationOffsetAndNeedsBothSwitches) {
+    thl::dsp::audio::AudioDataStore store;
+    load(store, {make_ramp(1, 96001)});
+    StubVoice voice(store);
+    voice.set_mode(EngineMode::Sample);
+    voice.prepare(k_sample_rate, k_block, 2);
+    voice.prepare_scrubbing();
+    voice.m_playing = true;
+    voice.set_position(.25f);
+    voice.set_scrub_active(true);
+    EXPECT_NEAR(voice.run(256).back(), 255, .01);
+    voice.set_scrub_active(false);
+    voice.m_scrub_enabled = true;
+    EXPECT_NEAR(voice.run(256).back(), 511, .01);
+    voice.set_scrub_active(true);
+    EXPECT_EQ(voice.run(512).back(), 0);
+    voice.set_position(.375f);
+    Block block(2, k_block);
+    voice.process(thl::core::BufferView(block.out(), 2, k_block), 123);
+    EXPECT_EQ(voice.m_position_offset, 123u);
+    EXPECT_GT(voice.run(1024).back(), 1000);
+    voice.run(24000);
+    voice.m_scrub_enabled = false;
+    EXPECT_NEAR(voice.run(512).back(), 36511, .1);
+    EXPECT_EQ(voice.notes_started(), 1u);
+}
+
+TEST(GrainProcessor, ScrubAndNoteReleaseDoNotRestartParkedAudio) {
+    thl::dsp::audio::AudioDataStore store;
+    load(store, {make_ramp(1, 96001)});
+    StubVoice voice(store);
+    voice.set_mode(EngineMode::Sample);
+    voice.set_release(.5f);
+    voice.prepare(k_sample_rate, k_block, 2);
+    voice.prepare_scrubbing();
+    voice.m_playing = voice.m_scrub_enabled = true;
+    voice.set_position(.5f);
+    voice.set_scrub_active(true);
+    voice.run(512);
+    voice.set_scrub_active(false);
+    voice.m_playing = false;
+    EXPECT_EQ(voice.run(1024), std::vector<float>(1024, 0));
+    EXPECT_EQ(voice.notes_started(), 1u);
+}
+
+TEST(GrainProcessor, ScrubSwitchesThroughPositionAndLoopWithoutRetrigger) {
+    thl::dsp::audio::AudioDataStore store;
+    load(store, {make_ramp(1, 96001)});
+    StubVoice voice(store);
+    voice.set_mode(EngineMode::Sample);
+    voice.prepare(k_sample_rate, k_block, 2);
+    voice.prepare_scrubbing();
+    voice.m_playing = voice.m_scrub_enabled = true;
+    voice.set_position(.25f);
+    voice.set_scrub_active(true);
+    voice.run(256);
+    for (auto mode : {EngineMode::GranularPosition, EngineMode::GranularLoop}) {
+        auto const before = voice.grains_triggered();
+        voice.set_mode(mode);
+        voice.run(4096);
+        EXPECT_GT(voice.grains_triggered(), before);
+    }
+    voice.set_position(.75f);
+    voice.set_mode(EngineMode::Sample);
+    EXPECT_EQ(voice.run(4096).back(), 0);
+    voice.set_scrub_active(false);
+    EXPECT_NEAR(voice.run(512).back(), 72511, .1);
+    EXPECT_EQ(voice.notes_started(), 1u);
+}
+
+TEST(GrainProcessor, ScrubOptInUsesContinuousPositionInsideASlicedLoop) {
+    thl::dsp::audio::AudioDataStore store;
+    load(store, {make_ramp(1, 96001)});
+    RecordingListener listener;
+    StubVoice voice(store);
+    voice.set_mode(EngineMode::GranularLoop);
+    voice.set_visualization_listener(&listener);
+    voice.m_playing = voice.m_scrub_enabled = true;
+    voice.m_has_map = voice.m_slicer = true;
+    voice.m_map = six_slices(96001);
+    voice.set_position(.375f);
+    voice.set_density(1);
+    voice.prepare(k_sample_rate, k_block, 2);
+    voice.set_scrub_active(true);
+    voice.run(k_block);
+    ASSERT_EQ(listener.m_triggered.size(), 1u);
+    EXPECT_FLOAT_EQ(listener.m_triggered[0].m_pos, 0);
+
+    voice.reset_grains();
+    listener.m_triggered.clear();
+    voice.prepare_scrubbing();
+    voice.set_scrub_active(true);
+    voice.run(1024);
+    ASSERT_EQ(listener.m_triggered.size(), 3u);
+    for (auto const& grain : listener.m_triggered) { EXPECT_NEAR(grain.m_pos, .375, 2e-5); }
 }

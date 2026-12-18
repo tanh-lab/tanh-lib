@@ -6,6 +6,7 @@
 #include <tanh/dsp/sampler/LoopMarkers.h>
 #include <tanh/dsp/sampler/LoopRegion.h>
 #include <tanh/dsp/sampler/SampleView.h>
+#include <tanh/dsp/sampler/detail/ScrubRenderer.h>
 #include <tanh/utils/RealtimeSanitizer.h>
 
 #include <array>
@@ -65,7 +66,7 @@ struct PlayerSettings {
  * fade parks the head again with its current gain.
  *
  * @par Real-Time Safety
- * prepare() allocates. Everything else is real-time safe and allocation
+ * prepare() and prepare_scrubbing() may allocate. Everything else is real-time safe and allocation
  * free; the setters are meant to be called once per block before render()
  * on the audio thread.
  *
@@ -86,6 +87,11 @@ public:
 
     /// Build the fade table and derive frame lengths. Allocates; not RT-safe.
     void prepare(double sample_rate, const PlayerSettings& settings = {});
+    /// Opt in after prepare(), off the audio thread. Builds the shared filter
+    /// table once. Without this call the scrub input is ignored.
+    void prepare_scrubbing();
+    /// Whether this player accepts the optional scrub input.
+    [[nodiscard]] bool scrub_prepared() const noexcept { return m_scrub.prepared(); }
 
     /// Stop and forget the head and every tail.
     void reset();
@@ -156,6 +162,16 @@ public:
                 size_t num_channels,
                 size_t num_frames) TANH_NONBLOCKING_FUNCTION;
 
+    /// As render(), with a temporary tape head. Pass the same head across
+    /// blocks. Ending the gesture resumes transport where the head stopped.
+    /// No gesture can rearm a finished one-shot. The pointer is never retained.
+    bool render(std::span<const SampleView> sources,
+                size_t source,
+                float* const* out,
+                size_t num_channels,
+                size_t num_frames,
+                ScrubHead* scrub) TANH_NONBLOCKING_FUNCTION;
+
     /// The head is playing (between the first render after note_on() and
     /// reset() / an early-out).
     [[nodiscard]] bool started() const { return m_started; }
@@ -169,7 +185,7 @@ public:
     [[nodiscard]] const LoopRegion& region() const { return m_region; }
     /// Frames of the source the last render played.
     [[nodiscard]] size_t source_frames() const { return m_total_frames; }
-    /// Clamped playback rate of the last render.
+    /// Last playback rate, signed in virtual coordinates during scrubbing.
     [[nodiscard]] float speed() const { return m_block_speed; }
     /// Head as a fraction of the source, kept inside the region (a finished
     /// one-shot parks past End). 0 when nothing played.
@@ -244,6 +260,9 @@ private:
     void mix_outgoing_tails(const Block& blk, Frame& frame);
     void advance_head(Block& blk, const LoopPlan& plan);
     void start_crossfade(size_t old_source, bool old_source_valid, const LoopRegion& region);
+
+    void render_scrub(const Block& block, ScrubHead& scrub, float* const* out, size_t frames);
+    detail::ScrubRenderer m_scrub;
 
     // Controls
     float m_start{0.0f};

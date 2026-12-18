@@ -51,6 +51,18 @@ public:
 
     void reset_grains();
 
+    /// Opt in after prepare(), off the audio thread. The host must provide
+    /// ScrubEnabled through get_parameter_bool() when opting in.
+    void prepare_scrubbing() {
+        m_scrub.prepare(m_sample_rate);
+        m_player.prepare_scrubbing();
+    }
+
+    /// Audio thread, before process(). Hold true for a gesture or automation
+    /// lane. ScrubEnabled permits this override and Position supplies its
+    /// continuous target. Independent of Playing. Ignored in Granular Position.
+    void set_scrub_active(bool active) noexcept { m_scrub_requested = active; }
+
     bool is_active() const { return m_envelope.is_active(); }
     // The master ADSR, read-only — e.g. for the host to publish its stage and
     // level for display. Audio thread only, between process() calls.
@@ -121,6 +133,7 @@ protected:
         SlicerEnabled,
         LoopEnabled,
         LoopSnap,
+        ScrubEnabled,  // plain bool, default false. Position remains the modulation target.
 
         NumParameters
     };
@@ -173,6 +186,8 @@ private:
     // the fade, never an allocation.
     GrainEngine m_grain_engine;
     sampler::SamplePlayer m_player;
+    sampler::ScrubHead m_scrub;
+    bool m_scrub_requested{false};
     // Shortest region a Window near 0 leaves the scan head (the player's
     // own minimum span, see PlayerSettings::m_min_loop_seconds).
     size_t m_min_region_frames{1};

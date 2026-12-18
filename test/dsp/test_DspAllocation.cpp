@@ -10,6 +10,8 @@
 #include <tanh/core/BufferView.h>
 #include <tanh/dsp/dynamics/MultibandDynamics.h>
 #include <tanh/dsp/fx/Saturator.h>
+#include <tanh/dsp/sampler/SamplePlayer.h>
+#include <tanh/dsp/sampler/ScrubHead.h>
 #include <tanh/dsp/utils/Oversampler.h>
 
 #include <algorithm>
@@ -271,6 +273,29 @@ TEST(DspAllocation, MultibandDynamicsAllocatesNothingOncePrepared) {
             }
         }
         dynamics.reset();
+    });
+    EXPECT_EQ(count, 0u);
+}
+
+TEST(DspAllocation, ScrubAllocatesNothingOncePrepared) {
+    using namespace thl::dsp::sampler;
+    ScrubHead scrub;
+    SamplePlayer player;
+    player.prepare(48000);
+    player.prepare_scrubbing();
+    scrub.prepare(48000);
+    auto data = sine(4096, 440., .5);
+    const float* input = data.data();
+    auto view = SampleView::of(&input, 1, data.size());
+    std::array<float, 512> buffer{};
+    std::array<float*, 1> out{buffer.data()};
+    auto count = allocations_of([&] {
+        scrub.begin(.1);
+        scrub.move(.8, 512);
+        player.render({&view, 1}, 0, out.data(), 1, 512, &scrub);
+        scrub.end();
+        player.render({&view, 1}, 0, out.data(), 1, 512, &scrub);
+        player.reset();
     });
     EXPECT_EQ(count, 0u);
 }
