@@ -3,8 +3,8 @@
 How long the merge queue and the pull request checks take. Written by the
 `ci_times` workflow from `scripts/ci-times.py`; the data is `ci-times.jsonl`.
 
-Last 10 merges: 24 min from entering the queue to merged, 2.7 tries per merge.
-Last 10 green merge groups: 16 min per run. Last 10 green pull request runs: 15 min.
+Last 10 merges: 18 min from entering the queue to merged, 2.2 tries per merge.
+Last 10 green merge groups: 15 min per run. Last 10 green pull request runs: 15 min.
 
 A dot on the top edge of a chart is beyond its axis; its value is written next to it.
 
@@ -29,6 +29,8 @@ More than 1.5 times and 3 minutes above the median of the 7 runs before them, ne
 
 | Date | Chart | Pull request | Took | Median before | Tries or slowest workflow |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-18 | One green merge-group run | #180 | 48 min | 14 min | clang_tidy |
+| 2026-12-18 | Entering the merge queue until merged | #180 | 48 min | 17 min | 1 |
 | 2026-12-18 | Pull request checks | #180 | 25 min | 15 min | build_test |
 | 2026-12-15 | Pull request checks | #177 | 30 min | 16 min | build_test |
 | 2026-12-10 | Pull request checks | #175 | 111 min | 16 min | build_test_mobile |
@@ -47,13 +49,13 @@ More than 1.5 times and 3 minutes above the median of the 7 runs before them, ne
 | 2026-11-25 | One green merge-group run | #117 | 42 min | 26 min | clang_tidy |
 | 2026-11-24 | Entering the merge queue until merged | #114 | 264 min | 73 min | 3 |
 | 2026-11-24 | One green merge-group run | #108 | 42 min | 22 min | clang_tidy |
-| 2026-11-24 | One green merge-group run | #113 | 39 min | 22 min | clang_tidy |
-| 2026-11-24 | Pull request checks | #108 | 32 min | 16 min | build_test_mobile |
 
 ## Last merges
 
 | Merged | Pull request | Queue to merged | Tries |
 | --- | --- | --- | --- |
+| 2026-12-18 13:32 | #180 | 11 min | 1 |
+| 2026-12-18 11:30 | #180 | 48 min | 1 |
 | 2026-12-17 11:40 | #178 | 16 min | 1 |
 | 2026-12-10 20:01 | #172 | 49 min | 3 |
 | 2026-12-10 10:05 | #170 | 19 min | 1 |
@@ -72,5 +74,3 @@ More than 1.5 times and 3 minutes above the median of the 7 runs before them, ne
 | 2026-11-25 16:56 | #116 | 32 min | 1 |
 | 2026-11-25 15:15 | #117 | 63 min | 2 |
 | 2026-11-25 10:21 | #115 | 26 min | 1 |
-| 2026-11-24 21:18 | #114 | 264 min | 3 |
-| 2026-11-24 17:33 | #108 | 54 min | 2 |
