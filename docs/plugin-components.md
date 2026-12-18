@@ -109,6 +109,12 @@ Run device and DAW tests separately for process isolation and host scheduling.
 
 ## UI integration
 
+`cmake/plugin-components.cmake` selects the source files for each platform.
+Keep window management in `src/gui/window`, file pickers in `src/gui/dialogs`,
+and native view attachment in `src/webview`. Desktop targets share CHOC window
+and WebView code. Android and browser targets share callback handling and
+provide their own host integrations. Keep OS headers out of the public API.
+
 Call `platform::initialize_ui` on the UI thread. The app or DAW drives its event
 loop. Window and view creation, attachment, evaluation and destruction run on that
 thread. Each resource callback returns bytes and a MIME type. Supply a document
