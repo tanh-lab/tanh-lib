@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <emscripten/emscripten.h>
+#include <tanh/core/AbiNamespace.h>
 #include <tanh/gui/GUI.h>
 EM_JS_DEPS(thl_dialogs, "$stringToNewUTF8");
 namespace thl::inline THL_ABI_NAMESPACE::gui {

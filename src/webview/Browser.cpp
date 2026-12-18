@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <emscripten/emscripten.h>
+#include <tanh/core/AbiNamespace.h>
 #include <tanh/webview/WebView.h>
 EM_JS_DEPS(thl_webview, "$stringToNewUTF8");
 #include <stdexcept>

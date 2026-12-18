@@ -19,6 +19,7 @@
 #include <clap/version.h>
 #include <clapwrapper/standalone_features.h>
 #include <tanh/clap/Adapter.h>
+#include <tanh/core/AbiNamespace.h>
 
 #include <algorithm>
 #include <array>
@@ -33,7 +34,6 @@
 #include <utility>
 
 #include "../auv3/Bridge.h"
-#include "tanh/core/AbiNamespace.h"
 #include "tanh/plugin/Processor.h"
 
 namespace thl::inline THL_ABI_NAMESPACE::plugin {

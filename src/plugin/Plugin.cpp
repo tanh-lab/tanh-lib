@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <tanh/core/AbiNamespace.h>
 #include <tanh/plugin/Processor.h>
 
 #include <cstdint>
-
-#include "tanh/core/AbiNamespace.h"
 namespace thl::inline THL_ABI_NAMESPACE::plugin {
 const Parameter* Processor::find(uint32_t id) const noexcept {
     for (const auto& parameter : parameters()) {

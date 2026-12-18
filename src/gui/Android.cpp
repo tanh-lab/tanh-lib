@@ -2,13 +2,13 @@
 #include "../platform/Android.h"
 
 #include <jni.h>
+#include <tanh/core/AbiNamespace.h>
 #include <tanh/gui/GUI.h>
 
 #include <array>
 #include <functional>
 #include <utility>
 
-#include "tanh/core/AbiNamespace.h"
 #include "tanh/platform/Platform.h"
 namespace thl::inline THL_ABI_NAMESPACE::gui {
 namespace {

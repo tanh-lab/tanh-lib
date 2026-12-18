@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <tanh/core/AbiNamespace.h>
 #include <tanh/platform/Platform.h>
 
 #include <memory>
 #include <utility>
-
-#include "tanh/core/AbiNamespace.h"
 
 namespace thl::inline THL_ABI_NAMESPACE::platform {
 struct Timer::State {

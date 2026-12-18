@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+#include <tanh/core/AbiNamespace.h>
 #include <tanh/gui/GUI.h>
 
 #include <optional>

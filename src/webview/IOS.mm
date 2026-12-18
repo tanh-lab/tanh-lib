@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #import <WebKit/WebKit.h>
+#include <tanh/core/AbiNamespace.h>
 #include <tanh/webview/WebView.h>
 using namespace thl::gui;
 @interface THLWebHandler

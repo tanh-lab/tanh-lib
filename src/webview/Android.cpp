@@ -2,6 +2,7 @@
 #include "../platform/Android.h"
 
 #include <jni.h>
+#include <tanh/core/AbiNamespace.h>
 #include <tanh/webview/WebView.h>
 
 #include <array>
@@ -11,7 +12,6 @@
 #include <utility>
 #include <vector>
 
-#include "tanh/core/AbiNamespace.h"
 #include "tanh/gui/GUI.h"
 namespace thl::inline THL_ABI_NAMESPACE::gui {
 namespace {

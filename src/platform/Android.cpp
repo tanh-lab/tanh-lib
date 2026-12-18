@@ -2,6 +2,7 @@
 #include "Android.h"
 
 #include <jni.h>
+#include <tanh/core/AbiNamespace.h>
 
 #include <array>
 #include <cstdint>
@@ -9,7 +10,6 @@
 #include <mutex>
 #include <utility>
 
-#include "tanh/core/AbiNamespace.h"
 #include "tanh/platform/Platform.h"
 namespace thl::inline THL_ABI_NAMESPACE::platform {
 namespace {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <emscripten/emscripten.h>
 #include <emscripten/eventloop.h>
+#include <tanh/core/AbiNamespace.h>
 #include <tanh/platform/Platform.h>
 namespace thl::inline THL_ABI_NAMESPACE::platform {
 void initialize_browser() {
