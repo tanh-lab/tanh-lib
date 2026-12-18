@@ -29,6 +29,7 @@ More than 1.5 times and 3 minutes above the median of the 7 runs before them, ne
 
 | Date | Chart | Pull request | Took | Median before | Tries or slowest workflow |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-18 | Pull request checks | #180 | 25 min | 15 min | build_test |
 | 2026-12-15 | Pull request checks | #177 | 30 min | 16 min | build_test |
 | 2026-12-10 | Pull request checks | #175 | 111 min | 16 min | build_test_mobile |
 | 2026-12-10 | Entering the merge queue until merged | #172 | 49 min | 19 min | 3 |
@@ -48,7 +49,6 @@ More than 1.5 times and 3 minutes above the median of the 7 runs before them, ne
 | 2026-11-24 | One green merge-group run | #108 | 42 min | 22 min | clang_tidy |
 | 2026-11-24 | One green merge-group run | #113 | 39 min | 22 min | clang_tidy |
 | 2026-11-24 | Pull request checks | #108 | 32 min | 16 min | build_test_mobile |
-| 2026-11-24 | One green merge-group run | #109 | 36 min | 18 min | clang_tidy |
 
 ## Last merges
 
