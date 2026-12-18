@@ -10,6 +10,7 @@
 #include "dsp/pitch/PitchBank.h"
 #include "dsp/sampler/LoopMarkers.h"
 #include "dsp/sampler/SamplePlayer.h"
+#include "dsp/sampler/ScrubHead.h"
 #include "dsp/sampler/VarispeedFollower.h"
 #include "dsp/sampler/VarispeedHead.h"
 #include "dsp/sampler/VarispeedSettings.h"

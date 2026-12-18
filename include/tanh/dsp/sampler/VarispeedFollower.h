@@ -98,6 +98,15 @@ public:
         m_target_speed = 0.0;
     }
 
+    /// Move the coordinate origin while retaining the current velocity and
+    /// distance to the target, e.g. when a reversed playback window moves.
+    void rebase(double position) noexcept {
+        if (!std::isfinite(position)) { return; }
+        position = clamp_position(position);
+        m_target_position = clamp_position(position + (m_target_position - m_position));
+        m_position = position;
+    }
+
     /// Selects what step() follows. See the class notes for what a switch keeps.
     void set_mode(VarispeedMode mode) {
         if (mode == m_mode) { return; }

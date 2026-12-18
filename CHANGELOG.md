@@ -15,6 +15,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   [component guide](docs/plugin-components.md) for builds, host integration and tests.
 - DSP reset support for Constellation reverb, Rings and the metronome, plus a
   granular voice hook for translating existing sample markers to region controls.
+- DSP adds `thl::dsp::sampler::ScrubHead` for tape-style waveform gestures in Sample
+  and Granular Loop. Opt in with `prepare_scrubbing()`. The voice uses `ScrubEnabled`
+  and the existing `Position` modulation target. Granular Position retains its slice controls.
 
 - `ModulationRouting::m_replace_range_normalized`: a Replace range in the target's normalized
   units. The source sweeps it as the parameter's own control does, along the target's curve,

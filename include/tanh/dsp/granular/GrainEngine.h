@@ -8,6 +8,7 @@
 #include <tanh/dsp/granular/HeadPolicy.h>
 #include <tanh/dsp/sampler/LoopRegion.h>
 #include <tanh/dsp/sampler/SampleView.h>
+#include <tanh/dsp/sampler/ScrubHead.h>
 #include <tanh/dsp/utils/MorphWindow.h>
 #include <tanh/utils/RealtimeSanitizer.h>
 
@@ -38,6 +39,9 @@ struct GrainParams {
     ChannelMode m_channel_mode{ChannelMode::MonoToStereo};
     float m_spread{0.0f};  ///< Per-grain pan spread.
     HeadInputs m_head{};
+    /// Optional per-voice trajectory for Scan only. Advanced during render(),
+    /// never retained. Spray continues to use its normal Position control.
+    sampler::ScrubHead* m_scrub{nullptr};
 };
 
 /**
@@ -147,7 +151,7 @@ private:
                        const GrainParams& params,
                        const Source& src,
                        const LoopRegion& region,
-                       HeadPolicy& head,
+                       HeadMode mode,
                        size_t elapsed_samples);
     void report_visualization(size_t num_frames, const Source& src);
 

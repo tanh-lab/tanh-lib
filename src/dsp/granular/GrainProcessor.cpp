@@ -54,6 +54,8 @@ void GrainProcessorImpl::set_visualization_update_rate(float fps) {
 }
 
 void GrainProcessorImpl::reset_grains() {
+    m_scrub_requested = false;
+    m_scrub.end();
     m_grain_engine.deactivate_all();
     m_grain_engine.reset_schedule(head_mode(m_active_mode));
     m_last_playing_state = false;
@@ -75,6 +77,7 @@ void GrainProcessorImpl::prepare(const double& sample_rate,
     m_grain_engine.prepare(sample_rate, m_channels);
     m_viz.player_resetting(m_player);
     m_player.prepare(sample_rate);
+    if (m_player.scrub_prepared()) { m_scrub.prepare(sample_rate); }
     m_min_region_frames = std::max<size_t>(
         1,
         static_cast<size_t>(sampler::PlayerSettings{}.m_min_loop_seconds * sample_rate));
@@ -146,6 +149,7 @@ VoiceParams GrainProcessorImpl::read_params(uint32_t offset) {
     v.m_tilt = std::clamp(finite(Tilt, 0.0f), -1.0f, 1.0f);
     v.m_loop = get_parameter<bool>(LoopEnabled, offset);
     v.m_loop_snap = get_parameter<bool>(LoopSnap, offset);
+    v.m_scrub_enabled = m_player.scrub_prepared() && get_parameter<bool>(ScrubEnabled, offset);
     // Slicing needs both the flag and a valid map; otherwise every consumer
     // takes its unsliced path.
     v.m_slicer = false;
@@ -246,6 +250,7 @@ bool GrainProcessorImpl::is_sounding() const {
 }
 
 void GrainProcessorImpl::silence() {
+    m_scrub.end();
     m_grain_engine.deactivate_all();
     m_viz.set_master_level(0.f);
     m_viz.report_master_level();
@@ -274,6 +279,20 @@ void GrainProcessorImpl::refresh_sources() {
 void GrainProcessorImpl::render_engine(const AudioBlock& block, const VoiceParams& params) {
     m_viz.set_master_level(m_envelope.get_current_level());
     refresh_sources();
+    // A simultaneous finger and gate release lets the current motion settle
+    // under the ADSR. Resuming at normal speed here would sound a parked head.
+    if (params.m_playing && !m_one_shot_done) {
+        if (params.m_scrub_enabled && m_scrub_requested &&
+            m_active_mode != EngineMode::GranularPosition) {
+            if (m_scrub.active()) {
+                m_scrub.move(params.m_position, block.m_num_frames);
+            } else {
+                m_scrub.begin(params.m_position);
+            }
+        } else {
+            m_scrub.end();
+        }
+    }
     bool rendered = true;
     bool finished = false;
     if (m_active_mode == EngineMode::Sample) {
@@ -285,6 +304,7 @@ void GrainProcessorImpl::render_engine(const AudioBlock& block, const VoiceParam
                                            0,
                                            std::max(0, static_cast<int>(m_sources.size()) - 1)));
         GrainParams grain;
+        grain.m_scrub = &m_scrub;
         grain.m_size = params.m_size;
         grain.m_density = params.m_density;
         grain.m_pitch = params.m_velocity;
@@ -364,7 +384,7 @@ bool GrainProcessorImpl::render_player(const AudioBlock& block, const VoiceParam
         }
         bool const was_started = m_player.started();
         bool const rendered =
-            m_player.render(m_sources, source, head.data(), head_channels, frames);
+            m_player.render(m_sources, source, head.data(), head_channels, frames, &m_scrub);
         m_viz.player_rendered(m_player, was_started, rendered, m_sample_rate);
         if (!rendered) { return rendered_any; }
         rendered_any = true;
@@ -444,6 +464,7 @@ void GrainProcessorImpl::update_mode_fade(const VoiceParams& params) {
         m_mode_fade_out = true;
         return;
     }
+    m_scrub.end();
     m_active_mode = requested;
     m_mode_fade_out = false;
     if (!m_envelope.is_active()) { m_mode_gain = 1.0f; }

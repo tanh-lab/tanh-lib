@@ -82,7 +82,7 @@ void GrainEngine::render(std::span<const sampler::SampleView> sources,
                                                      params,
                                                      src,
                                                      region,
-                                                     head,
+                                                     mode,
                                                      elapsed_samples);
             break;
         case ChannelMode::TrueStereo:
@@ -92,7 +92,7 @@ void GrainEngine::render(std::span<const sampler::SampleView> sources,
                                                    params,
                                                    src,
                                                    region,
-                                                   head,
+                                                   mode,
                                                    elapsed_samples);
             break;
         default:
@@ -102,7 +102,7 @@ void GrainEngine::render(std::span<const sampler::SampleView> sources,
                                                          params,
                                                          src,
                                                          region,
-                                                         head,
+                                                         mode,
                                                          elapsed_samples);
             break;
     }
@@ -130,11 +130,23 @@ void GrainEngine::render_frames(float* const* out,
                                 const GrainParams& params,
                                 const Source& src,
                                 const LoopRegion& region,
-                                HeadPolicy& head,
+                                HeadMode mode,
                                 size_t elapsed_samples) {
     size_t const write_channels = std::min(m_channels, num_channels);
 
+    HeadPolicy& head = head_for(mode);
+    auto* scrub = mode == HeadMode::Scan ? params.m_scrub : nullptr;
+    if (scrub && scrub->active() && !head.finished() && src.m_frames && region.size()) {
+        scrub->bind(region, src.m_frames);
+    } else {
+        scrub = nullptr;
+    }
     for (size_t i = 0; i < num_frames; ++i) {
+        if (scrub) {
+            // Only new grains move. Leave the schedule and existing grains alone.
+            auto const position = scrub->step();
+            if (!m_next_grain_time) { m_loop_head.set_scan_position(region, position, true); }
+        }
         trigger_due_grain(src, region, params, head, elapsed_samples + i);
 
         channel_mixer::Frame frame{};
@@ -194,6 +206,7 @@ void GrainEngine::render_frames(float* const* out,
         // Channels the engine was not prepared for are silent, not stale.
         for (size_t ch = write_channels; ch < num_channels; ++ch) { out[ch][i] = 0.0f; }
     }
+    if (scrub) { m_loop_head.set_scan_position(region, scrub->position(), false); }
 }
 
 void GrainEngine::update_trigger_rate(float density) {

@@ -656,3 +656,71 @@ TEST(GrainEngine, RenderSilencesChannelsPastThePreparedCount) {
         ASSERT_FLOAT_EQ(block.m_data[3][i], 0.0f);
     }
 }
+
+TEST(GrainEngine, ScrubParksTheScanWithoutRestartingTheTriggerClock) {
+    auto audio = make_ramp(1, 96001);
+    auto view = thl::dsp::sampler::SampleView::of(audio);
+    GrainVisualizer viz;
+    RecordingListener listener;
+    viz.add_listener(&listener);
+    GrainEngine engine;
+    engine.prepare(k_sample_rate, 2);
+    engine.set_visualizer(&viz);
+    thl::dsp::sampler::ScrubHead scrub;
+    scrub.prepare(k_sample_rate);
+    GrainParams params;
+    params.m_scrub = &scrub;
+    params.m_density = 1;
+    params.m_size = .1f;
+    params.m_head.m_loop = false;
+    Block block(2, 480);
+    size_t elapsed = 0;
+    auto run = [&](size_t n) {
+        engine.render({&view, 1}, 0, params, HeadMode::Scan, block.out(), 2, n, elapsed);
+        elapsed += n;
+    };
+    run(240);
+    scrub.begin(.75);
+    run(240);
+    ASSERT_EQ(listener.m_triggered.size(), 1u);
+    EXPECT_TRUE(listener.m_finished.empty());
+    run(480);
+    // Release halfway to the next trigger. It must start at the actual
+    // release point even though no grain was emitted at that point.
+    scrub.move(.8, 240);
+    run(240);
+    auto const release = scrub.position();
+    EXPECT_GT(release, 72000);
+    scrub.end();
+    run(480);
+    run(480);
+    ASSERT_EQ(listener.m_triggered.size(), 5u);
+    EXPECT_NEAR(listener.m_triggered[1].m_pos, .75, 2e-5);
+    EXPECT_NEAR(listener.m_triggered[2].m_pos, .75, 2e-5);
+    EXPECT_NEAR(listener.m_triggered[3].m_pos * 96001, release, 1.1);
+    EXPECT_NEAR(listener.m_triggered[4].m_pos * 96001, release + 480, 1.1);
+}
+
+TEST(GrainEngine, ScrubDoesNotChangeSprayOrItsSliceSelection) {
+    auto audio = make_ramp(1, 96000);
+    auto source = thl::dsp::sampler::SampleView::of(audio);
+    auto map = six_slices(96000);
+    GrainEngine a, b;
+    thl::dsp::sampler::ScrubHead scrub;
+    scrub.prepare(k_sample_rate);
+    scrub.begin(.2);
+    scrub.move(.8, 2048);
+    GrainParams params;
+    params.m_head.m_slices = &map;
+    params.m_head.m_position = .4f;
+    params.m_density = 1;
+    Block first(2, 2048), second(2, 2048);
+    for (auto* engine : {&a, &b}) {
+        engine->prepare(k_sample_rate, 2);
+        engine->seed(17);
+    }
+    a.render({&source, 1}, 0, params, HeadMode::Spray, first.out(), 2, 2048, 0);
+    params.m_scrub = &scrub;
+    b.render({&source, 1}, 0, params, HeadMode::Spray, second.out(), 2, 2048, 0);
+    EXPECT_EQ(first.m_data, second.m_data);
+}

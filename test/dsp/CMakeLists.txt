@@ -28,6 +28,7 @@ target_sources(${PROJECT_NAME} PRIVATE
 	test_MetronomePlayer.cpp
 	test_SamplePlayer.cpp
 	test_VarispeedHead.cpp
+	test_ScrubHead.cpp
 	test_VarispeedWriter.cpp
 	test_Slicing.cpp
 	test_PitchBank.cpp
@@ -118,6 +119,7 @@ target_link_libraries(${PROJECT_NAME}
 add_executable(benchmark_dsp
 	benchmark_Granular.cpp
 	benchmark_Saturator.cpp
+	benchmark_Scrub.cpp
 )
 target_link_libraries(benchmark_dsp
 	PRIVATE

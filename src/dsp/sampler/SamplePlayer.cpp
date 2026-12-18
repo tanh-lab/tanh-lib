@@ -54,6 +54,7 @@ void read_source_frame(const SampleView& view,
 }  // namespace
 
 void SamplePlayer::prepare(double sample_rate, const PlayerSettings& settings) {
+    if (m_scrub.prepared()) { m_scrub.prepare(sample_rate); }
     m_sample_rate = sample_rate;
     auto const sample_rate_f = static_cast<float>(sample_rate);
     m_min_speed = settings.m_min_speed;
@@ -66,7 +67,12 @@ void SamplePlayer::prepare(double sample_rate, const PlayerSettings& settings) {
     reset();
 }
 
+void SamplePlayer::prepare_scrubbing() {
+    m_scrub.prepare(m_sample_rate);
+}
+
 void SamplePlayer::reset() {
+    m_scrub.reset();
     m_started = false;
     m_just_started = false;
     m_restart = false;
@@ -97,6 +103,15 @@ bool SamplePlayer::render(std::span<const SampleView> sources,
                           float* const* out,
                           size_t num_channels,
                           size_t num_frames) {
+    return render(sources, source, out, num_channels, num_frames, nullptr);
+}
+
+bool SamplePlayer::render(std::span<const SampleView> sources,
+                          size_t source,
+                          float* const* out,
+                          size_t num_channels,
+                          size_t num_frames,
+                          ScrubHead* scrub) {
     m_just_started = false;
     Block blk;
     if (!resolve_block(sources, source, num_channels, blk)) {
@@ -119,6 +134,10 @@ bool SamplePlayer::render(std::span<const SampleView> sources,
             m_finished = true;
         }
         m_source = blk.m_source;
+    }
+    if (scrub && scrub->active() && (!m_finished || m_restart) && m_scrub.prepared()) {
+        render_scrub(blk, *scrub, out, num_frames);
+        return true;
     }
     // A loop fade in progress holds the region it opened with: End and Loop
     // moving under it would change the blend mid-fade. The new markers land
@@ -160,11 +179,37 @@ bool SamplePlayer::render(std::span<const SampleView> sources,
             m_replan = false;
         }
     }
+    if (m_scrub.prepared()) { m_scrub.resume(out, blk.m_channels, num_frames); }
     m_total_frames = blk.m_frames;
     m_block_speed = blk.m_speed;
     m_region = blk.m_region;
     m_joined = blk.m_joined;
     return true;
+}
+
+void SamplePlayer::render_scrub(const Block& blk,
+                                ScrubHead& scrub,
+                                float* const* out,
+                                size_t frames) {
+    scrub.bind(blk.m_region, blk.m_frames);
+    m_just_started = !m_started;
+    if (!m_scrub.active() || m_restart || m_source != blk.m_source ||
+        m_total_frames != blk.m_frames ||
+        std::abs(m_region.physical(m_play_head) - blk.m_region.physical(scrub.position())) > 1e-6) {
+        m_scrub.transition();
+        m_fade_remaining = 0;
+        m_fade_open = m_pending = m_replan = false;
+        for (auto& tail : m_outgoing) { tail.m_remaining = 0; }
+    }
+    m_started = true;
+    m_restart = m_finished = false;
+    m_source = blk.m_source;
+    m_region = blk.m_region;
+    m_joined = blk.m_joined;
+    m_total_frames = blk.m_frames;
+    m_scrub.render(blk.m_sources[m_source], m_region, scrub, out, blk.m_channels, frames);
+    m_play_head = scrub.position();
+    m_block_speed = static_cast<float>(scrub.speed());
 }
 
 float SamplePlayer::normalized_position() const {

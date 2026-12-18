@@ -50,6 +50,7 @@ struct VoiceParams {
     // Loop Snap (Sample mode, unsliced): Start / End / Loop move to the
     // nearest upward zero crossing, so a loop wrap joins like to like.
     bool m_loop_snap{false};
+    bool m_scrub_enabled{false};  ///< Allow a gesture to drive the travelling head.
 
     // Grain window: shape morph position [0, MorphWindow::k_max_shape]
     // (integers = exact shapes, default Hann) and tilt [-1, 1].
