@@ -1,5 +1,12 @@
 #include <tanh/core/AbiNamespace.h>
+#include <tanh/dsp/sampler/LoopRegion.h>
+#include <tanh/dsp/sampler/SampleView.h>
+#include <tanh/dsp/sampler/ScrubHead.h>
 #include <tanh/dsp/sampler/detail/ScrubRenderer.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
 
 #include "ScrubReader.h"
 

@@ -19,8 +19,8 @@ namespace thl::inline THL_ABI_NAMESPACE::dsp::sampler::detail {
 class ScrubReader {
 public:
     static const ScrubReader& shared() {
-        static const ScrubReader reader;
-        return reader;
+        static const ScrubReader k_reader;
+        return k_reader;
     }
 
     void read(const SampleView& view,
@@ -34,7 +34,7 @@ public:
                                                            : 8 + std::ceil((rate - 1.25) * 4));
         auto const& bank = m_banks[std::min(index, m_banks.size() - 1)];
         double const base = std::floor(head);
-        auto const phase = static_cast<size_t>((head - base) * k_phases + .5);
+        auto const phase = static_cast<size_t>(std::lround((head - base) * k_phases));
         // A symmetric kernel read in reverse has complementary fractional
         // phase. This keeps both directions contiguous in physical memory.
         auto const* weights =
@@ -44,8 +44,8 @@ public:
         FramePos const lo = std::max(first, static_cast<FramePos>(region.m_start));
         FramePos const hi = std::min(last, static_cast<FramePos>(region.m_end));
         weights += region.m_reverse ? last - hi : lo - first;
-        size_t const start = static_cast<size_t>(region.physical(region.m_reverse ? hi - 1 : lo));
-        size_t const count = static_cast<size_t>(hi - lo);
+        auto const start = static_cast<size_t>(region.physical(region.m_reverse ? hi - 1 : lo));
+        auto const count = static_cast<size_t>(hi - lo);
         size_t const contiguous = std::min(count, view.m_num_frames - start);
         auto const own = std::min(frame.size(), view.m_num_channels);
         for (size_t ch = 0; ch < own; ++ch) {
@@ -86,7 +86,8 @@ private:
         for (size_t i = 0; i < m_banks.size(); ++i) {
             auto& bank = m_banks[i];
             double const stretch =
-                SincKernel::stretch_for_speed(i < 8 ? 1. + i / 32. : 1.25 + .25 * (i - 8));
+                SincKernel::stretch_for_speed(i < 8 ? 1. + static_cast<double>(i) / 32.
+                                                    : 1.25 + .25 * static_cast<double>(i - 8));
             for (size_t phase = 0; phase <= k_phases; ++phase) {
                 auto taps = kernel.compute(static_cast<double>(phase) / k_phases, stretch, weights);
                 if (!phase) {

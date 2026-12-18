@@ -68,8 +68,7 @@ void GrainEngine::render(std::span<const sampler::SampleView> sources,
         m_current_source = src.m_index;
         m_next_grain_time = 0;  // a source switch retriggers at once
     }
-    HeadPolicy& head = head_for(mode);
-    const LoopRegion region = head.region(src.m_frames, params.m_head);
+    const LoopRegion region = head_for(mode).region(src.m_frames, params.m_head);
     for (size_t gi = 0; gi < m_grains.size(); ++gi) {
         if (m_grains[gi].m_active) { prime_grain(gi, sources, params); }
     }

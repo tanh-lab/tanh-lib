@@ -3,6 +3,7 @@
 #include <tanh/dsp/sampler/LoopRegion.h>
 #include <tanh/dsp/sampler/SamplePlayer.h>
 #include <tanh/dsp/sampler/SampleView.h>
+#include <tanh/dsp/sampler/ScrubHead.h>
 
 #include <algorithm>
 #include <array>

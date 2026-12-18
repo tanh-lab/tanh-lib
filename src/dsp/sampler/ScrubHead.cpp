@@ -1,8 +1,10 @@
 #include <tanh/core/AbiNamespace.h>
 #include <tanh/dsp/sampler/ScrubHead.h>
+#include <tanh/utils/RealtimeSanitizer.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 namespace thl::inline THL_ABI_NAMESPACE::dsp::sampler {
 
@@ -33,8 +35,8 @@ double ScrubHead::project(double normalized) const noexcept {
 }
 
 double ScrubHead::clamp_to_region(double v) const noexcept {
-    double const lo = static_cast<double>(m_region.m_start);
-    double const hi = static_cast<double>(m_region.m_end - 1);
+    auto const lo = static_cast<double>(m_region.m_start);
+    auto const hi = static_cast<double>(m_region.m_end - 1);
     // In a wrapped window the excluded gap has a boundary on each side.
     if (m_region.wraps() && v > hi && v - hi > lo + static_cast<double>(m_total) - v) { return lo; }
     return std::clamp(v, lo, hi);
