@@ -709,6 +709,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- `slicing::region_from_window()` takes a Loop (`loop`, default 0): a run of
+  several slices re-enters at the start of the slice Loop picks
+  (`loop_slice_of_run()`: floor(loop * run), in playing direction, across the
+  seam for a wrapped run and at the slice's top for a backward one); 0, the top
+  and a one-slice run re-enter at the entry, so the run loops whole as before.
+  The granular loop head and the sample player pass their Loop through. Tests:
+  `SliceSteps.Loop*`.
+
 - The sample region is Start plus a signed Window, with Loop relative to the region
   (`docs/sphinx/sampler.md`, `slicing.md`):
   - `sampler::SamplePlayer::set_window(start, window, loop)`: a Window in [-1, 1] is the region's
