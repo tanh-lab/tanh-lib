@@ -93,7 +93,11 @@ class LoopScanHead final : public HeadPolicy {
 public:
     LoopRegion region(size_t total_frames, const HeadInputs& p) const override {
         if (p.m_slices != nullptr) {
-            return slicing::region_from_window(*p.m_slices, p.m_start, p.m_window, total_frames);
+            return slicing::region_from_window(*p.m_slices,
+                                               p.m_start,
+                                               p.m_window,
+                                               total_frames,
+                                               p.m_loop_point);
         }
         return LoopRegion::from_window(p.m_start,
                                        p.m_window,

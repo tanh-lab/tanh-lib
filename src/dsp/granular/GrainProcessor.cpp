@@ -341,7 +341,8 @@ bool GrainProcessorImpl::render_player(const AudioBlock& block, const VoiceParam
         m_player.set_region(slicing::region_from_window(params.m_slices,
                                                         params.m_sample_start,
                                                         params.m_sample_window,
-                                                        view->m_num_frames));
+                                                        view->m_num_frames,
+                                                        params.m_sample_loop_point));
     } else {
         m_player.set_window(params.m_sample_start,
                             params.m_sample_window,

@@ -162,6 +162,50 @@ TEST(SliceSteps, BackwardWindowWrapsBelowTheFirstSlice) {
     EXPECT_EQ(r.physical(FramePos{static_cast<FramePos>(r.m_end) - 1}), 710);
 }
 
+TEST(SliceSteps, LoopStepsThroughTheRunsSlices) {
+    // Six slices (0,170,290,520,710,860,1000): Start on slice 1, 3 slices
+    // (1-3). Loop picks the re-entry slice of the run: 0 and the top re-enter
+    // at the entry, between them at slice 2 or 3.
+    EXPECT_EQ(loop_slice_of_run(3, 0.0f), 0u);
+    EXPECT_EQ(loop_slice_of_run(3, 0.32f), 0u);
+    EXPECT_EQ(loop_slice_of_run(3, 0.34f), 1u);
+    EXPECT_EQ(loop_slice_of_run(3, 0.7f), 2u);
+    EXPECT_EQ(loop_slice_of_run(3, 1.0f), 0u);
+    EXPECT_EQ(loop_slice_of_run(1, 0.5f), 0u);  // one slice: nothing to pick
+    auto const m = six_slices(1000);
+    EXPECT_EQ(region_from_window(m, 0.3f, 0.4f, 1000, 0.0f).m_loop_point, 170u);
+    EXPECT_EQ(region_from_window(m, 0.3f, 0.4f, 1000, 0.5f).m_loop_point, 290u);
+    EXPECT_EQ(region_from_window(m, 0.3f, 0.4f, 1000, 0.9f).m_loop_point, 520u);
+    EXPECT_EQ(region_from_window(m, 0.3f, 0.4f, 1000, 1.0f).m_loop_point, 170u);
+    // A one-slice run loops whole whatever Loop says.
+    EXPECT_EQ(region_from_window(m, 0.5f, 0.0f, 1000, 0.5f).m_loop_point, 520u);
+}
+
+TEST(SliceSteps, LoopInAWrappedRunLandsAcrossTheSeam) {
+    // Start on slice 5, 3 slices: 5, 0, 1 (860 .. 1000 + 290). Slice 2 of the
+    // run is slice 0, one sample length up; slice 3 is slice 1.
+    auto const m = six_slices(1000);
+    auto const r = region_from_window(m, 0.9f, 0.4f, 1000, 0.5f);
+    EXPECT_EQ(r.m_loop_point, 1000u);
+    EXPECT_EQ(r.physical(FramePos{static_cast<FramePos>(r.m_loop_point)}), 0);
+    EXPECT_EQ(region_from_window(m, 0.9f, 0.4f, 1000, 0.9f).m_loop_point, 1170u);
+}
+
+TEST(SliceSteps, LoopInABackwardRunReentersAtTheTopOfItsSlice) {
+    auto const m = six_slices(1000);
+    // Start on slice 3, Window -2: slices 3 then 2, backwards. Slice 2 of the
+    // run is slice 2: re-entering reads its top frame, 519, first.
+    auto r = region_from_window(m, 0.5f, -0.2f, 1000, 0.6f);
+    EXPECT_TRUE(r.m_reverse);
+    EXPECT_EQ(r.physical(FramePos{static_cast<FramePos>(r.m_loop_point)}), 519);
+    // Wrapped backwards: slices 0, 5, 4 from 169 down. Slice 2 of the run is
+    // slice 5, read from 999 down; slice 3 is slice 4, from 859 down.
+    r = region_from_window(m, 0.0f, -0.4f, 1000, 0.5f);
+    EXPECT_EQ(r.physical(FramePos{static_cast<FramePos>(r.m_loop_point)}), 999);
+    r = region_from_window(m, 0.0f, -0.4f, 1000, 0.9f);
+    EXPECT_EQ(r.physical(FramePos{static_cast<FramePos>(r.m_loop_point)}), 859);
+}
+
 TEST(LoopRegion, WindowWrapsAndKeepsItsLength) {
     // 1000 frames, Start 0.8, Window +0.5: 500 frames, 200 to the end then
     // 300 from the start.
