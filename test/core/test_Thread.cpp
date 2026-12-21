@@ -9,6 +9,9 @@
 
 #if defined(__APPLE__)
 #include <pthread/qos.h>
+#elif defined(__linux__)
+#include <sched.h>
+#include <sys/prctl.h>
 #endif
 
 using thl::core::RealtimeConstraint;
@@ -280,6 +283,31 @@ TEST(ThreadRealtime, ReadBackIsEmptyOffApple) {
     EXPECT_TRUE(observed.m_ran);
     EXPECT_FALSE(observed.m_state.m_policy_set);
     EXPECT_FALSE(observed.m_state.m_running_realtime);
+}
+
+#endif
+
+#if defined(__linux__)
+
+// A RealTime thread sets a 1 ns timer slack before it asks for SCHED_FIFO, so its timed sleeps
+// and waits do not end up to 50 µs late (the kernel's default slack). Without rtprio rights (CI
+// runners, most desktops) it falls back to nice -10 and keeps the 1 ns. With SCHED_FIFO, a
+// kernel from 6.12 on sets the slack to 0 at the switch, an older one keeps the 1 ns.
+TEST(ThreadRealtime, RealTimeHasATimerSlackOfAtMostOneNanosecond) {
+    int policy = -1;
+    int slack = -1;
+    Thread thread;
+    const auto body = [&](const Thread&) {
+        policy = sched_getscheduler(0);
+        slack = prctl(PR_GET_TIMERSLACK, 0, 0, 0, 0);
+    };
+    ASSERT_TRUE(thread.start(realtime_options({}), body));
+    thread.join();
+    if (policy == SCHED_FIFO || policy == SCHED_RR) {
+        EXPECT_TRUE(slack == 0 || slack == 1) << "slack " << slack;
+    } else {
+        EXPECT_EQ(slack, 1);
+    }
 }
 
 #endif

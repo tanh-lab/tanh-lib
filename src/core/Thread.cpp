@@ -44,6 +44,7 @@
 #elif defined(__linux__)
 #include <pthread.h>
 #include <sched.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #endif
 
@@ -224,6 +225,17 @@ bool set_nice(int value) noexcept {
     return false;
 }
 
+// A thread has the kernel's default timer slack of 50 µs, by which the kernel may delay the
+// end of each of its timed sleeps and waits to batch wake-ups: a RealTime thread that did not
+// get SCHED_FIFO would wake up to 50 µs late. 1 ns is the smallest slack (0 would restore the
+// default). Per calling thread, unprivileged.
+void set_minimal_timer_slack() noexcept {
+    // PR_SET_TIMERSLACK comes from <linux/prctl.h>, which <sys/prctl.h> includes
+    // NOLINTNEXTLINE(misc-include-cleaner)
+    if (prctl(PR_SET_TIMERSLACK, 1UL, 0UL, 0UL, 0UL) == 0) { return; }
+    THL_LOG_WARNING(k_group, "timer slack of 1 ns refused, errno %d", errno);
+}
+
 bool apply_priority(ThreadPriority priority, const RealtimeConstraint& /*realtime*/) noexcept {
     switch (priority) {
         case ThreadPriority::Normal: return true;
@@ -239,6 +251,12 @@ bool apply_priority(ThreadPriority priority, const RealtimeConstraint& /*realtim
             return false;
         }
         case ThreadPriority::RealTime: {
+            // Before the SCHED_FIFO request, so it holds on both paths. The fallback below
+            // needs it for every timed sleep and wait. A granted SCHED_FIFO thread's sleeps
+            // never had a slack, but before Linux 6.12 (ed4fb6d7ef68, backported to some
+            // stable kernels) its futex timed waits (condition variables, semaphores) still
+            // did; since then the switch to SCHED_FIFO sets the slack to 0, so this is harmless.
+            set_minimal_timer_slack();
             // NOLINTNEXTLINE(misc-include-cleaner) see above
             sched_param params{};
             // PipeWire uses SCHED_FIFO 60 and the JUCE plugin host 55: stay below both.
