@@ -225,11 +225,10 @@ bool set_nice(int value) noexcept {
     return false;
 }
 
-// A thread outside the real-time classes has the kernel's default timer slack of 50 µs, by
-// which the kernel may delay the end of each of its timed sleeps and waits to batch wake-ups:
-// a RealTime thread that did not get SCHED_FIFO would wake up to 50 µs late. 1 ns is the
-// smallest slack (0 would restore the default). Per calling thread, unprivileged; the kernel
-// applies no slack to a SCHED_FIFO thread's sleeps, so a granted SCHED_FIFO needs none.
+// A thread has the kernel's default timer slack of 50 µs, by which the kernel may delay the
+// end of each of its timed sleeps and waits to batch wake-ups: a RealTime thread that did not
+// get SCHED_FIFO would wake up to 50 µs late. 1 ns is the smallest slack (0 would restore the
+// default). Per calling thread, unprivileged.
 void set_minimal_timer_slack() noexcept {
     // PR_SET_TIMERSLACK comes from <linux/prctl.h>, which <sys/prctl.h> includes
     // NOLINTNEXTLINE(misc-include-cleaner)
@@ -252,6 +251,12 @@ bool apply_priority(ThreadPriority priority, const RealtimeConstraint& /*realtim
             return false;
         }
         case ThreadPriority::RealTime: {
+            // Before the SCHED_FIFO request, so it holds on both paths. The fallback below
+            // needs it for every timed sleep and wait. A granted SCHED_FIFO thread's sleeps
+            // never had a slack, but before Linux 6.12 (ed4fb6d7ef68, backported to some
+            // stable kernels) its futex timed waits (condition variables, semaphores) still
+            // did; since then the switch to SCHED_FIFO sets the slack to 0, so this is harmless.
+            set_minimal_timer_slack();
             // NOLINTNEXTLINE(misc-include-cleaner) see above
             sched_param params{};
             // PipeWire uses SCHED_FIFO 60 and the JUCE plugin host 55: stay below both.
@@ -259,12 +264,10 @@ bool apply_priority(ThreadPriority priority, const RealtimeConstraint& /*realtim
             if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &params) == 0) { return true; }
             THL_LOG_WARNING(k_group,
                             "SCHED_FIFO %d refused (errno %d): give the user rtprio rights "
-                            "(realtime/audio group) — falling back to nice -10 with a 1 ns "
-                            "timer slack",
+                            "(realtime/audio group) — falling back to nice -10",
                             params.sched_priority,
                             errno);
             set_nice(-10);
-            set_minimal_timer_slack();
             return false;
         }
     }

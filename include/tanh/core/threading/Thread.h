@@ -23,14 +23,16 @@ namespace thl::inline THL_ABI_NAMESPACE::core {
 /// | Low | BELOW_NORMAL | nice +10 | QOS_CLASS_UTILITY |
 /// | Normal | (unchanged) | (unchanged) | (unchanged) |
 /// | High | HIGHEST | nice -5 | QOS_CLASS_USER_INITIATED |
-/// | RealTime | TIME_CRITICAL | SCHED_FIFO 50, else nice -10 and 1 ns slack | time constraint |
+/// | RealTime | TIME_CRITICAL | 1 ns slack, SCHED_FIFO 50, else nice -10 | time constraint |
 ///
-/// On Linux and Android, a RealTime thread that is refused SCHED_FIFO (no rtprio rights:
-/// CI runners, many desktops) falls back to nice -10 with a timer slack of 1 ns
-/// (`PR_SET_TIMERSLACK`). Outside the real-time classes a thread has the kernel's default
-/// slack of 50 µs, by which the kernel may end each of its timed sleeps and waits late to
-/// batch wake-ups; at 1 ns it adds no such delay. A thread that runs SCHED_FIFO needs no
-/// slack setting: the kernel applies none to its sleeps.
+/// On Linux and Android, a RealTime thread gets a 1 ns timer slack (`PR_SET_TIMERSLACK`)
+/// before it asks for SCHED_FIFO, and falls back to nice -10 when SCHED_FIFO is refused (no
+/// rtprio rights: CI runners, many desktops). A thread has the kernel's default slack of
+/// 50 µs, by which the kernel may end each of its timed sleeps and waits late to batch
+/// wake-ups; at 1 ns it adds no such delay. The fallback needs it for every timed sleep and
+/// wait. A SCHED_FIFO thread's sleeps never had a slack, but before Linux 6.12 its futex timed
+/// waits (condition variables, semaphores) did; from 6.12 on, the switch to SCHED_FIFO sets
+/// the slack to 0.
 ///
 /// On macOS and iOS, RealTime asks for the Mach time-constraint policy
 /// (RealtimeConstraint, ThreadOptions::m_realtime) and runs at QOS_CLASS_USER_INTERACTIVE

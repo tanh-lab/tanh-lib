@@ -922,15 +922,18 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Fixed
 
-- `core::Thread` on Linux and Android: a RealTime thread that is refused SCHED_FIFO (no rtprio
-  rights: CI runners, many desktops) no longer ends each timed sleep or wait up to 50 µs late. Its
-  fallback was nice -10 alone, which leaves the kernel's default timer slack of 50 µs; it now also
-  sets the thread's timer slack to 1 ns (`PR_SET_TIMERSLACK`, per thread, unprivileged; a refusal
-  is logged under `thl.thread`). `Thread::set_current_priority(ThreadPriority::RealTime)` takes the
-  same fallback. A thread granted SCHED_FIFO is unchanged: the kernel applies no slack to its
-  sleeps. On a Linux x86_64 machine without rtprio, `sleep_for(100 µs)` on such a thread overshot
-  by 51 µs at the median before and by 1.2 µs after. Test:
-  `ThreadRealtime.FallbackWithoutSchedFifoHasATimerSlackOfOneNanosecond`.
+- `core::Thread` on Linux and Android: a RealTime thread gets a 1 ns timer slack
+  (`PR_SET_TIMERSLACK`, per thread, unprivileged; a refusal is logged under `thl.thread`) before
+  it asks for SCHED_FIFO, so its timed sleeps and waits no longer end up to 50 µs late, the
+  kernel's default slack. This mattered most for a thread that is refused SCHED_FIFO (no rtprio
+  rights: CI runners, many desktops): its fallback was nice -10 alone, which kept the default
+  slack for every timed sleep and wait. A thread granted SCHED_FIFO never had a slack on its
+  sleeps, but before Linux 6.12 its futex timed waits (condition variables, semaphores) did; from
+  6.12 on, the switch to SCHED_FIFO sets the slack to 0.
+  `Thread::set_current_priority(ThreadPriority::RealTime)` does the same. On a Linux x86_64
+  machine without rtprio, `sleep_for(100 µs)` on such a thread overshot by 51 µs at the median
+  before and by 1.2 µs after.
+  Test: `ThreadRealtime.RealTimeHasATimerSlackOfAtMostOneNanosecond`.
 
 - `AudioPlayerSource`: a seek into a streamed file no longer ends the playback. Right after the
   seek the stream reads nothing while it decodes the new position, and the player took that short
