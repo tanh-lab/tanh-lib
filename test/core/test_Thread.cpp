@@ -9,6 +9,9 @@
 
 #if defined(__APPLE__)
 #include <pthread/qos.h>
+#elif defined(__linux__)
+#include <sched.h>
+#include <sys/prctl.h>
 #endif
 
 using thl::core::RealtimeConstraint;
@@ -280,6 +283,30 @@ TEST(ThreadRealtime, ReadBackIsEmptyOffApple) {
     EXPECT_TRUE(observed.m_ran);
     EXPECT_FALSE(observed.m_state.m_policy_set);
     EXPECT_FALSE(observed.m_state.m_running_realtime);
+}
+
+#endif
+
+#if defined(__linux__)
+
+// Without rtprio rights (CI runners, most desktops) a RealTime thread falls back to nice -10
+// and a 1 ns timer slack, so its timed sleeps and waits do not end up to 50 µs late (the
+// kernel's default slack). A thread that got a real-time policy has nothing to check: the
+// kernel applies no slack to it.
+TEST(ThreadRealtime, FallbackWithoutSchedFifoHasATimerSlackOfOneNanosecond) {
+    int policy = -1;
+    int slack = -1;
+    Thread thread;
+    const auto body = [&](const Thread&) {
+        policy = sched_getscheduler(0);
+        slack = prctl(PR_GET_TIMERSLACK, 0, 0, 0, 0);
+    };
+    ASSERT_TRUE(thread.start(realtime_options({}), body));
+    thread.join();
+    if (policy == SCHED_FIFO || policy == SCHED_RR) {
+        GTEST_SKIP() << "the thread runs a real-time policy: there is no fallback to check";
+    }
+    EXPECT_EQ(slack, 1);
 }
 
 #endif

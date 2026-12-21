@@ -922,6 +922,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Fixed
 
+- `core::Thread` on Linux and Android: a RealTime thread that is refused SCHED_FIFO (no rtprio
+  rights: CI runners, many desktops) no longer ends each timed sleep or wait up to 50 µs late. Its
+  fallback was nice -10 alone, which leaves the kernel's default timer slack of 50 µs; it now also
+  sets the thread's timer slack to 1 ns (`PR_SET_TIMERSLACK`, per thread, unprivileged; a refusal
+  is logged under `thl.thread`). `Thread::set_current_priority(ThreadPriority::RealTime)` takes the
+  same fallback. A thread granted SCHED_FIFO is unchanged: the kernel applies no slack to its
+  sleeps. On a Linux x86_64 machine without rtprio, `sleep_for(100 µs)` on such a thread overshot
+  by 51 µs at the median before and by 1.2 µs after. Test:
+  `ThreadRealtime.FallbackWithoutSchedFifoHasATimerSlackOfOneNanosecond`.
+
 - `AudioPlayerSource`: a seek into a streamed file no longer ends the playback. Right after the
   seek the stream reads nothing while it decodes the new position, and the player took that short
   read for the end of the file: it went silent and fired the finished callback after one block (a

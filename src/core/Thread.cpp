@@ -44,6 +44,7 @@
 #elif defined(__linux__)
 #include <pthread.h>
 #include <sched.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #endif
 
@@ -224,6 +225,18 @@ bool set_nice(int value) noexcept {
     return false;
 }
 
+// A thread outside the real-time classes has the kernel's default timer slack of 50 µs, by
+// which the kernel may delay the end of each of its timed sleeps and waits to batch wake-ups:
+// a RealTime thread that did not get SCHED_FIFO would wake up to 50 µs late. 1 ns is the
+// smallest slack (0 would restore the default). Per calling thread, unprivileged; the kernel
+// applies no slack to a SCHED_FIFO thread's sleeps, so a granted SCHED_FIFO needs none.
+void set_minimal_timer_slack() noexcept {
+    // PR_SET_TIMERSLACK comes from <linux/prctl.h>, which <sys/prctl.h> includes
+    // NOLINTNEXTLINE(misc-include-cleaner)
+    if (prctl(PR_SET_TIMERSLACK, 1UL, 0UL, 0UL, 0UL) == 0) { return; }
+    THL_LOG_WARNING(k_group, "timer slack of 1 ns refused, errno %d", errno);
+}
+
 bool apply_priority(ThreadPriority priority, const RealtimeConstraint& /*realtime*/) noexcept {
     switch (priority) {
         case ThreadPriority::Normal: return true;
@@ -246,10 +259,12 @@ bool apply_priority(ThreadPriority priority, const RealtimeConstraint& /*realtim
             if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &params) == 0) { return true; }
             THL_LOG_WARNING(k_group,
                             "SCHED_FIFO %d refused (errno %d): give the user rtprio rights "
-                            "(realtime/audio group) — falling back to nice -10",
+                            "(realtime/audio group) — falling back to nice -10 with a 1 ns "
+                            "timer slack",
                             params.sched_priority,
                             errno);
             set_nice(-10);
+            set_minimal_timer_slack();
             return false;
         }
     }
