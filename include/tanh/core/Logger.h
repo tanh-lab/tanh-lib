@@ -374,7 +374,8 @@ class TANH_API DrainThread {
 public:
     struct Options {
         std::uint32_t m_interval_ms = 10;
-        thl::core::ThreadPriority m_priority = thl::core::ThreadPriority::Low;
+        /// The drain thread's policy (thl::core::ThreadPolicy).
+        thl::core::ThreadPolicy m_policy{.m_priority = thl::core::ThreadPriority::Low};
         const char* m_name = "thl-log-drain";
     };
 

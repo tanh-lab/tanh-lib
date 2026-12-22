@@ -561,7 +561,7 @@ void UdpReceiver::start(Handler handler) {
     m_impl->m_handler = std::move(handler);
     Impl* const impl = m_impl.get();
     const bool started = m_impl->m_thread.start(
-        {.m_priority = core::ThreadPriority::Normal, .m_name = "thl.net.receive"},
+        {.m_policy = {.m_priority = core::ThreadPriority::Normal}, .m_name = "thl.net.receive"},
         [impl](const core::Thread& self) { impl->run(self); });
     if (!started) {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again),

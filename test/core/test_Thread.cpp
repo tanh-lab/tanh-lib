@@ -14,11 +14,13 @@
 #include <sys/prctl.h>
 #endif
 
+using thl::core::AppleThreadState;
 using thl::core::RealtimeConstraint;
-using thl::core::RealtimeState;
 using thl::core::Thread;
 using thl::core::ThreadOptions;
+using thl::core::ThreadPolicy;
 using thl::core::ThreadPriority;
+using thl::core::ThreadState;
 
 namespace {
 
@@ -107,12 +109,13 @@ TEST(Thread, EveryPriorityRunsTheBody) {
                                          Case{ThreadPriority::Low, "Low"},
                                          Case{ThreadPriority::Normal, "Normal"},
                                          Case{ThreadPriority::High, "High"},
+                                         Case{ThreadPriority::VeryHigh, "VeryHigh"},
                                          Case{ThreadPriority::RealTime, "RealTime"}}) {
         SCOPED_TRACE(name);  // the old failure never said which priority it was
         std::atomic<bool> ran{false};
         Thread thread;
         ThreadOptions options;
-        options.m_priority = priority;
+        options.m_policy.m_priority = priority;
         options.m_name = "thl-test";
         ASSERT_TRUE(thread.start(options, [&](const Thread&) { ran = true; }));
         thread.join();
@@ -122,9 +125,8 @@ TEST(Thread, EveryPriorityRunsTheBody) {
 
 TEST(Thread, CurrentThreadHelpersDoNotThrow) {
     Thread::set_current_name("thl-test-main");
-    // Low and Normal are grantable without privileges everywhere we support.
-    Thread::set_current_priority(ThreadPriority::Low);
-    Thread::set_current_priority(ThreadPriority::Normal);
+    Thread::set_current_policy({.m_priority = ThreadPriority::Low});
+    Thread::set_current_policy({.m_priority = ThreadPriority::Normal});
     EXPECT_FALSE(Thread::set_current_name(nullptr));
 }
 
@@ -132,7 +134,7 @@ TEST(Thread, CurrentThreadHelpersDoNotThrow) {
 namespace {
 
 struct Observed {
-    RealtimeState m_state;
+    ThreadState m_state;
     unsigned m_qos = 0;
     bool m_ran = false;
 };
@@ -143,7 +145,7 @@ Observed observe(const ThreadOptions& options) {
     // (the body is not written inside EXPECT_TRUE: a preprocessor directive in a macro's
     // arguments is not portable)
     const auto body = [&](const Thread&) {
-        observed.m_state = Thread::current_realtime_state();
+        observed.m_state = Thread::current_state();
 #if defined(__APPLE__)
         observed.m_qos = static_cast<unsigned>(qos_class_self());
 #endif
@@ -156,9 +158,9 @@ Observed observe(const ThreadOptions& options) {
 
 ThreadOptions realtime_options(RealtimeConstraint realtime) {
     ThreadOptions options;
-    options.m_priority = ThreadPriority::RealTime;
+    options.m_policy.m_priority = ThreadPriority::RealTime;
+    options.m_policy.m_apple.m_time_constraint = realtime;
     options.m_name = "thl-test-rt";
-    options.m_realtime = realtime;
     return options;
 }
 
@@ -171,11 +173,13 @@ ThreadOptions realtime_options(RealtimeConstraint realtime) {
 TEST(ThreadRealtime, RealTimeHasTheTimeConstraintPolicyWithTheDefaults) {
     const Observed observed = observe(realtime_options({}));
     ASSERT_TRUE(observed.m_ran);
-    EXPECT_TRUE(observed.m_state.m_policy_set);
-    EXPECT_TRUE(observed.m_state.m_running_realtime);
-    EXPECT_NEAR(observed.m_state.m_period_ms, 0.0, 1e-3);
-    EXPECT_NEAR(observed.m_state.m_computation_ms, 5.0, 1e-3);
-    EXPECT_NEAR(observed.m_state.m_constraint_ms, 10.0, 1e-3);
+    const AppleThreadState& apple = observed.m_state.m_apple;
+    EXPECT_EQ(observed.m_state.m_priority, ThreadPriority::RealTime);
+    EXPECT_TRUE(apple.m_time_constraint_set);
+    EXPECT_TRUE(apple.m_running_realtime);
+    EXPECT_NEAR(apple.m_time_constraint.m_period_ms, 0.0, 1e-3);
+    EXPECT_NEAR(apple.m_time_constraint.m_computation_ms, 5.0, 1e-3);
+    EXPECT_NEAR(apple.m_time_constraint.m_constraint_ms, 10.0, 1e-3);
     // The policy replaces the QoS class.
     EXPECT_EQ(observed.m_qos, static_cast<unsigned>(QOS_CLASS_UNSPECIFIED));
 }
@@ -187,11 +191,12 @@ TEST(ThreadRealtime, RealTimeHasTheRequestedValues) {
     realtime.m_constraint_ms = 15.0;
     const Observed observed = observe(realtime_options(realtime));
     ASSERT_TRUE(observed.m_ran);
-    EXPECT_TRUE(observed.m_state.m_policy_set);
-    EXPECT_TRUE(observed.m_state.m_running_realtime);
-    EXPECT_NEAR(observed.m_state.m_period_ms, 10.0, 1e-3);
-    EXPECT_NEAR(observed.m_state.m_computation_ms, 8.0, 1e-3);
-    EXPECT_NEAR(observed.m_state.m_constraint_ms, 15.0, 1e-3);
+    const AppleThreadState& apple = observed.m_state.m_apple;
+    EXPECT_TRUE(apple.m_time_constraint_set);
+    EXPECT_TRUE(apple.m_running_realtime);
+    EXPECT_NEAR(apple.m_time_constraint.m_period_ms, 10.0, 1e-3);
+    EXPECT_NEAR(apple.m_time_constraint.m_computation_ms, 8.0, 1e-3);
+    EXPECT_NEAR(apple.m_time_constraint.m_constraint_ms, 15.0, 1e-3);
 }
 
 TEST(ThreadRealtime, KernelRaisesComputationToHalfTheConstraint) {
@@ -199,14 +204,15 @@ TEST(ThreadRealtime, KernelRaisesComputationToHalfTheConstraint) {
     realtime.m_computation_ms = 3.0;
     realtime.m_constraint_ms = 15.0;
     const Observed observed = observe(realtime_options(realtime));
-    EXPECT_TRUE(observed.m_state.m_policy_set);
-    EXPECT_NEAR(observed.m_state.m_computation_ms, 7.5, 1e-3);
-    EXPECT_NEAR(observed.m_state.m_constraint_ms, 15.0, 1e-3);
+    const AppleThreadState& apple = observed.m_state.m_apple;
+    EXPECT_TRUE(apple.m_time_constraint_set);
+    EXPECT_NEAR(apple.m_time_constraint.m_computation_ms, 7.5, 1e-3);
+    EXPECT_NEAR(apple.m_time_constraint.m_constraint_ms, 15.0, 1e-3);
 }
 
-// Out of the kernel's range: refused (never clamped), the thread keeps
-// QOS_CLASS_USER_INTERACTIVE and runs its body.
-TEST(ThreadRealtime, RefusedRequestFallsBackToUserInteractiveAndRuns) {
+// Out of the kernel's range: refused (never clamped), the thread runs at VeryHigh
+// (QOS_CLASS_USER_INTERACTIVE), the one fallback, and runs its body.
+TEST(ThreadRealtime, RefusedRequestFallsBackToVeryHighAndRuns) {
     struct Case {
         double m_period_ms;
         double m_computation_ms;
@@ -225,64 +231,68 @@ TEST(ThreadRealtime, RefusedRequestFallsBackToUserInteractiveAndRuns) {
         realtime.m_constraint_ms = c.m_constraint_ms;
         const Observed observed = observe(realtime_options(realtime));
         EXPECT_TRUE(observed.m_ran);
-        EXPECT_FALSE(observed.m_state.m_policy_set);
-        EXPECT_FALSE(observed.m_state.m_running_realtime);
+        EXPECT_EQ(observed.m_state.m_priority, ThreadPriority::VeryHigh);
+        EXPECT_FALSE(observed.m_state.m_apple.m_time_constraint_set);
+        EXPECT_FALSE(observed.m_state.m_apple.m_running_realtime);
         EXPECT_EQ(observed.m_qos, static_cast<unsigned>(QOS_CLASS_USER_INTERACTIVE));
     }
 }
 
-TEST(ThreadRealtime, SwitchedOffRealTimeIsUserInteractiveOnly) {
-    RealtimeConstraint realtime;
-    realtime.m_enabled = false;
-    const Observed observed = observe(realtime_options(realtime));
+// What RealtimeConstraint::m_enabled = false was: the QoS class without the time constraint.
+TEST(ThreadRealtime, VeryHighIsUserInteractiveOnly) {
+    ThreadOptions options;
+    options.m_policy.m_priority = ThreadPriority::VeryHigh;
+    const Observed observed = observe(options);
     EXPECT_TRUE(observed.m_ran);
-    EXPECT_FALSE(observed.m_state.m_policy_set);
-    EXPECT_FALSE(observed.m_state.m_running_realtime);
+    EXPECT_EQ(observed.m_state.m_priority, ThreadPriority::VeryHigh);
+    EXPECT_FALSE(observed.m_state.m_apple.m_time_constraint_set);
+    EXPECT_FALSE(observed.m_state.m_apple.m_running_realtime);
     EXPECT_EQ(observed.m_qos, static_cast<unsigned>(QOS_CLASS_USER_INTERACTIVE));
 }
 
-TEST(ThreadRealtime, NormalAndHighAreUnchanged) {
+TEST(ThreadRealtime, NormalIsTheDefaultClassAndHighIsUserInitiated) {
     ThreadOptions options;
-    options.m_priority = ThreadPriority::Normal;
+    options.m_policy.m_priority = ThreadPriority::Normal;
     const Observed normal = observe(options);
-    EXPECT_FALSE(normal.m_state.m_policy_set);
-    EXPECT_FALSE(normal.m_state.m_running_realtime);
-    EXPECT_NE(normal.m_qos, static_cast<unsigned>(QOS_CLASS_USER_INTERACTIVE));
+    EXPECT_EQ(normal.m_state.m_priority, ThreadPriority::Normal);
+    EXPECT_FALSE(normal.m_state.m_apple.m_time_constraint_set);
+    EXPECT_FALSE(normal.m_state.m_apple.m_running_realtime);
+    EXPECT_EQ(normal.m_qos, static_cast<unsigned>(QOS_CLASS_DEFAULT));
 
-    options.m_priority = ThreadPriority::High;
+    options.m_policy.m_priority = ThreadPriority::High;
     const Observed high = observe(options);
-    EXPECT_FALSE(high.m_state.m_policy_set);
-    EXPECT_FALSE(high.m_state.m_running_realtime);
+    EXPECT_EQ(high.m_state.m_priority, ThreadPriority::High);
+    EXPECT_FALSE(high.m_state.m_apple.m_time_constraint_set);
+    EXPECT_FALSE(high.m_state.m_apple.m_running_realtime);
     EXPECT_EQ(high.m_qos, static_cast<unsigned>(QOS_CLASS_USER_INITIATED));
 }
 
-TEST(ThreadRealtime, SetCurrentPriorityReportsTheGrant) {
+TEST(ThreadRealtime, SetCurrentPolicyReportsTheGrant) {
     bool granted = false;
     bool refused = true;
-    RealtimeState state;
+    ThreadState state;
     // On fresh threads: a granted policy cannot be taken back to a QoS class.
     std::thread([&] {
-        granted = Thread::set_current_priority(ThreadPriority::RealTime);
-        state = Thread::current_realtime_state();
+        granted = Thread::set_current_policy({.m_priority = ThreadPriority::RealTime});
+        state = Thread::current_state();
     }).join();
     std::thread([&] {
-        RealtimeConstraint realtime;
-        realtime.m_computation_ms = 60.0;
-        realtime.m_constraint_ms = 60.0;
-        refused = Thread::set_current_priority(ThreadPriority::RealTime, realtime);
+        ThreadPolicy policy{.m_priority = ThreadPriority::RealTime};
+        policy.m_apple.m_time_constraint.m_computation_ms = 60.0;
+        policy.m_apple.m_time_constraint.m_constraint_ms = 60.0;
+        refused = Thread::set_current_policy(policy);
     }).join();
     EXPECT_TRUE(granted);
-    EXPECT_TRUE(state.m_policy_set);
+    EXPECT_TRUE(state.m_apple.m_time_constraint_set);
     EXPECT_FALSE(refused);
 }
 
 #else
 
-TEST(ThreadRealtime, ReadBackIsEmptyOffApple) {
+TEST(ThreadRealtime, AppleReadBackIsEmptyOffApple) {
     const Observed observed = observe(realtime_options({}));
     EXPECT_TRUE(observed.m_ran);
-    EXPECT_FALSE(observed.m_state.m_policy_set);
-    EXPECT_FALSE(observed.m_state.m_running_realtime);
+    EXPECT_EQ(observed.m_state.m_apple, AppleThreadState{});
 }
 
 #endif
@@ -291,7 +301,7 @@ TEST(ThreadRealtime, ReadBackIsEmptyOffApple) {
 
 // A RealTime thread sets a 1 ns timer slack before it asks for SCHED_FIFO, so its timed sleeps
 // and waits do not end up to 50 µs late (the kernel's default slack). Without rtprio rights (CI
-// runners, most desktops) it falls back to nice -10 and keeps the 1 ns. With SCHED_FIFO, a
+// runners, most desktops) it runs at VeryHigh and keeps the 1 ns. With SCHED_FIFO, a
 // kernel from 6.12 on sets the slack to 0 at the switch, an older one keeps the 1 ns.
 TEST(ThreadRealtime, RealTimeHasATimerSlackOfAtMostOneNanosecond) {
     int policy = -1;
