@@ -712,6 +712,65 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **Breaking:** a thread has one policy, `thl::core::ThreadPolicy`: a portable level
+  (`ThreadPriority`) with a Linux block (`LinuxThreadPolicy`: `m_fifo_priority`, 0 for the
+  default; an optional `m_nice`) and an Apple block (`AppleThreadPolicy`: `m_time_constraint`, a
+  `RealtimeConstraint`; `m_relative_priority`, 0 to -15). It is a plain value: copyable,
+  comparable (`==`, also on `RealtimeConstraint`) and printable (`to_string()`, also of a
+  `ThreadPriority` and a `ThreadState`). Tests: `ThreadPolicy.*`, `ThreadPolicyLinux.*`,
+  `ThreadPolicyWindows.*`, `ThreadPolicyApple.*`, `ThreadRealtime.*`. #186.
+  - `ThreadPriority` gains `VeryHigh`, between `High` and `RealTime`. The ladder, Linux and
+    Android / macOS and iOS / Windows:
+    - RealTime: 1 ns timer slack and SCHED_FIFO **4** (was 50) / the time-constraint policy /
+      TIME_CRITICAL.
+    - VeryHigh (new): nice -10 / QoS user-interactive / HIGHEST.
+    - High: nice -5 / QoS user-initiated / **ABOVE_NORMAL** (was HIGHEST).
+    - Normal: SCHED_OTHER nice 0 / QOS_CLASS_DEFAULT / NORMAL, **set explicitly**: Normal set
+      nothing before, so a thread created from a SCHED_FIFO thread stayed SCHED_FIFO. In a
+      process started at a nice above 0 without the right to lower it (RLIMIT_NICE), a Normal
+      thread keeps that nice and logs a Warning.
+    - Low: nice 10 / QoS utility / BELOW_NORMAL.
+    - Background: SCHED_IDLE (refused: nice 19) / QoS background / background mode.
+
+    On Linux every level below RealTime sets SCHED_OTHER before its nice. SCHED_FIFO 4 is the
+    highest value below JACK2's clients (5 at its defaults), so the threads stay below the
+    audio threads of hosts that run real-time and below the threaded interrupt handlers, and
+    above every thread that is not real-time; the comment that put PipeWire at SCHED_FIFO 60 and
+    the JUCE plugin host at 55 is gone.
+  - One fallback on every OS: a refused RealTime runs at VeryHigh (on Linux at `m_nice`,
+    VeryHigh's -10 by default) and the Warning says so. The whole policy is checked on every
+    OS before anything is applied: a value out of its range (SCHED_FIFO 1 to 99, nice -20 to
+    19, relative priority -15 to 0) or a field set that the level does not read refuses the
+    request with a Warning per fault, and the thread keeps its scheduling; nothing is clamped.
+    Apple's time-constraint values are still checked against the kernel's ranges on Apple
+    only, and their refusal is RealTime's fallback.
+  - `Thread::current_state()` reads back what the calling thread runs under: a `ThreadState`
+    with the level in effect (a refused RealTime reads VeryHigh; on Linux the level whose nice
+    range holds the thread's nice), a `LinuxThreadState` (policy, SCHED_FIFO priority, nice) and
+    an `AppleThreadState` (time-constraint policy, QoS class, relative priority).
+
+  Migration:
+  - `ThreadOptions{.m_priority = p}` → `ThreadOptions{.m_policy = {.m_priority = p}}`;
+    `ThreadOptions::m_realtime` → `m_policy.m_apple.m_time_constraint`.
+  - `Thread::set_current_priority(p)` → `Thread::set_current_policy({.m_priority = p})`;
+    `set_current_priority(p, constraint)` → a `ThreadPolicy` with
+    `m_apple.m_time_constraint = constraint`.
+  - `RealtimeConstraint::m_enabled = false` (RealTime without the time constraint) →
+    `ThreadPriority::VeryHigh`.
+  - `Thread::current_realtime_state()` → `Thread::current_state().m_apple`; `RealtimeState` →
+    `AppleThreadState`, `m_policy_set` → `m_time_constraint_set`, `m_period_ms`,
+    `m_computation_ms`, `m_constraint_ms` → `m_time_constraint.m_period_ms`, ...
+  - `Logger::rt::DrainThread::Options::m_priority` → `m_policy` (Low by default).
+  - A Windows thread that asked for High ran at HIGHEST; ask for VeryHigh to keep it there. A
+    Linux thread that needs SCHED_FIFO 50 sets `m_linux.m_fifo_priority = 50`.
+
+  The library's own threads move with it: the file sink, the multitrack recorder, the UDP
+  receiver and the toggle switch start theirs at Normal (now SCHED_OTHER nice 0 on Linux even
+  when started from a real-time thread), the log drain at Low.
+- CI: the build_test job "thread policy with rtprio" runs Core's thread tests with SCHED_FIFO
+  and nice rights (sudo prlimit) and once more without rtprio, the rights a hosted runner
+  lacks; the merge queue's build_test result needs it.
+
 - `slicing::region_from_window()` takes a Loop (`loop`, default 0): a run of
   several slices re-enters at the start of the slice Loop picks
   (`loop_slice_of_run()`: floor(loop * run), in playing direction, across the
