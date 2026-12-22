@@ -730,24 +730,34 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
       process started at a nice above 0 without the right to lower it (RLIMIT_NICE), a Normal
       thread keeps that nice and logs a Warning.
     - Low: nice 10 / QoS utility / BELOW_NORMAL.
-    - Background: SCHED_IDLE (refused: nice 19) / QoS background / background mode.
+    - Background: SCHED_IDLE (refused: nice 19, or `m_nice`) / QoS background / background
+      mode.
 
-    On Linux every level below RealTime sets SCHED_OTHER before its nice. SCHED_FIFO 4 is the
-    highest value below JACK2's clients (5 at its defaults), so the threads stay below the
-    audio threads of hosts that run real-time and below the threaded interrupt handlers, and
-    above every thread that is not real-time; the comment that put PipeWire at SCHED_FIFO 60 and
-    the JUCE plugin host at 55 is gone.
+    On Linux every level below RealTime sets SCHED_OTHER before its nice, and every level keeps
+    a thread's SCHED_RESET_ON_FORK (RTKit's threads carry it; a request without it was refused
+    on such a thread). Without RLIMIT_NICE a SCHED_IDLE thread cannot leave it, so Background is
+    one-way there. A nice orders threads within their scheduling group only (autogroup,
+    cgroup), unlike SCHED_FIFO. SCHED_FIFO 4 is the highest value below JACK2's clients (5 at
+    its defaults), so the threads stay below the audio threads of hosts that run real-time and
+    below the threaded interrupt handlers, and above every thread that is not real-time; the
+    comment that put PipeWire at SCHED_FIFO 60 and the JUCE plugin host at 55 is gone.
   - One fallback on every OS: a refused RealTime runs at VeryHigh (on Linux at `m_nice`,
-    VeryHigh's -10 by default) and the Warning says so. The whole policy is checked on every
-    OS before anything is applied: a value out of its range (SCHED_FIFO 1 to 99, nice -20 to
-    19, relative priority -15 to 0) or a field set that the level does not read refuses the
+    VeryHigh's -10 by default) and the Warning says so, or says that the fallback was refused
+    too. The whole policy is checked on every OS before anything is applied: a value out of its
+    range (SCHED_FIFO 1 to 99, nice -20 to 19, relative priority -15 to 0, the time constraint
+    outside the kernel's ranges) or a field set that the level does not read refuses the
     request with a Warning per fault, and the thread keeps its scheduling; nothing is clamped.
-    Apple's time-constraint values are still checked against the kernel's ranges on Apple
-    only, and their refusal is RealTime's fallback.
+    On Apple a time constraint outside the kernel's ranges is now such a fault (it was
+    RealTime's fallback); one that does not fit the kernel's 32-bit fields, and one the kernel
+    refuses, still fall back to VeryHigh.
   - `Thread::current_state()` reads back what the calling thread runs under: a `ThreadState`
-    with the level in effect (a refused RealTime reads VeryHigh; on Linux the level whose nice
-    range holds the thread's nice), a `LinuxThreadState` (policy, SCHED_FIFO priority, nice) and
-    an `AppleThreadState` (time-constraint policy, QoS class, relative priority).
+    with the level in effect (a refused RealTime reads VeryHigh where its fallback was granted;
+    on Linux the level the library set while the thread keeps the nice it set, else the level
+    whose nice range holds the thread's nice), a `LinuxThreadState` (policy, SCHED_FIFO
+    priority, nice) and an `AppleThreadState` (time-constraint policy, requested QoS class,
+    relative priority).
+  - `set_current_policy(RealTime)` on a thread at a higher real-time priority sets
+    `m_fifo_priority` (4 by default): leave a host's audio thread alone.
 
   Migration:
   - `ThreadOptions{.m_priority = p}` → `ThreadOptions{.m_policy = {.m_priority = p}}`;
