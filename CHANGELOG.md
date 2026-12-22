@@ -749,7 +749,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
     request with a Warning per fault, and the thread keeps its scheduling; nothing is clamped.
     On Apple a time constraint outside the kernel's ranges is now such a fault (it was
     RealTime's fallback); one that does not fit the kernel's 32-bit fields, and one the kernel
-    refuses, still fall back to VeryHigh.
+    refuses, still fall back to VeryHigh, except on a thread that already has a time
+    constraint, which keeps it.
   - `Thread::current_state()` reads back what the calling thread runs under: a `ThreadState`
     with the level in effect (a refused RealTime reads VeryHigh where its fallback was granted;
     on Linux the level the library set while the thread keeps the nice it set, else the level
@@ -762,11 +763,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
     thread's) with `m_time_constraint`. On macOS and iOS a thread under the time-constraint
     policy stays RealTime: a request for another level is refused with a Warning (the system
     refuses it a QoS class), and a RealTime request only changes its values.
-  - On Linux and Android a thread created from a SCHED_FIFO thread (a host's audio thread, an
-    AAudio callback) whose RealTime request asks for a higher priority and is refused leaves
-    SCHED_FIFO for the VeryHigh fallback (SCHED_OTHER); up to 0.8.0 it stayed SCHED_FIFO. The
-    reasoning for SCHED_FIFO 4 is desktop Linux's: on Android, where it is granted (an app is
-    normally refused it), it sits above AAudio's callback threads.
+  - On Linux and Android a SCHED_FIFO thread whose RealTime request asks for a higher priority
+    and is refused leaves SCHED_FIFO for the VeryHigh fallback (SCHED_OTHER); up to 0.8.0 it
+    stayed SCHED_FIFO. That is a thread created from a SCHED_FIFO thread without
+    SCHED_RESET_ON_FORK (RTKit's and Android's real-time threads carry the flag, so threads
+    created from them start at SCHED_OTHER), or an audio thread asked for RealTime, such as an
+    Android app's audio callback (SCHED_FIFO 1 to 3, no rtprio rights). The reasoning for
+    SCHED_FIFO 4 is desktop Linux's: on Android, where it is granted (an app is normally refused
+    it), it sits above every thread Android's SchedulingPolicyService makes real-time (SCHED_FIFO
+    1 to 3).
 
   Migration:
   - `ThreadOptions{.m_priority = p}` → `ThreadOptions{.m_policy = {.m_priority = p}}`;
@@ -782,6 +787,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   - `Logger::rt::DrainThread::Options::m_priority` → `m_policy` (Low by default).
   - A Windows thread that asked for High ran at HIGHEST; ask for VeryHigh to keep it there. A
     Linux thread that needs SCHED_FIFO 50 sets `m_linux.m_fifo_priority = 50`.
+  - A thread that inherits SCHED_FIFO and must keep it without rtprio rights asks for RealTime
+    at or below its inherited priority (`m_linux.m_fifo_priority`), which the kernel grants
+    without rights; a RealTime at the default 4 above it falls back to SCHED_OTHER.
 
   The library's own threads move with it: the file sink, the multitrack recorder, the UDP
   receiver and the toggle switch start theirs at Normal (now SCHED_OTHER nice 0 on Linux even

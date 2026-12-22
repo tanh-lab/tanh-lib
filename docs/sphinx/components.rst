@@ -73,7 +73,8 @@ other components build on:
   (:cpp:enum:`thl::core::ThreadPriority`, Background to RealTime, one ladder
   per OS) with Linux and Apple fields, checked whole before it is applied
   (refused, never clamped) and read back with ``Thread::current_state()``; a
-  RealTime the OS refuses runs at VeryHigh
+  RealTime the OS refuses runs at VeryHigh (on macOS and iOS a thread that
+  already has a time constraint keeps it)
 - :cpp:class:`thl::core::ControlLoop` — a fixed-rate loop for control code on
   the calling thread (:ref:`core-control-loop`)
 - :cpp:class:`thl::History` — a linear undo / redo history of steps, for one

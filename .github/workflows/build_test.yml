@@ -53,8 +53,8 @@ jobs:
   # The thread policy's Linux mapping with the rights a hosted runner lacks:
   # SCHED_FIFO (RLIMIT_RTPRIO) and a nice below 0 (RLIMIT_NICE). The Linux legs
   # above run the same tests without them. Core's thread tests run once with
-  # both rights and once without rtprio (the fallback, at nice -10); one of
-  # them lowers RLIMIT_RTPRIO itself, the rest read what the kernel grants.
+  # both rights and once without rtprio (the fallback, at nice -10); a few of
+  # them lower RLIMIT_RTPRIO themselves, the rest read what the kernel grants.
   thread_policy_rtprio:
     name: thread policy with rtprio
     runs-on: ubuntu-24.04
