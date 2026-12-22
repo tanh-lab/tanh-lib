@@ -40,6 +40,18 @@ namespace thl::inline THL_ABI_NAMESPACE::core {
 /// HIGHEST on Windows. No other level falls back to another; Background's nice 19 on Linux is its
 /// own.
 ///
+/// Linux and Android, what the kernel lets an unprivileged thread do (without CAP_SYS_NICE):
+/// - A nice below the thread's own, and so VeryHigh, High and the fallback, needs RLIMIT_NICE
+///   (`ulimit -e`); without it the thread keeps its nice, with a Warning. The same holds for
+///   Normal in a process started at a nice above 0: Normal is nice 0, not the process's nice.
+/// - Leaving SCHED_IDLE needs the same right to the thread's nice, so without it a Background
+///   thread stays Background, and a thread created from one cannot take another level.
+/// - A thread that carries SCHED_RESET_ON_FORK (RTKit and PipeWire's module-rt grant real-time
+///   only with it) keeps it: every level passes it on, since only CAP_SYS_NICE may clear it.
+/// - A nice orders threads within their scheduling group only (the session's autogroup, a cgroup
+///   with a cpu controller): VeryHigh does not put a thread ahead of other processes' threads
+///   the way SCHED_FIFO does.
+///
 /// On Linux and Android, a RealTime thread gets a 1 ns timer slack (`PR_SET_TIMERSLACK`) before
 /// it asks for SCHED_FIFO, and keeps it in the fallback. A thread has the kernel's default slack
 /// of 50 µs, by which the kernel may end each of its timed sleeps and waits late to batch
@@ -55,8 +67,8 @@ enum class ThreadPriority { Background, Low, Normal, High, VeryHigh, RealTime };
 /// Core Audio's I/O threads run under and the one a thread needs before it may join an audio
 /// workgroup. Linux, Android and Windows do not read it.
 ///
-/// The thread first takes QOS_CLASS_USER_INTERACTIVE, then asks for this policy. If the request
-/// is refused (by the kernel, or here because a value is out of range) the thread keeps
+/// The thread first takes QOS_CLASS_USER_INTERACTIVE, then asks for this policy. If the kernel
+/// refuses it, or a value does not fit the kernel's 32-bit fields, the thread keeps
 /// QOS_CLASS_USER_INTERACTIVE, which is VeryHigh, the one fallback: the failure is logged under
 /// `thl.thread`, and start() still runs the body. A granted policy replaces the QoS class:
 /// qos_class_self() then reads QOS_CLASS_UNSPECIFIED, and a later QoS request on that thread is
@@ -76,9 +88,9 @@ enum class ThreadPriority { Background, Low, Normal, High, VeryHigh, RealTime };
 /// checked on macOS 26.6 (M3 Max): 0.05 ms <= computation <= 50 ms and constraint >=
 /// computation; the kernel refuses anything else with KERN_INVALID_ARGUMENT (constraints of 100
 /// and 1000 ms were accepted; a period shorter than the constraint was accepted). Values outside
-/// these ranges, values that are not finite, a negative period and values that do not fit the
-/// kernel's 32-bit fields are **refused here, never clamped**: the thread falls back as above
-/// and the warning names the values. Clamping would hand the thread a policy nobody asked for.
+/// these ranges, values that are not finite and a negative period are **refused, never
+/// clamped**, on every OS, as every fault of a ThreadPolicy: the thread keeps its scheduling and
+/// the warning names the values. Clamping would hand the thread a policy nobody asked for.
 ///
 /// Defaults, for a caller that says only RealTime and knows nothing of the work:
 /// - constraint 10 ms: JUCE's default deadline for a realtime thread with no options
@@ -122,8 +134,8 @@ struct LinuxThreadPolicy {
     /// RealTime only: the SCHED_FIFO priority, 1 to 99; 0 asks for k_default_fifo_priority.
     int m_fifo_priority = 0;
     /// The nice value, -20 to 19, in place of the level's: VeryHigh's -10, High's -5, Normal's 0,
-    /// Low's 10, and for RealTime the nice of its fallback (VeryHigh's). Background does not
-    /// read it. Empty: the level's own.
+    /// Low's 10, and the nice of a fallback: RealTime's (VeryHigh's -10) and Background's when
+    /// SCHED_IDLE is refused (19). Empty: the level's own.
     std::optional<int> m_nice;
 
     friend constexpr bool operator==(const LinuxThreadPolicy&, const LinuxThreadPolicy&) = default;
@@ -145,13 +157,13 @@ struct AppleThreadPolicy {
 /// What a thread runs under: a portable level and the fields of each OS that change its
 /// values. A plain value: copyable, comparable, printable (to_string()).
 ///
-/// The whole policy is checked on every OS before anything is applied. A value out of its range,
-/// or a field set that the level does not read (m_linux.m_fifo_priority or
-/// m_apple.m_time_constraint on a level other than RealTime, m_linux.m_nice on Background,
-/// m_apple.m_relative_priority on RealTime), refuses the request: a Warning names each fault,
-/// the thread keeps the scheduling it had, and nothing is clamped. Apple's time-constraint
-/// values are the exception, as before: they are checked on macOS and iOS only, against the
-/// kernel's ranges, and a refusal there is RealTime's fallback (RealtimeConstraint).
+/// The whole policy is checked on every OS before anything is applied, whichever OS reads a
+/// field. A value out of its range (m_linux.m_fifo_priority 1 to 99, m_linux.m_nice -20 to 19,
+/// m_apple.m_relative_priority -15 to 0, m_apple.m_time_constraint within the kernel's ranges of
+/// RealtimeConstraint) or a field set that the level does not read (m_linux.m_fifo_priority or
+/// m_apple.m_time_constraint on a level other than RealTime, m_apple.m_relative_priority on
+/// RealTime) refuses the request: a Warning names each fault, the thread keeps the scheduling
+/// it had, and nothing is clamped.
 ///
 /// ```cpp
 /// using thl::core::ThreadPriority;
@@ -161,8 +173,11 @@ struct AppleThreadPolicy {
 /// thl::core::Thread::set_current_policy(policy);
 /// ```
 struct ThreadPolicy {
+    /// The portable level; its mapping on each OS is ThreadPriority's.
     ThreadPriority m_priority = ThreadPriority::Normal;
+    /// What Linux and Android read in place of the ladder's values.
     LinuxThreadPolicy m_linux{};
+    /// What macOS and iOS read in place of the ladder's values.
     AppleThreadPolicy m_apple{};
 
     friend constexpr bool operator==(const ThreadPolicy&, const ThreadPolicy&) = default;
@@ -194,8 +209,9 @@ struct AppleThreadState {
     RealtimeConstraint m_time_constraint{.m_period_ms = 0.0,
                                          .m_computation_ms = 0.0,
                                          .m_constraint_ms = 0.0};
-    /// The QoS class (`qos_class_t`, from `pthread_get_qos_class_np()`); QOS_CLASS_UNSPECIFIED
-    /// (0) under the time-constraint policy.
+    /// The QoS class the thread requested (`qos_class_t`, from `pthread_get_qos_class_np()`;
+    /// not the class an override may lift it to); QOS_CLASS_UNSPECIFIED (0) under the
+    /// time-constraint policy.
     unsigned m_qos_class = 0;
     /// The relative priority within the QoS class, 0 to -15.
     int m_relative_priority = 0;
@@ -207,11 +223,12 @@ struct AppleThreadState {
 /// effect and the fields of the OS it runs on (the other OS's block keeps its defaults).
 ///
 /// The level is the ladder's (ThreadPriority) that the OS state matches, so a refused RealTime
-/// reads VeryHigh:
-/// - Linux and Android: SCHED_FIFO and SCHED_RR read RealTime and SCHED_IDLE reads Background;
-///   any other policy reads its nice: -20 to -10 VeryHigh, -9 to -1 High, 0 Normal, 1 to 18 Low,
-///   19 Background (with a LinuxThreadPolicy::m_nice of one's own, the level whose range holds
-///   it).
+/// reads VeryHigh where its fallback was granted:
+/// - Linux and Android: SCHED_FIFO, SCHED_RR and SCHED_DEADLINE read RealTime and SCHED_IDLE
+///   reads Background. Any other policy reads the level this library last gave the thread, as
+///   long as the thread still runs at the nice it set (so a LinuxThreadPolicy::m_nice of one's
+///   own keeps its level); else its nice: -20 to -10 VeryHigh, -9 to -1 High, 0 Normal, 1 to 18
+///   Low, 19 Background. A fallback the kernel refused too reads the nice the thread kept.
 /// - macOS and iOS: the time-constraint policy reads RealTime (demoted by the fail-safe or not);
 ///   otherwise the QoS class: user-interactive VeryHigh, user-initiated High, default and
 ///   unspecified Normal, utility Low, background and maintenance Background.
@@ -219,8 +236,11 @@ struct AppleThreadState {
 ///   LOWEST and IDLE read Background.
 /// - Elsewhere (Emscripten): always Normal.
 struct ThreadState {
+    /// The level in effect.
     ThreadPriority m_priority = ThreadPriority::Normal;
+    /// Linux and Android: the kernel's values (defaults elsewhere).
     LinuxThreadState m_linux{};
+    /// macOS and iOS: the kernel's values (defaults elsewhere).
     AppleThreadState m_apple{};
 
     friend constexpr bool operator==(const ThreadState&, const ThreadState&) = default;
@@ -242,6 +262,8 @@ TANH_API std::string to_string(const ThreadState& state);
 
 /// Options for Thread::start().
 struct ThreadOptions {
+    /// What the new thread runs under; applied on it before the body runs. Normal by default,
+    /// which on Linux is SCHED_OTHER at nice 0 whatever the creating thread runs under.
     ThreadPolicy m_policy{};
     /// Thread name as shown by debuggers and profilers (truncated to the platform
     /// limit, 15 characters on Linux). nullptr leaves the default.
@@ -298,8 +320,10 @@ public:
     /// True while the OS thread exists (started and not yet joined).
     [[nodiscard]] bool joinable() const noexcept;
 
-    /// Apply a thread policy to the calling thread (one we did not create: a host's audio
-    /// thread, a benchmark's main thread). Returns whether the policy was granted as asked:
+    /// Apply a thread policy to the calling thread (one we did not create: a benchmark's main
+    /// thread, a host's worker). RealTime sets its own SCHED_FIFO priority even where the thread
+    /// runs higher: a host's audio thread at SCHED_FIFO 70 drops to 4 unless the policy names 70,
+    /// so leave such a thread alone. Returns whether the policy was granted as asked:
     /// false for a policy refused whole (a fault, see ThreadPolicy), for a RealTime that runs
     /// at its fallback, and for any level the OS refused. current_state() says what the thread
     /// got.
