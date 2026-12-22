@@ -249,7 +249,8 @@ ThreadState read_state() noexcept {
 
 // Each level's QoS class (RealTime's is VeryHigh's, the one it keeps when the time constraint
 // is refused): what apply_policy() sets, how read_state() names a class, and its name in
-// to_string(). QOS_CLASS_MAINTENANCE reads Background too.
+// to_string(). A class outside the table (QOS_CLASS_UNSPECIFIED, or one the SDK does not
+// name, such as the maintenance class) reads Normal.
 struct QosLevel {
     ThreadPriority m_level;
     qos_class_t m_qos;
@@ -273,7 +274,6 @@ qos_class_t qos_class_of(ThreadPriority priority) noexcept {
 }
 
 ThreadPriority level_of_qos_class(qos_class_t qos) noexcept {
-    if (qos == QOS_CLASS_MAINTENANCE) { return ThreadPriority::Background; }
     for (const QosLevel& entry : k_qos_levels) {
         if (entry.m_qos == qos) { return entry.m_level; }
     }
@@ -281,7 +281,6 @@ ThreadPriority level_of_qos_class(qos_class_t qos) noexcept {
 }
 
 const char* qos_class_name(qos_class_t qos) noexcept {
-    if (qos == QOS_CLASS_MAINTENANCE) { return "maintenance"; }
     for (const QosLevel& entry : k_qos_levels) {
         if (entry.m_qos == qos) { return entry.m_name; }
     }

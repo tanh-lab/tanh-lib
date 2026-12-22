@@ -1047,17 +1047,4 @@ TEST(ThreadPolicyApple, TheRelativePriorityIsReadBack) {
     EXPECT_EQ(observed.m_state.m_apple.m_relative_priority, -4);
 }
 
-// The maintenance class, set some other way, reads Background.
-TEST(ThreadPolicyApple, TheMaintenanceClassReadsBackground) {
-    int set = -1;
-    ThreadState state;
-    std::thread([&] {
-        set = pthread_set_qos_class_self_np(QOS_CLASS_MAINTENANCE, 0);
-        state = Thread::current_state();
-    }).join();
-    if (set != 0) { GTEST_SKIP() << "QOS_CLASS_MAINTENANCE refused, error " << set; }
-    EXPECT_EQ(state.m_priority, ThreadPriority::Background);
-    EXPECT_EQ(state.m_apple.m_qos_class, static_cast<unsigned>(QOS_CLASS_MAINTENANCE));
-}
-
 #endif

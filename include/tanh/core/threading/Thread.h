@@ -231,7 +231,7 @@ struct AppleThreadState {
 ///   Low, 19 Background. A fallback the kernel refused too reads the nice the thread kept.
 /// - macOS and iOS: the time-constraint policy reads RealTime (demoted by the fail-safe or not);
 ///   otherwise the QoS class: user-interactive VeryHigh, user-initiated High, default and
-///   unspecified Normal, utility Low, background and maintenance Background.
+///   unspecified (or any other class) Normal, utility Low, background Background.
 /// - Windows: the thread priority, TIME_CRITICAL RealTime to BELOW_NORMAL Low; background mode,
 ///   LOWEST and IDLE read Background.
 /// - Elsewhere (Emscripten): always Normal.
