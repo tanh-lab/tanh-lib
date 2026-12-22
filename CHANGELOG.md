@@ -757,7 +757,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
     priority, nice) and an `AppleThreadState` (time-constraint policy, requested QoS class,
     relative priority).
   - `set_current_policy(RealTime)` on a thread at a higher real-time priority sets
-    `m_fifo_priority` (4 by default): leave a host's audio thread alone.
+    `m_fifo_priority` (4 by default): leave a host's audio thread alone. On macOS and iOS a
+    thread under the time-constraint policy stays RealTime: a request for another level is
+    refused with a Warning (the system refuses it a QoS class), and a RealTime request only
+    changes its values.
 
   Migration:
   - `ThreadOptions{.m_priority = p}` → `ThreadOptions{.m_policy = {.m_priority = p}}`;
