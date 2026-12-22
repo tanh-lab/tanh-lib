@@ -98,6 +98,10 @@ private:
     std::vector<std::string> m_messages;
 };
 
+// A value of the enum that is no level, on purpose.
+// NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+constexpr ThreadPriority k_not_a_level = static_cast<ThreadPriority>(42);
+
 // The Warnings exist only where the logger compiles them in (not in a Release build's default).
 constexpr bool k_warnings_compiled = THL_LOG_COMPILED_MAX_LEVEL >= 2;
 
@@ -230,7 +234,7 @@ TEST(ThreadPolicy, PrintsTheLevelAndTheFieldsThatAreSet) {
     EXPECT_STREQ(to_string(ThreadPriority::High), "High");
     EXPECT_STREQ(to_string(ThreadPriority::VeryHigh), "VeryHigh");
     EXPECT_STREQ(to_string(ThreadPriority::RealTime), "RealTime");
-    EXPECT_STREQ(to_string(static_cast<ThreadPriority>(42)), "unknown");
+    EXPECT_STREQ(to_string(k_not_a_level), "unknown");
 
     EXPECT_EQ(to_string(ThreadPolicy{}), "Normal");
     ThreadPolicy realtime{.m_priority = ThreadPriority::RealTime};
@@ -285,7 +289,7 @@ TEST(ThreadPolicy, AFaultRefusesTheRequestAndTheThreadKeepsItsScheduling) {
         {with_relative(ThreadPriority::Low, 1), "m_apple.m_relative_priority 1"},
         {with_relative(ThreadPriority::RealTime, -1), "m_apple.m_relative_priority -1"},
         {normal_with_constraint, "m_apple.m_time_constraint"},
-        {ThreadPolicy{.m_priority = static_cast<ThreadPriority>(42)}, "ThreadPriority 42"},
+        {ThreadPolicy{.m_priority = k_not_a_level}, "ThreadPriority 42"},
     };
     ThreadWarnings warnings;
     for (const Case& c : cases) {
@@ -301,7 +305,7 @@ TEST(ThreadPolicy, AFaultRefusesTheRequestAndTheThreadKeepsItsScheduling) {
         EXPECT_FALSE(granted);
         EXPECT_EQ(before, after) << thl::core::to_string(before) << " became "
                                  << thl::core::to_string(after);
-        if (k_warnings_compiled) {
+        if constexpr (k_warnings_compiled) {
             EXPECT_TRUE(warnings.contain(c.m_warning)) << warnings.all();
             EXPECT_TRUE(warnings.contain("the thread keeps its scheduling")) << warnings.all();
         }
@@ -725,7 +729,7 @@ TEST(ThreadPolicyLinux, ARefusedRealTimeRunsAtVeryHighAndTheWarningSaysSo) {
     EXPECT_EQ(read.m_nice, expected.m_nice);
     EXPECT_EQ(read.m_state.m_priority, expected.m_state.m_priority);
     if (kernel_grants_nice(-10)) { EXPECT_EQ(read.m_state.m_priority, ThreadPriority::VeryHigh); }
-    if (k_warnings_compiled) {
+    if constexpr (k_warnings_compiled) {
         EXPECT_TRUE(warnings.contain("SCHED_FIFO 4 refused")) << warnings.all();
         EXPECT_TRUE(warnings.contain("running at VeryHigh, nice -10")) << warnings.all();
     }

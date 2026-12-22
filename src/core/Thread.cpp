@@ -586,13 +586,12 @@ std::string to_string(const ThreadPolicy& policy) {
 }
 
 std::string to_string(const ThreadState& state) {
-    std::string text = to_string(state.m_priority);
+    const std::string text = to_string(state.m_priority);
 #if defined(__APPLE__)
     const AppleThreadState& apple = state.m_apple;
     if (apple.m_time_constraint_set) {
-        text += " (time constraint: " + constraint_text(apple.m_time_constraint);
-        if (!apple.m_running_realtime) { text += ", demoted by the fail-safe"; }
-        return text + ")";
+        return text + " (time constraint: " + constraint_text(apple.m_time_constraint) +
+               (apple.m_running_realtime ? ")" : ", demoted by the fail-safe)");
     }
     const char* qos = "unspecified";
     switch (static_cast<qos_class_t>(apple.m_qos_class)) {
