@@ -367,7 +367,9 @@ TEST(ThreadPolicy, AFaultRefusesTheRequestAndTheThreadKeepsItsScheduling) {
             before = Thread::current_state();
 #if defined(__linux__)
             // A RealTime that got past the check would show here too: its apply sets the
-            // 1 ns timer slack first, even where the kernel then refuses its scheduling.
+            // 1 ns timer slack first, even where the kernel then refuses its scheduling. The
+            // thread starts from 50 µs, so an inherited 1 ns cannot hide it.
+            prctl(PR_SET_TIMERSLACK, 50000UL, 0UL, 0UL, 0UL);
             slack_before = prctl(PR_GET_TIMERSLACK, 0, 0, 0, 0);
 #endif
             granted = Thread::set_current_policy(c.m_policy);
@@ -564,6 +566,41 @@ TEST(ThreadRealtime, ATimeConstrainedThreadStaysRealTime) {
     EXPECT_TRUE(state.m_apple.m_time_constraint_set);
     if constexpr (k_warnings_compiled) {
         EXPECT_TRUE(warnings.contains("Normal refused: the thread runs under the time-constraint"))
+            << warnings.all();
+    }
+}
+
+// On a thread that already has the time-constraint policy (a Core Audio I/O thread), a RealTime
+// request replaces its values, and a refused one leaves them in place: the thread stays RealTime.
+TEST(ThreadRealtime, ARealTimeRequestReplacesTheConstraintOfATimeConstrainedThread) {
+    bool first = false;
+    bool second = false;
+    bool refused = true;
+    ThreadState after_second;
+    ThreadState after_refused;
+    ThreadWarnings warnings;
+    std::thread([&] {
+        first = Thread::set_current_policy({.m_priority = ThreadPriority::RealTime});
+        ThreadPolicy policy{.m_priority = ThreadPriority::RealTime};
+        policy.m_apple.m_time_constraint = {.m_period_ms = 0.0,
+                                            .m_computation_ms = 8.0,
+                                            .m_constraint_ms = 15.0};
+        second = Thread::set_current_policy(policy);
+        after_second = Thread::current_state();
+        policy.m_apple.m_time_constraint.m_constraint_ms = 1.0e9;  // beyond the 32-bit field
+        refused = Thread::set_current_policy(policy);
+        after_refused = Thread::current_state();
+    }).join();
+    ASSERT_TRUE(first);
+    EXPECT_TRUE(second);
+    EXPECT_TRUE(after_second.m_apple.m_time_constraint_set);
+    EXPECT_NEAR(after_second.m_apple.m_time_constraint.m_computation_ms, 8.0, 1e-3);
+    EXPECT_NEAR(after_second.m_apple.m_time_constraint.m_constraint_ms, 15.0, 1e-3);
+    EXPECT_FALSE(refused);
+    EXPECT_EQ(after_refused.m_priority, ThreadPriority::RealTime);
+    EXPECT_NEAR(after_refused.m_apple.m_time_constraint.m_constraint_ms, 15.0, 1e-3);
+    if constexpr (k_warnings_compiled) {
+        EXPECT_TRUE(warnings.contains("the thread keeps its time-constraint policy"))
             << warnings.all();
     }
 }
@@ -950,7 +987,7 @@ TEST(ThreadPolicyLinux, BackgroundIsLeftOnlyWithTheRightToTheNice) {
 TEST(ThreadPolicyLinux, ANormalThreadThatMayNotLowerItsNiceKeepsItAndWarns) {
     const int raised = nice_of_this_thread() + 5;
     if (raised > 18 || raised <= 0) {
-        GTEST_SKIP() << "the test runs at nice " << raised - 5 << ", it needs 0 to 13";
+        GTEST_SKIP() << "the test runs at nice " << raised - 5 << ", it needs -4 to 13";
     }
     const SoftLimit no_nice(RLIMIT_NICE, 0);
     ThreadWarnings warnings;
@@ -1003,7 +1040,9 @@ TEST(ThreadPolicyLinux, TheReadBackFollowsANiceChangedBehindTheLibrary) {
 
 // A SCHED_FIFO thread that is refused a higher priority (RLIMIT_RTPRIO lowered to its own) falls
 // back to VeryHigh with the 1 ns slack: from Linux 6.12 on, leaving a real-time policy restores
-// the default slack, so the fallback sets it again. Needs rtprio rights: skipped without.
+// the default slack, so the fallback sets it again. Needs rtprio rights: skipped without. Only a
+// kernel from 6.12 on fails it without the second set_minimal_timer_slack(); before 6.12 the
+// slack set before the request survives.
 TEST(ThreadPolicyLinux, ASchedFifoThreadRefusedAHigherPriorityFallsBackWithTheMinimalSlack) {
     if (!kernel_grants_fifo(2)) { GTEST_SKIP() << "SCHED_FIFO refused here (no rtprio rights)"; }
     const SoftLimit at_most_one(RLIMIT_RTPRIO, 1);
@@ -1027,6 +1066,40 @@ TEST(ThreadPolicyLinux, ASchedFifoThreadRefusedAHigherPriorityFallsBackWithTheMi
     EXPECT_FALSE(granted);
     EXPECT_EQ(read.m_policy, SCHED_OTHER);
     EXPECT_EQ(slack, 1);
+}
+
+// A SCHED_FIFO thread without rtprio rights keeps SCHED_FIFO when its RealTime asks for its own
+// priority or a lower one: the kernel grants that without rights (the CHANGELOG's migration for
+// an inherited SCHED_FIFO). Needs rtprio rights to start at SCHED_FIFO 2: skipped without.
+TEST(ThreadPolicyLinux, ASchedFifoThreadWithoutRtprioKeepsItAtOrBelowItsPriority) {
+    if (!kernel_grants_fifo(2)) { GTEST_SKIP() << "SCHED_FIFO refused here (no rtprio rights)"; }
+    bool parent_fifo = false;
+    bool same = false;
+    bool lower = false;
+    LinuxReadBack at_same;
+    LinuxReadBack at_lower;
+    std::thread([&] {
+        sched_param params{};
+        params.sched_priority = 2;
+        parent_fifo = pthread_setschedparam(pthread_self(), SCHED_FIFO, &params) == 0;
+        if (!parent_fifo) { return; }
+        const SoftLimit no_rtprio(RLIMIT_RTPRIO, 0);
+        ThreadPolicy policy{.m_priority = ThreadPriority::RealTime};
+        policy.m_linux.m_fifo_priority = 2;
+        same = Thread::set_current_policy(policy);
+        at_same = read_this_thread();
+        policy.m_linux.m_fifo_priority = 1;
+        lower = Thread::set_current_policy(policy);
+        at_lower = read_this_thread();
+    }).join();
+    ASSERT_TRUE(parent_fifo);
+    EXPECT_TRUE(same);
+    EXPECT_EQ(at_same.m_policy, SCHED_FIFO);
+    EXPECT_EQ(at_same.m_fifo_priority, 2);
+    EXPECT_TRUE(lower);
+    EXPECT_EQ(at_lower.m_policy, SCHED_FIFO);
+    EXPECT_EQ(at_lower.m_fifo_priority, 1);
+    EXPECT_EQ(at_lower.m_state.m_priority, ThreadPriority::RealTime);
 }
 
 // Acceptance of tanh-lab/tanh-lib#186: a refused RealTime runs at VeryHigh and the Warning says

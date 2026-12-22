@@ -314,6 +314,11 @@ bool read_time_constraint(thread_time_constraint_policy_data_t& policy) noexcept
            get_default == 0;
 }
 
+bool has_time_constraint() noexcept {
+    thread_time_constraint_policy_data_t policy{};
+    return read_time_constraint(policy);
+}
+
 // The time-constraint policy on the calling thread; check_policy() has checked the kernel's
 // ranges. Values that do not fit the kernel's 32-bit fields are refused here (never clamped),
 // with the same fallback as a refusal by the kernel; `fallback` says what the thread runs at
@@ -356,8 +361,7 @@ bool apply_time_constraint(const RealtimeConstraint& realtime, const char* fallb
 
 bool apply_policy(const ThreadPolicy& policy) noexcept {
     const ThreadPriority priority = policy.m_priority;
-    thread_time_constraint_policy_data_t current{};
-    if (read_time_constraint(current)) {
+    if (has_time_constraint()) {
         // The system refuses a QoS class to a thread under the time-constraint policy: such a
         // thread stays RealTime, and a RealTime request only changes its values.
         if (priority == ThreadPriority::RealTime) {
@@ -377,7 +381,9 @@ bool apply_policy(const ThreadPolicy& policy) noexcept {
     // The QoS class first, also for RealTime: it is what the thread keeps when the
     // time-constraint request below is refused (a refused request leaves it in place).
     const int ret = pthread_set_qos_class_self_np(qos, relative);
-    if (ret != 0) {
+    // For RealTime a refused QoS class matters only when the time constraint is refused too;
+    // apply_time_constraint() says so then.
+    if (ret != 0 && priority != ThreadPriority::RealTime) {
         THL_LOG_WARNING(k_group,
                         "QoS class %s (relative priority %d) refused, error %d",
                         qos_class_name(qos),
