@@ -28,10 +28,13 @@ namespace thl::inline THL_ABI_NAMESPACE::core {
 /// | Low | SCHED_OTHER, nice 10 | QOS_CLASS_UTILITY | BELOW_NORMAL |
 /// | Background | SCHED_IDLE (refused: nice 19) | QOS_CLASS_BACKGROUND | background mode |
 ///
-/// Every level sets the thread's whole scheduling, Normal included: a thread created from a
+/// Every level sets the thread's scheduling, Normal included: a thread created from a
 /// SCHED_FIFO thread inherits SCHED_FIFO on Linux, and Normal puts it back to SCHED_OTHER at
-/// nice 0. LinuxThreadPolicy and AppleThreadPolicy change the values the levels use; Windows has
-/// no fields of its own.
+/// nice 0. Two things stay: the 1 ns timer slack of a thread that was RealTime on Linux (and the
+/// threads it creates inherit it), and on macOS and iOS the time-constraint policy, which no QoS
+/// class replaces, so a thread that got it stays RealTime and a request for another level is
+/// refused. LinuxThreadPolicy and AppleThreadPolicy change the values the levels use; Windows
+/// has no fields of its own.
 ///
 /// **The one fallback:** a RealTime the platform refuses runs at VeryHigh, on every OS, with a
 /// Warning that says so: nice -10 (LinuxThreadPolicy::m_nice) beside SCHED_OTHER on Linux and
@@ -51,6 +54,15 @@ namespace thl::inline THL_ABI_NAMESPACE::core {
 /// - A nice orders threads within their scheduling group only (the session's autogroup, a cgroup
 ///   with a cpu controller): VeryHigh does not put a thread ahead of other processes' threads
 ///   the way SCHED_FIFO does.
+/// - A SCHED_FIFO thread must block regularly as well: under RLIMIT_RTTIME (set by RTKit setups
+///   and systemd's LimitRTTIME) one that runs past the limit without blocking gets SIGXCPU, then
+///   SIGKILL, which ends the whole process.
+/// - The read-back uses the C library's sched_getscheduler() and sched_getparam() (glibc,
+///   bionic); musl implements them as stubs.
+///
+/// On Windows TIME_CRITICAL is priority 15 in every priority class but REALTIME: below MMCSS's
+/// Pro Audio threads, level with a host's audio thread that is itself TIME_CRITICAL, which then
+/// shares its core in turns with a busy RealTime worker.
 ///
 /// On Linux and Android, a RealTime thread gets a 1 ns timer slack (`PR_SET_TIMERSLACK`) before
 /// it asks for SCHED_FIFO, and keeps it in the fallback. A thread has the kernel's default slack
@@ -330,8 +342,8 @@ public:
     static bool set_current_policy(const ThreadPolicy& policy) noexcept;
 
     /// The scheduling the calling thread runs under, read back from the OS (see ThreadState).
-    /// Not real-time safe in the strict sense: system calls that neither block nor allocate.
-    /// For tests and diagnostics.
+    /// Not real-time safe: system calls, and on Linux and Windows a thread_local that the first
+    /// access may allocate in a library loaded with dlopen. For tests and diagnostics.
     [[nodiscard]] static ThreadState current_state() noexcept;
 
     /// Name the calling thread for debuggers and profilers.

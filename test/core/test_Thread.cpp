@@ -74,7 +74,7 @@ public:
     ThreadWarnings& operator=(ThreadWarnings&&) = delete;
 
     /// True when one Warning contains `text`.
-    bool contain(const std::string& text) {
+    bool contains(const std::string& text) {
         const std::scoped_lock lock(m_mutex);
         for (const std::string& message : m_messages) {
             if (message.find(text) != std::string::npos) { return true; }
@@ -361,20 +361,43 @@ TEST(ThreadPolicy, AFaultRefusesTheRequestAndTheThreadKeepsItsScheduling) {
         bool granted = true;
         ThreadState before;
         ThreadState after;
+        int slack_before = 0;
+        int slack_after = 0;
         std::thread([&] {
             before = Thread::current_state();
+#if defined(__linux__)
+            // A RealTime that got past the check would show here too: its apply sets the
+            // 1 ns timer slack first, even where the kernel then refuses its scheduling.
+            slack_before = prctl(PR_GET_TIMERSLACK, 0, 0, 0, 0);
+#endif
             granted = Thread::set_current_policy(c.m_policy);
             after = Thread::current_state();
+#if defined(__linux__)
+            slack_after = prctl(PR_GET_TIMERSLACK, 0, 0, 0, 0);
+#endif
         }).join();
         EXPECT_FALSE(granted);
+        EXPECT_EQ(slack_before, slack_after);
         EXPECT_EQ(before, after) << thl::core::to_string(before) << " became "
                                  << thl::core::to_string(after);
         if constexpr (k_warnings_compiled) {
-            EXPECT_TRUE(warnings.contain(c.m_warning)) << warnings.all();
-            EXPECT_TRUE(warnings.contain("the thread keeps its scheduling")) << warnings.all();
+            EXPECT_TRUE(warnings.contains(c.m_warning)) << warnings.all();
+            EXPECT_TRUE(warnings.contains("the thread keeps its scheduling")) << warnings.all();
         }
         warnings.clear();
     }
+}
+
+// A refused policy does not stop the body from running.
+TEST(ThreadPolicy, StartRunsTheBodyOfAThreadWhosePolicyIsRefused) {
+    ThreadPolicy policy{.m_priority = ThreadPriority::Low};
+    policy.m_linux.m_fifo_priority = 10;
+    std::atomic<bool> ran{false};
+    Thread thread;
+    ASSERT_TRUE(thread.start({.m_policy = policy, .m_name = "thl-test-refused"},
+                             [&](const Thread&) { ran = true; }));
+    thread.join();
+    EXPECT_TRUE(ran.load());
 }
 
 // Every fault of a policy has its Warning, not only the first.
@@ -387,8 +410,8 @@ TEST(ThreadPolicy, EachFaultHasItsWarning) {
     std::thread([&] { granted = Thread::set_current_policy(policy); }).join();
     EXPECT_FALSE(granted);
     if constexpr (k_warnings_compiled) {
-        EXPECT_TRUE(warnings.contain("m_linux.m_fifo_priority 10")) << warnings.all();
-        EXPECT_TRUE(warnings.contain("m_apple.m_relative_priority -16")) << warnings.all();
+        EXPECT_TRUE(warnings.contains("m_linux.m_fifo_priority 10")) << warnings.all();
+        EXPECT_TRUE(warnings.contains("m_apple.m_relative_priority -16")) << warnings.all();
     }
 }
 
@@ -480,7 +503,13 @@ TEST(ThreadRealtime, AConstraintBeyondTheKernelsFieldsFallsBackToVeryHighAndRuns
     RealtimeConstraint realtime;
     realtime.m_computation_ms = 5.0;
     realtime.m_constraint_ms = 1.0e9;
+    ThreadWarnings warnings;
     const Observed observed = observe(realtime_options(realtime));
+    if constexpr (k_warnings_compiled) {
+        EXPECT_TRUE(warnings.contains("does not fit the kernel's 32-bit fields")) << warnings.all();
+        EXPECT_TRUE(warnings.contains("running at VeryHigh (QoS user-interactive)"))
+            << warnings.all();
+    }
     EXPECT_TRUE(observed.m_ran);
     EXPECT_EQ(observed.m_state.m_priority, ThreadPriority::VeryHigh);
     EXPECT_FALSE(observed.m_state.m_apple.m_time_constraint_set);
@@ -515,6 +544,28 @@ TEST(ThreadRealtime, NormalIsTheDefaultClassAndHighIsUserInitiated) {
     EXPECT_FALSE(high.m_state.m_apple.m_time_constraint_set);
     EXPECT_FALSE(high.m_state.m_apple.m_running_realtime);
     EXPECT_EQ(high.m_qos, static_cast<unsigned>(QOS_CLASS_USER_INITIATED));
+}
+
+// The system refuses a QoS class to a thread under the time-constraint policy: another level
+// is refused with a Warning and the thread stays RealTime.
+TEST(ThreadRealtime, ATimeConstrainedThreadStaysRealTime) {
+    bool realtime = false;
+    bool normal = true;
+    ThreadState state;
+    ThreadWarnings warnings;
+    std::thread([&] {
+        realtime = Thread::set_current_policy({.m_priority = ThreadPriority::RealTime});
+        normal = Thread::set_current_policy({.m_priority = ThreadPriority::Normal});
+        state = Thread::current_state();
+    }).join();
+    ASSERT_TRUE(realtime);
+    EXPECT_FALSE(normal);
+    EXPECT_EQ(state.m_priority, ThreadPriority::RealTime);
+    EXPECT_TRUE(state.m_apple.m_time_constraint_set);
+    if constexpr (k_warnings_compiled) {
+        EXPECT_TRUE(warnings.contains("Normal refused: the thread runs under the time-constraint"))
+            << warnings.all();
+    }
 }
 
 TEST(ThreadRealtime, SetCurrentPolicyReportsTheGrant) {
@@ -898,7 +949,9 @@ TEST(ThreadPolicyLinux, BackgroundIsLeftOnlyWithTheRightToTheNice) {
 // and the Warning says so. Skipped under CAP_SYS_NICE.
 TEST(ThreadPolicyLinux, ANormalThreadThatMayNotLowerItsNiceKeepsItAndWarns) {
     const int raised = nice_of_this_thread() + 5;
-    if (raised > 18) { GTEST_SKIP() << "the test already runs at nice " << raised - 5; }
+    if (raised > 18 || raised <= 0) {
+        GTEST_SKIP() << "the test runs at nice " << raised - 5 << ", it needs 0 to 13";
+    }
     const SoftLimit no_nice(RLIMIT_NICE, 0);
     ThreadWarnings warnings;
     bool lowered = true;
@@ -919,8 +972,61 @@ TEST(ThreadPolicyLinux, ANormalThreadThatMayNotLowerItsNiceKeepsItAndWarns) {
     EXPECT_EQ(read.m_nice, raised);
     EXPECT_EQ(read.m_state.m_priority, ThreadPriority::Low);
     if constexpr (k_warnings_compiled) {
-        EXPECT_TRUE(warnings.contain("nice 0 refused")) << warnings.all();
+        EXPECT_TRUE(warnings.contains("nice 0 refused")) << warnings.all();
     }
+}
+
+// The level the library set holds only while the thread keeps the nice it set: a nice changed
+// behind it reads the level of that nice.
+TEST(ThreadPolicyLinux, TheReadBackFollowsANiceChangedBehindTheLibrary) {
+    // Nice values above this thread's own, which every thread may take.
+    const int own = nice_of_this_thread() + 1;
+    const int changed_nice = own + 2;
+    if (own < 1 || changed_nice > 18) { GTEST_SKIP() << "the test runs at nice " << own - 1; }
+    ThreadState set;
+    ThreadState changed;
+    bool raised = false;
+    std::thread([&] {
+        ThreadPolicy policy{.m_priority = ThreadPriority::Normal};
+        policy.m_linux.m_nice = own;
+        Thread::set_current_policy(policy);
+        set = Thread::current_state();
+        raised = setpriority(PRIO_PROCESS, 0, changed_nice) == 0;
+        changed = Thread::current_state();
+    }).join();
+    ASSERT_TRUE(raised);
+    EXPECT_EQ(set.m_priority, ThreadPriority::Normal);  // the level set, at a nice of its own
+    EXPECT_EQ(set.m_linux.m_nice, own);
+    EXPECT_EQ(changed.m_priority, ThreadPriority::Low);  // the nice alone
+    EXPECT_EQ(changed.m_linux.m_nice, changed_nice);
+}
+
+// A SCHED_FIFO thread that is refused a higher priority (RLIMIT_RTPRIO lowered to its own) falls
+// back to VeryHigh with the 1 ns slack: from Linux 6.12 on, leaving a real-time policy restores
+// the default slack, so the fallback sets it again. Needs rtprio rights: skipped without.
+TEST(ThreadPolicyLinux, ASchedFifoThreadRefusedAHigherPriorityFallsBackWithTheMinimalSlack) {
+    if (!kernel_grants_fifo(2)) { GTEST_SKIP() << "SCHED_FIFO refused here (no rtprio rights)"; }
+    const SoftLimit at_most_one(RLIMIT_RTPRIO, 1);
+    bool parent_fifo = false;
+    bool granted = true;
+    int slack = -1;
+    LinuxReadBack read;
+    std::thread([&] {
+        sched_param params{};
+        params.sched_priority = 1;
+        parent_fifo = pthread_setschedparam(pthread_self(), SCHED_FIFO, &params) == 0;
+        if (!parent_fifo) { return; }
+        ThreadPolicy policy{.m_priority = ThreadPriority::RealTime};
+        policy.m_linux.m_fifo_priority = 2;
+        granted = Thread::set_current_policy(policy);
+        slack = prctl(PR_GET_TIMERSLACK, 0, 0, 0, 0);
+        read = read_this_thread();
+    }).join();
+    ASSERT_TRUE(parent_fifo);
+    if (kernel_grants_fifo(2)) { GTEST_SKIP() << "SCHED_FIFO 2 granted over RLIMIT_RTPRIO 1"; }
+    EXPECT_FALSE(granted);
+    EXPECT_EQ(read.m_policy, SCHED_OTHER);
+    EXPECT_EQ(slack, 1);
 }
 
 // Acceptance of tanh-lab/tanh-lib#186: a refused RealTime runs at VeryHigh and the Warning says
@@ -939,10 +1045,10 @@ TEST(ThreadPolicyLinux, ARefusedRealTimeRunsAtVeryHighAndTheWarningSaysSo) {
     const bool fallback_granted = kernel_grants_nice(-10);
     if (fallback_granted) { EXPECT_EQ(read.m_state.m_priority, ThreadPriority::VeryHigh); }
     if constexpr (k_warnings_compiled) {
-        EXPECT_TRUE(warnings.contain("SCHED_FIFO 4 refused")) << warnings.all();
-        EXPECT_TRUE(warnings.contain(fallback_granted
-                                         ? "running at VeryHigh, nice -10"
-                                         : "the fallback, VeryHigh at nice -10, was refused too"))
+        EXPECT_TRUE(warnings.contains("SCHED_FIFO 4 refused")) << warnings.all();
+        EXPECT_TRUE(warnings.contains(fallback_granted
+                                          ? "running at VeryHigh, nice -10"
+                                          : "the fallback, VeryHigh at nice -10, was refused too"))
             << warnings.all();
     }
 }
@@ -983,6 +1089,8 @@ TEST(ThreadPolicyWindows, BackgroundModeIsLeftForTheNextLevel) {
     ThreadState normal;
     int native = 0;
     std::thread([&] {
+        // Twice: the second call finds the thread in background mode already.
+        Thread::set_current_policy({.m_priority = ThreadPriority::Background});
         background_granted = Thread::set_current_policy({.m_priority = ThreadPriority::Background});
         background = Thread::current_state();
         normal_granted = Thread::set_current_policy({.m_priority = ThreadPriority::Normal});

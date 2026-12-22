@@ -301,10 +301,24 @@ bool to_ticks(double ms, double ticks_per_ms, uint32_t& ticks) noexcept {
     return true;
 }
 
+// The calling thread's time-constraint policy, if it has one (not the flavour's defaults).
+bool read_time_constraint(thread_time_constraint_policy_data_t& policy) noexcept {
+    mach_msg_type_number_t count = THREAD_TIME_CONSTRAINT_POLICY_COUNT;
+    // NOLINTNEXTLINE(misc-include-cleaner) see apply_time_constraint
+    boolean_t get_default = 0;
+    return thread_policy_get(pthread_mach_thread_np(pthread_self()),
+                             THREAD_TIME_CONSTRAINT_POLICY,
+                             reinterpret_cast<thread_policy_t>(&policy),
+                             &count,
+                             &get_default) == KERN_SUCCESS &&
+           get_default == 0;
+}
+
 // The time-constraint policy on the calling thread; check_policy() has checked the kernel's
 // ranges. Values that do not fit the kernel's 32-bit fields are refused here (never clamped),
-// with the same fallback as a refusal by the kernel.
-bool apply_time_constraint(const RealtimeConstraint& realtime) noexcept {
+// with the same fallback as a refusal by the kernel; `fallback` says what the thread runs at
+// then.
+bool apply_time_constraint(const RealtimeConstraint& realtime, const char* fallback) noexcept {
     const double per_ms = ticks_per_ms();
     thread_time_constraint_policy_data_t policy{};
     const bool fits = per_ms > 0.0 && to_ticks(realtime.m_period_ms, per_ms, policy.period) &&
@@ -314,10 +328,11 @@ bool apply_time_constraint(const RealtimeConstraint& realtime) noexcept {
         THL_LOG_WARNING(k_group,
                         "time-constraint policy (period %.3f ms, computation %.3f ms, "
                         "constraint %.3f ms) refused: a value does not fit the kernel's 32-bit "
-                        "fields — running at VeryHigh (QoS user-interactive)",
+                        "fields — %s",
                         realtime.m_period_ms,
                         realtime.m_computation_ms,
-                        realtime.m_constraint_ms);
+                        realtime.m_constraint_ms,
+                        fallback);
         return false;
     }
     policy.preemptible = 1;  // ignored by the kernel
@@ -330,16 +345,31 @@ bool apply_time_constraint(const RealtimeConstraint& realtime) noexcept {
     if (ret == KERN_SUCCESS) { return true; }
     THL_LOG_WARNING(k_group,
                     "time-constraint policy (period %.3f ms, computation %.3f ms, constraint "
-                    "%.3f ms) refused, error %d — running at VeryHigh (QoS user-interactive)",
+                    "%.3f ms) refused, error %d — %s",
                     realtime.m_period_ms,
                     realtime.m_computation_ms,
                     realtime.m_constraint_ms,
-                    ret);
+                    ret,
+                    fallback);
     return false;
 }
 
 bool apply_policy(const ThreadPolicy& policy) noexcept {
     const ThreadPriority priority = policy.m_priority;
+    thread_time_constraint_policy_data_t current{};
+    if (read_time_constraint(current)) {
+        // The system refuses a QoS class to a thread under the time-constraint policy: such a
+        // thread stays RealTime, and a RealTime request only changes its values.
+        if (priority == ThreadPriority::RealTime) {
+            return apply_time_constraint(policy.m_apple.m_time_constraint,
+                                         "the thread keeps its time-constraint policy");
+        }
+        THL_LOG_WARNING(k_group,
+                        "%s refused: the thread runs under the time-constraint policy, which no "
+                        "QoS class replaces; it stays RealTime",
+                        to_string(priority));
+        return false;
+    }
     const qos_class_t qos = qos_class_of(priority);
     // RealTime reads no relative priority (check_policy): its QoS class is the fallback's.
     const int relative =
@@ -355,7 +385,10 @@ bool apply_policy(const ThreadPolicy& policy) noexcept {
                         ret);
     }
     if (priority == ThreadPriority::RealTime) {
-        return apply_time_constraint(policy.m_apple.m_time_constraint);
+        return apply_time_constraint(
+            policy.m_apple.m_time_constraint,
+            ret == 0 ? "running at VeryHigh (QoS user-interactive)"
+                     : "the fallback, VeryHigh (QoS user-interactive), was refused too");
     }
     return ret == 0;
 }
@@ -369,16 +402,7 @@ ThreadState read_state() noexcept {
     AppleThreadState& apple = state.m_apple;
     const thread_act_t self = pthread_mach_thread_np(pthread_self());
     thread_time_constraint_policy_data_t policy{};
-    mach_msg_type_number_t count = THREAD_TIME_CONSTRAINT_POLICY_COUNT;
-    // NOLINTNEXTLINE(misc-include-cleaner) see apply_time_constraint
-    boolean_t get_default = 0;
-    if (thread_policy_get(self,
-                          THREAD_TIME_CONSTRAINT_POLICY,
-                          reinterpret_cast<thread_policy_t>(&policy),
-                          &count,
-                          &get_default) == KERN_SUCCESS &&
-        get_default == 0) {
-        // The thread has the policy: the values are its own, not the flavour's defaults.
+    if (read_time_constraint(policy)) {
         const double per_ms = ticks_per_ms();
         apple.m_time_constraint_set = true;
         if (per_ms > 0.0) {
@@ -584,13 +608,13 @@ ThreadState read_state() noexcept {
     errno = 0;
     const int nice = getpriority(PRIO_PROCESS, 0);
     if (errno == 0) { linux_state.m_nice = nice; }
-    const NiceLevel& set = nice_level();
+    const NiceLevel& last_set = nice_level();
     if (realtime) {
         state.m_priority = ThreadPriority::RealTime;
     } else if (policy == SCHED_IDLE) {
         state.m_priority = ThreadPriority::Background;
-    } else if (set.m_set && set.m_nice == linux_state.m_nice) {
-        state.m_priority = set.m_level;
+    } else if (last_set.m_set && last_set.m_nice == linux_state.m_nice) {
+        state.m_priority = last_set.m_level;
     } else {
         state.m_priority = level_of_nice(linux_state.m_nice);
     }
