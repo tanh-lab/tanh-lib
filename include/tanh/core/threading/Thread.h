@@ -41,7 +41,10 @@ namespace thl::inline THL_ABI_NAMESPACE::core {
 /// Android, where SCHED_FIFO needs rtprio rights (CI runners and many desktops have none);
 /// QOS_CLASS_USER_INTERACTIVE on macOS and iOS when the time-constraint policy is refused;
 /// HIGHEST on Windows. No other level falls back to another; Background's nice 19 on Linux is its
-/// own.
+/// own. On Linux and Android the fallback is SCHED_OTHER even for a thread that already ran
+/// SCHED_FIFO: a thread created from a SCHED_FIFO thread (a host's audio thread, an AAudio
+/// callback) inherits its priority, and when its RealTime request asks for a higher one and is
+/// refused, it leaves SCHED_FIFO for VeryHigh. Up to 0.8.0 such a thread stayed SCHED_FIFO.
 ///
 /// Linux and Android, what the kernel lets an unprivileged thread do (without CAP_SYS_NICE):
 /// - A nice below the thread's own, and so VeryHigh, High and the fallback, needs RLIMIT_NICE
@@ -140,7 +143,9 @@ struct LinuxThreadPolicy {
     /// threads of the hosts that run real-time and below the kernel's threaded interrupt
     /// handlers (SCHED_FIFO 50), and above every thread that is not real-time. A host whose
     /// audio thread is not real-time (SCHED_OTHER) is served by no SCHED_FIFO value; run the
-    /// work below RealTime there.
+    /// work below RealTime there. That reasoning is desktop Linux's: on Android, where SCHED_FIFO
+    /// 4 is granted (an app is normally refused it and runs at the fallback), it sits above
+    /// AAudio's callback threads.
     static constexpr int k_default_fifo_priority = 4;
 
     /// RealTime only: the SCHED_FIFO priority, 1 to 99; 0 asks for k_default_fifo_priority.
@@ -333,12 +338,14 @@ public:
     [[nodiscard]] bool joinable() const noexcept;
 
     /// Apply a thread policy to the calling thread (one we did not create: a benchmark's main
-    /// thread, a host's worker). RealTime sets its own SCHED_FIFO priority even where the thread
-    /// runs higher: a host's audio thread at SCHED_FIFO 70 drops to 4 unless the policy names 70,
-    /// so leave such a thread alone. Returns whether the policy was granted as asked:
-    /// false for a policy refused whole (a fault, see ThreadPolicy), for a RealTime that runs
-    /// at its fallback, and for any level the OS refused. current_state() says what the thread
-    /// got.
+    /// thread, a host's worker). Never apply RealTime to a host's audio thread: on Linux it sets
+    /// its own SCHED_FIFO priority even where the thread runs higher (a thread at SCHED_FIFO 70
+    /// drops to 4 unless the policy names 70), and on macOS and iOS a RealTime request on a
+    /// thread that already has a time constraint (a Core Audio I/O thread) replaces that
+    /// constraint with the policy's m_time_constraint. Returns whether the policy was granted as
+    /// asked: false for a policy refused whole (a fault, see ThreadPolicy), for a RealTime that
+    /// runs at its fallback, and for any level the OS refused. current_state() says what the
+    /// thread got.
     static bool set_current_policy(const ThreadPolicy& policy) noexcept;
 
     /// The scheduling the calling thread runs under, read back from the OS (see ThreadState).

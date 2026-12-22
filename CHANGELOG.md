@@ -756,11 +756,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
     whose nice range holds the thread's nice), a `LinuxThreadState` (policy, SCHED_FIFO
     priority, nice) and an `AppleThreadState` (time-constraint policy, requested QoS class,
     relative priority).
-  - `set_current_policy(RealTime)` on a thread at a higher real-time priority sets
-    `m_fifo_priority` (4 by default): leave a host's audio thread alone. On macOS and iOS a
-    thread under the time-constraint policy stays RealTime: a request for another level is
-    refused with a Warning (the system refuses it a QoS class), and a RealTime request only
-    changes its values.
+  - Never apply RealTime to a host's audio thread: on Linux `set_current_policy(RealTime)` sets
+    `m_fifo_priority` (4 by default) even on a thread at a higher real-time priority, and on
+    macOS and iOS it replaces the time constraint a thread already has (a Core Audio I/O
+    thread's) with `m_time_constraint`. On macOS and iOS a thread under the time-constraint
+    policy stays RealTime: a request for another level is refused with a Warning (the system
+    refuses it a QoS class), and a RealTime request only changes its values.
+  - On Linux and Android a thread created from a SCHED_FIFO thread (a host's audio thread, an
+    AAudio callback) whose RealTime request asks for a higher priority and is refused leaves
+    SCHED_FIFO for the VeryHigh fallback (SCHED_OTHER); up to 0.8.0 it stayed SCHED_FIFO. The
+    reasoning for SCHED_FIFO 4 is desktop Linux's: on Android, where it is granted (an app is
+    normally refused it), it sits above AAudio's callback threads.
 
   Migration:
   - `ThreadOptions{.m_priority = p}` → `ThreadOptions{.m_policy = {.m_priority = p}}`;
