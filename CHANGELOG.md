@@ -712,6 +712,92 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **Breaking:** a thread has one policy, `thl::core::ThreadPolicy`: a portable level
+  (`ThreadPriority`) with a Linux block (`LinuxThreadPolicy`: `m_fifo_priority`, 0 for the
+  default; an optional `m_nice`) and an Apple block (`AppleThreadPolicy`: `m_time_constraint`, a
+  `RealtimeConstraint`; `m_relative_priority`, 0 to -15). It is a plain value: copyable,
+  comparable (`==`, also on `RealtimeConstraint`) and printable (`to_string()`, also of a
+  `ThreadPriority` and a `ThreadState`). Tests: `ThreadPolicy.*`, `ThreadPolicyLinux.*`,
+  `ThreadPolicyWindows.*`, `ThreadPolicyApple.*`, `ThreadRealtime.*`. #186.
+  - `ThreadPriority` gains `VeryHigh`, between `High` and `RealTime`. The ladder, Linux and
+    Android / macOS and iOS / Windows:
+    - RealTime: 1 ns timer slack and SCHED_FIFO **4** (was 50) / the time-constraint policy /
+      TIME_CRITICAL.
+    - VeryHigh (new): nice -10 / QoS user-interactive / HIGHEST.
+    - High: nice -5 / QoS user-initiated / **ABOVE_NORMAL** (was HIGHEST).
+    - Normal: SCHED_OTHER nice 0 / QOS_CLASS_DEFAULT / NORMAL, **set explicitly**: Normal set
+      nothing before, so a thread created from a SCHED_FIFO thread stayed SCHED_FIFO. In a
+      process started at a nice above 0 without the right to lower it (RLIMIT_NICE), a Normal
+      thread keeps that nice and logs a Warning.
+    - Low: nice 10 / QoS utility / BELOW_NORMAL.
+    - Background: SCHED_IDLE (refused: nice 19, or `m_nice`) / QoS background / background
+      mode.
+
+    On Linux every level below RealTime sets SCHED_OTHER before its nice, and every level keeps
+    a thread's SCHED_RESET_ON_FORK (RTKit's threads carry it; a request without it was refused
+    on such a thread). Without RLIMIT_NICE a SCHED_IDLE thread cannot leave it, so Background is
+    one-way there. A nice orders threads within their scheduling group only (autogroup,
+    cgroup), unlike SCHED_FIFO. SCHED_FIFO 4 is the highest value below JACK2's clients (5 at
+    its defaults), so the threads stay below the audio threads of hosts that run real-time and
+    below the threaded interrupt handlers, and above every thread that is not real-time; the
+    comment that put PipeWire at SCHED_FIFO 60 and the JUCE plugin host at 55 is gone.
+  - One fallback on every OS: a refused RealTime runs at VeryHigh (on Linux at `m_nice`,
+    VeryHigh's -10 by default) and the Warning says so, or says that the fallback was refused
+    too. The whole policy is checked on every OS before anything is applied: a value out of its
+    range (SCHED_FIFO 1 to 99, nice -20 to 19, relative priority -15 to 0, the time constraint
+    outside the kernel's ranges) or a field set that the level does not read refuses the
+    request with a Warning per fault, and the thread keeps its scheduling; nothing is clamped.
+    On Apple a time constraint outside the kernel's ranges is now such a fault (it was
+    RealTime's fallback); one that does not fit the kernel's 32-bit fields, and one the kernel
+    refuses, still fall back to VeryHigh, except on a thread that already has a time
+    constraint, which keeps it.
+  - `Thread::current_state()` reads back what the calling thread runs under: a `ThreadState`
+    with the level in effect (a refused RealTime reads VeryHigh where its fallback was granted;
+    on Linux the level the library set while the thread keeps the nice it set, else the level
+    whose nice range holds the thread's nice), a `LinuxThreadState` (policy, SCHED_FIFO
+    priority, nice) and an `AppleThreadState` (time-constraint policy, requested QoS class,
+    relative priority).
+  - Never apply RealTime to a host's audio thread: on Linux `set_current_policy(RealTime)` sets
+    `m_fifo_priority` (4 by default) even on a thread at a higher real-time priority, and on
+    macOS and iOS it replaces the time constraint a thread already has (a Core Audio I/O
+    thread's) with `m_time_constraint`. On macOS and iOS a thread under the time-constraint
+    policy stays RealTime: a request for another level is refused with a Warning (the system
+    refuses it a QoS class), and a RealTime request only changes its values.
+  - On Linux and Android a SCHED_FIFO thread whose RealTime request asks for a higher priority
+    and is refused leaves SCHED_FIFO for the VeryHigh fallback (SCHED_OTHER); up to 0.8.0 it
+    stayed SCHED_FIFO. That is a thread created from a SCHED_FIFO thread without
+    SCHED_RESET_ON_FORK (RTKit's and Android's real-time threads carry the flag, so threads
+    created from them start at SCHED_OTHER), or an audio thread asked for RealTime, such as an
+    Android app's audio callback (SCHED_FIFO 1 to 3, no rtprio rights). The reasoning for
+    SCHED_FIFO 4 is desktop Linux's: on Android, where it is granted (an app is normally refused
+    it), it sits above every thread Android's SchedulingPolicyService makes real-time (SCHED_FIFO
+    1 to 3).
+
+  Migration:
+  - `ThreadOptions{.m_priority = p}` → `ThreadOptions{.m_policy = {.m_priority = p}}`;
+    `ThreadOptions::m_realtime` → `m_policy.m_apple.m_time_constraint`.
+  - `Thread::set_current_priority(p)` → `Thread::set_current_policy({.m_priority = p})`;
+    `set_current_priority(p, constraint)` → a `ThreadPolicy` with
+    `m_apple.m_time_constraint = constraint`.
+  - `RealtimeConstraint::m_enabled = false` (RealTime without the time constraint) →
+    `ThreadPriority::VeryHigh`.
+  - `Thread::current_realtime_state()` → `Thread::current_state().m_apple`; `RealtimeState` →
+    `AppleThreadState`, `m_policy_set` → `m_time_constraint_set`, `m_period_ms`,
+    `m_computation_ms`, `m_constraint_ms` → `m_time_constraint.m_period_ms`, ...
+  - `Logger::rt::DrainThread::Options::m_priority` → `m_policy` (Low by default).
+  - A Windows thread that asked for High ran at HIGHEST; ask for VeryHigh to keep it there. A
+    Linux thread that needs SCHED_FIFO 50 sets `m_linux.m_fifo_priority = 50`.
+  - A thread that inherits SCHED_FIFO and must keep it without rtprio rights asks for RealTime
+    at or below its inherited priority (`m_linux.m_fifo_priority`), which the kernel grants
+    without rights; a RealTime at the default 4 above it falls back to SCHED_OTHER.
+
+  The library's own threads move with it: the file sink, the multitrack recorder, the UDP
+  receiver and the toggle switch start theirs at Normal (now SCHED_OTHER nice 0 on Linux even
+  when started from a real-time thread), the log drain at Low.
+- CI: the build_test job "thread policy with rtprio" runs Core's thread tests with SCHED_FIFO
+  and nice rights (sudo prlimit) and once more without rtprio, the rights a hosted runner
+  lacks; the merge queue's build_test result needs it.
+
 - `slicing::region_from_window()` takes a Loop (`loop`, default 0): a run of
   several slices re-enters at the start of the slice Loop picks
   (`loop_slice_of_run()`: floor(loop * run), in playing direction, across the

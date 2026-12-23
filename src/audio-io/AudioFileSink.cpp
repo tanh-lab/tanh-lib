@@ -94,16 +94,16 @@ bool AudioFileSink::open_file(const std::string& file_path,
     m_frames_dropped.store(0, std::memory_order_release);
 
     Impl& impl = *m_impl;
-    const bool started =
-        impl.m_thread.start({.m_priority = core::ThreadPriority::Normal, .m_name = "thl-file-sink"},
-                            [&impl](const core::Thread& self) {
-                                // A stop request still writes everything that has arrived.
-                                while (true) {
-                                    if (impl.drain() > 0) { continue; }
-                                    if (self.should_stop()) { break; }
-                                    std::this_thread::sleep_for(k_idle_sleep);
-                                }
-                            });
+    const bool started = impl.m_thread.start(
+        {.m_policy = {.m_priority = core::ThreadPriority::Normal}, .m_name = "thl-file-sink"},
+        [&impl](const core::Thread& self) {
+            // A stop request still writes everything that has arrived.
+            while (true) {
+                if (impl.drain() > 0) { continue; }
+                if (self.should_stop()) { break; }
+                std::this_thread::sleep_for(k_idle_sleep);
+            }
+        });
     if (!started) {
         m_impl->m_writer.abort();
         m_impl->m_channels = 0;

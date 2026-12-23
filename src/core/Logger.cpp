@@ -854,7 +854,7 @@ DrainThread::DrainThread(Queue& queue, const Options& options)
     m_impl->m_interval_ms.store(options.m_interval_ms == 0 ? 1U : options.m_interval_ms,
                                 std::memory_order_relaxed);
     thl::core::ThreadOptions thread_options;
-    thread_options.m_priority = options.m_priority;
+    thread_options.m_policy = options.m_policy;
     thread_options.m_name = options.m_name;
     Impl* impl = m_impl.get();
     const bool started =

@@ -68,8 +68,13 @@ other components build on:
   header-only containers with no dependency on the logger, so a permissively
   licensed consumer can embed them unchanged
 - ``read_wav`` (``WavReader.h``) — a header-only WAV decoder
-- :cpp:class:`thl::core::Thread` — an OS thread with a requested scheduling
-  class
+- :cpp:class:`thl::core::Thread` — an OS thread with a requested
+  :cpp:struct:`thl::core::ThreadPolicy`: a portable level
+  (:cpp:enum:`thl::core::ThreadPriority`, Background to RealTime, one ladder
+  per OS) with Linux and Apple fields, checked whole before it is applied
+  (refused, never clamped) and read back with ``Thread::current_state()``; a
+  RealTime the OS refuses runs at VeryHigh (on macOS and iOS a thread that
+  already has a time constraint keeps it)
 - :cpp:class:`thl::core::ControlLoop` — a fixed-rate loop for control code on
   the calling thread (:ref:`core-control-loop`)
 - :cpp:class:`thl::History` — a linear undo / redo history of steps, for one

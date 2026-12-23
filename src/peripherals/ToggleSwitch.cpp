@@ -27,7 +27,8 @@ ToggleSwitch::ToggleSwitch(const std::string& chip_path,
     m_input.emplace(chip_path, line, settings);
     m_on.store(m_input->read(), std::memory_order_release);
     const bool started = m_watcher.start(
-        core::ThreadOptions{.m_priority = core::ThreadPriority::Normal, .m_name = "toggle-switch"},
+        core::ThreadOptions{.m_policy = {.m_priority = core::ThreadPriority::Normal},
+                            .m_name = "toggle-switch"},
         [this](const core::Thread& self) {
             while (!self.should_stop()) {
                 if (const std::optional<bool> level = m_input->wait_for_edge(k_watch_timeout)) {

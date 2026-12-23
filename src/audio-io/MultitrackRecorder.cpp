@@ -566,7 +566,7 @@ bool MultitrackRecorder::begin_take(const std::string& directory,
 
     impl.m_state.store(RecorderState::Ready);
     const bool started = impl.m_thread.start(
-        {.m_priority = core::ThreadPriority::Normal, .m_name = "thl-recorder"},
+        {.m_policy = {.m_priority = core::ThreadPriority::Normal}, .m_name = "thl-recorder"},
         [&impl, generation](const core::Thread& self) { impl.run(self, generation); });
     if (!started) {
         impl.remove_files();
